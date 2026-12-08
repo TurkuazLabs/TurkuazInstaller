@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/rust-migration.yml
 # Amac: Asamali Rust gecisindeki kodu release olusturmadan derleme seviyesinde dogrulamak
 # Modul - GitHub Actions YAML
-# Version: 0.3.1
+# Version: 0.3.2
 # Aciklama: PR degisikliklerinde Rust workspace, PE uygulama manifesti, tek setup lifecycle ve test ornek dagitimini dogrular
 # Bagimli Oldugu Katman: Tool | Repo
 
@@ -169,6 +169,10 @@ jobs:
 
       - name: Test Windows installed-app registry ownership
         run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --release --bin turkuaz-installer --features setup-authoring-gui windows_local_registration::tests
+
+      # @dev-id TI-WIN-RECEIPT-CI-001
+      - name: Test Windows payload receipt locking and owned-file uninstall
+        run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-package-engine --release local_install_receipt::tests
 
       # @dev-id TI-WIN-BROWSER-CLEANUP-CI-001
       - name: Test typed Native Messaging cleanup boundaries

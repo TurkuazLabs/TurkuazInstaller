@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/SMOKE_TEST.md
 Amac: Community Rust gelistirme ciktisi icin Windows kabul adimlarini ve basari kanitlarini tanimlamak
 Modul - Markdown
-Version: 0.3.2
+Version: 0.3.3
 Aciklama: Derleme, embedded UAC application manifesti ve gercek Windows kurulum kabulune gecis rehberi
 Bagimli Oldugu Katman: QA | Documentation
 -->
@@ -220,3 +220,11 @@ Rust Migration CI basariliysa `turkuaz-example-test-setup-v<surum>-windows-x64` 
 ZIP'i ayri bir klasore cikartip yalnizca deneme icin kullanin. Sihirbazda `Kur` islemini secip `İleri`'ye basin. Paket kimligini `ci.smoke` birakin; guven dosyasinin yanindaki test YAML dosyasi oldugunu kontrol edin; kurulum dizinini `%LOCALAPPDATA%\TurkuazInstaller-Test\App`, veri dizinini `%LOCALAPPDATA%\TurkuazInstaller-Test\Data` secin; son kontrol ekraninda `Kur ve doğrula`'ya basin. Ardindan `README-TR.txt` icindeki CLI komutuyla ornek uygulamayi acin. Kaldirmayi GUI'den denemek icin setup'i yeniden acin, `Kaldır` islemini secin, ayni paket ve yollari kullanin, son ekrandaki onay kutusunu isaretleyip `Paketi kaldır`'a basin. Self-signed CI sertifikasi nedeniyle Windows yayinci uyarisi gosterebilir; bu imza production yayincisini dogrulamaz ve sertifika Trusted Root'a eklenmemelidir. Artifact yedi gun tutulur ve production'da kullanilmaz.
 
 CI artifact'inin olusmasi kod dogrulamasidir; temiz son kullanici makinesinde elle GUI testi yerine gecmez.
+
+## P0 kabul: payload envanteri ve signed wizard
+
+- Windows CI: `cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-package-engine --release local_install_receipt::tests`.
+- Temiz ve izole Windows 10/11 ortaminda 100/125/150/200% DPI ve kucuk pencere ile signed setup gezinme dugmelerinin gorunurlugunu dogrula. Kurulum onayi ve iptal davranisi degismemeli.
+- Yerel test payload'inda acik uygulama, kilitli dosya, eszamanli receipt yazimi, degismis dosya ve yabanci dosya senaryolarini ayri test et. Dosya ve receipt silme islemi Windows'ta dogrulanmis handle uzerinden yapilir. Uygulama zorla kapatilmaz.
+- Tarayici kaydi sahiplik ve scope regresyonlari mevcut CI adiminda korunur. Gercek kullanici verisi ile test yapma.
+- Acik kabul siniri: ata dizin yarislari, signed journal durability, gercek yayinci imzasi ve interaktif Windows UAT bu degisiklikle tamamlanmis sayilmaz. #76'nin diger Studio/cleanup/RC degisiklikleri ayri uzlastirma gerektirir; #77 signed wizard duzeltmesi bu adayda yer alir.
