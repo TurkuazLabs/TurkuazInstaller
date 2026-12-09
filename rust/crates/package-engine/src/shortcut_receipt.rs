@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/shortcut_receipt.rs
 // Amac: Signed Windows kisayol kayitlarini release ve manifest action ile baglamak
 // Modul - Rust Package Evidence
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Bounded JSON ve salt okunur mevcut durum siniflandirmasi
 // Bagimli Oldugu Katman: Service | Security
 
@@ -68,6 +68,8 @@ pub struct RecordedShortcut {
     target_sha256: String,
     link_sha256: String,
     link_size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    windows_object_id: Option<String>,
 }
 
 impl RecordedShortcut {
@@ -89,6 +91,7 @@ impl RecordedShortcut {
             target_sha256: target_digest.to_string(),
             link_sha256: link.sha256.clone(),
             link_size_bytes: link.size_bytes,
+            windows_object_id: None,
         })
     }
 
@@ -104,11 +107,25 @@ impl RecordedShortcut {
             && canonical_digest(&self.target_sha256)
             && canonical_digest(&self.link_sha256)
             && (1..=MAX_LINK_BYTES).contains(&self.link_size_bytes)
+            && self.windows_object_id.as_deref().is_none_or(valid_object_id)
     }
 }
 
 fn canonical_digest(value: &str) -> bool {
     ArtifactDigest::parse_sha256(value).is_ok_and(|digest| digest.as_str() == value)
+}
+
+fn valid_object_id(value: &str) -> bool {
+    let Some((volume, object)) = value.split_once(':') else {
+        return false;
+    };
+    let valid_hex = |part: &str, length| {
+        part.len() == length
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    };
+    valid_hex(volume, 16) && valid_hex(object, 32) && object.bytes().any(|byte| byte != b'0')
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +240,8 @@ pub enum ShortcutStatus {
     Foreign,
     RecordedMissing,
     RecordedBytesMatch,
+    RecordedObjectMatch,
+    RecordedObjectChanged,
     RecordedChanged,
     InvalidObservation,
 }
@@ -245,6 +264,127 @@ pub fn classify_shortcut(
         }
         (Some(_), Some(_)) => ShortcutStatus::RecordedChanged,
     }
+}
+
+/// A live, read-only Windows shortcut observation. No DELETE or WRITE access
+/// is requested. Parent directory pins and the file handle remain private.
+#[cfg(windows)]
+pub struct PinnedShortcutObservation {
+    observation: ShortcutObservation,
+    object_id: String,
+    _file: std::fs::File,
+    _directories: std::collections::HashMap<std::path::PathBuf, std::fs::File>,
+}
+
+#[cfg(windows)]
+impl PinnedShortcutObservation {
+    pub fn observation(&self) -> &ShortcutObservation {
+        &self.observation
+    }
+
+    pub fn object_id(&self) -> &str {
+        &self.object_id
+    }
+
+    /// Bind observed object identity to the logical manifest action.
+    /// This does not prove historical ownership or authenticate the receipt.
+    pub fn record(
+        &self,
+        action: &WindowsShortcutIntegration,
+        target_digest: &ArtifactDigest,
+    ) -> Result<RecordedShortcut, ShortcutReceiptError> {
+        let mut record = RecordedShortcut::new(action, target_digest, &self.observation)?;
+        record.windows_object_id = Some(self.object_id.clone());
+        Ok(record)
+    }
+
+    pub fn classify(&self, recorded: Option<&RecordedShortcut>) -> ShortcutStatus {
+        let status = classify_shortcut(recorded, Some(&self.observation));
+        if status != ShortcutStatus::RecordedBytesMatch {
+            return status;
+        }
+        match recorded.and_then(|entry| entry.windows_object_id.as_deref()) {
+            Some(id) if id == self.object_id => ShortcutStatus::RecordedObjectMatch,
+            Some(_) => ShortcutStatus::RecordedObjectChanged,
+            None => ShortcutStatus::RecordedBytesMatch,
+        }
+    }
+}
+
+/// Inspect the exact logical shortcut name under a caller-resolved Known
+/// Folder. A caller must independently obtain that folder from Windows;
+/// this primitive does not authorize arbitrary path writes.
+#[cfg(windows)]
+pub fn pin_shortcut_observation(
+    known_folder: &std::path::Path,
+    action: &WindowsShortcutIntegration,
+) -> Result<Option<PinnedShortcutObservation>, crate::PackageEngineError> {
+    use std::{
+        collections::HashMap,
+        fs,
+        io::{self, Read},
+        os::windows::fs::{MetadataExt, OpenOptionsExt},
+    };
+
+    use sha2::{Digest, Sha256};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
+
+    use crate::{
+        PackageEngineError,
+        local_install_receipt::{
+            pin_retention_ancestors, require_single_windows_link, windows_file_identity,
+        },
+    };
+
+    if !known_folder.is_absolute() || known_folder.parent().is_none() {
+        return Err(PackageEngineError::InvalidPackage(
+            "shortcut folder must be an absolute non-root directory",
+        ));
+    }
+    let mut directories = HashMap::new();
+    pin_retention_ancestors(known_folder, &mut directories)?;
+    let destination = known_folder.join(format!("{}.lnk", action.name()));
+    let mut file = match fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(destination)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(PackageEngineError::Io(error)),
+    };
+    let metadata = file.metadata().map_err(PackageEngineError::Io)?;
+    if !metadata.is_file()
+        || metadata.file_attributes() & 0x0400 != 0
+        || !(1..=MAX_LINK_BYTES).contains(&metadata.len())
+    {
+        return Err(PackageEngineError::InvalidPackage(
+            "shortcut is linked, nonregular or oversized",
+        ));
+    }
+    require_single_windows_link(&file)?;
+    let object_id = windows_file_identity(&file)?;
+    let mut digest = Sha256::new();
+    let observed = io::copy(
+        &mut Read::by_ref(&mut file).take(MAX_LINK_BYTES + 1),
+        &mut digest,
+    )
+    .map_err(PackageEngineError::Io)?;
+    if observed != metadata.len() {
+        return Err(PackageEngineError::InvalidPackage(
+            "shortcut size changed during observation",
+        ));
+    }
+    Ok(Some(PinnedShortcutObservation {
+        observation: ShortcutObservation {
+            size_bytes: observed,
+            sha256: format!("{:x}", digest.finalize()),
+        },
+        object_id,
+        _file: file,
+        _directories: directories,
+    }))
 }
 
 #[cfg(test)]
@@ -306,6 +446,50 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shortcut_object_observation_rejects_identical_replacement_and_hardlink() {
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!("turkuaz-link-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let action = WindowsShortcutIntegration::new(
+            "launch",
+            "Turkuaz",
+            WindowsShortcutLocation::Desktop,
+            "app.exe",
+        )
+        .unwrap();
+        let path = root.join("Turkuaz.lnk");
+        let moved = root.join("original.lnk");
+        let digest = ArtifactDigest::parse_sha256(&"a".repeat(64)).unwrap();
+        assert!(pin_shortcut_observation(&root, &action).unwrap().is_none());
+        fs::write(&path, b"fixture link bytes").unwrap();
+        let original = pin_shortcut_observation(&root, &action).unwrap().unwrap();
+        let receipt = original.record(&action, &digest).unwrap();
+        assert_eq!(
+            original.classify(Some(&receipt)),
+            ShortcutStatus::RecordedObjectMatch
+        );
+        assert!(fs::rename(&path, &moved).is_err());
+        assert!(fs::write(&path, b"changed").is_err());
+        drop(original);
+
+        fs::rename(&path, &moved).unwrap();
+        fs::copy(&moved, &path).unwrap();
+        let replacement = pin_shortcut_observation(&root, &action).unwrap().unwrap();
+        assert_eq!(
+            replacement.classify(Some(&receipt)),
+            ShortcutStatus::RecordedObjectChanged
+        );
+        drop(replacement);
+        fs::remove_file(&path).unwrap();
+        fs::rename(&moved, &path).unwrap();
+        fs::hard_link(&path, &moved).unwrap();
+        assert!(pin_shortcut_observation(&root, &action).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

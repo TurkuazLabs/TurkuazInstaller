@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.15
+// Version: 0.1.16
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -734,7 +734,7 @@ pub fn pin_verified_windows_retention<'a>(
 // Pin parents from the volume root down, denying delete sharing so that
 // a checked parent cannot normally be renamed while its descendants are opened.
 #[cfg(windows)]
-fn pin_retention_ancestors(
+pub(super) fn pin_retention_ancestors(
     directory: &Path,
     pins: &mut std::collections::HashMap<PathBuf, fs::File>,
 ) -> Result<(), PackageEngineError> {
@@ -769,7 +769,7 @@ fn pin_retention_ancestors(
 }
 
 #[cfg(windows)]
-fn windows_file_identity(file: &fs::File) -> Result<String, PackageEngineError> {
+pub(super) fn windows_file_identity(file: &fs::File) -> Result<String, PackageEngineError> {
     use std::fmt::Write as _;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -803,7 +803,7 @@ fn windows_file_identity(file: &fs::File) -> Result<String, PackageEngineError> 
 }
 
 #[cfg(windows)]
-fn require_single_windows_link(file: &fs::File) -> Result<(), PackageEngineError> {
+pub(super) fn require_single_windows_link(file: &fs::File) -> Result<(), PackageEngineError> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
