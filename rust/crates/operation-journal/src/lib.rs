@@ -613,6 +613,11 @@ mod tests {
                 RetentionCleanupPlan::new(
                     RetentionIdentity {
                         directory_key: "1.0.0".to_owned(),
+                        windows_root_identity: Some(format!(
+                            "{}:{}",
+                            "1".repeat(16),
+                            "4".repeat(32)
+                        )),
                         active_key: "2.0.0".to_owned(),
                         rollback_key: Some("1.5.0".to_owned()),
                         artifact_sha256: "a".repeat(64),

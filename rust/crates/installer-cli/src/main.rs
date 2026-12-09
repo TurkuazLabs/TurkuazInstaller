@@ -2116,8 +2116,8 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
                     PackageExtractionLimits::default(),
                 )
                 .await?;
-                let audited = deployment.audit_inactive_signed_files(key, &stage)?;
-                let count = audited.len();
+                let audited = deployment.audit_inactive_signed_pinned(key, &stage)?;
+                let count = audited.files.len();
                 if preview_cleanup {
                     use turkuaz_installer_operation_journal::{
                         RetentionCleanupPlan, RetentionFile, RetentionIdentity,
@@ -2148,18 +2148,20 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
                         })
                         .transpose()?;
                     let files: Vec<_> = audited
-                        .into_iter()
+                        .files
+                        .iter()
                         .map(|file| RetentionFile {
-                            path: file.path,
+                            path: file.path.clone(),
                             size_bytes: file.size_bytes,
-                            sha256: file.sha256,
-                            windows_file_identity: file.windows_file_identity,
+                            sha256: file.sha256.clone(),
+                            windows_file_identity: file.windows_file_identity.clone(),
                         })
                         .collect();
                     let inventory_sha256 = RetentionCleanupPlan::inventory_sha256(&files)?;
                     let plan = RetentionCleanupPlan::new(
                         RetentionIdentity {
                             directory_key: key.clone(),
+                            windows_root_identity: audited.windows_root_identity.clone(),
                             active_key,
                             rollback_key,
                             artifact_sha256: release.artifact().digest().to_string(),
@@ -2181,6 +2183,8 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
                     );
                     println!("Preview only; no cleanup journal or deletion was created.");
                 }
+                // The audit result owns the verified handles until this point.
+                drop(audited);
                 println!("Inactive publication matches verified signed package.");
                 if cfg!(windows) {
                     println!(

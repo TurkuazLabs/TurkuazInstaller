@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.7
+// Version: 0.1.8
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -68,6 +68,14 @@ pub struct AuditedRetentionFile {
     pub size_bytes: u64,
     pub sha256: String,
     pub windows_file_identity: Option<String>,
+}
+
+/// Owns the live Windows guard until the audit result is dropped.
+pub struct AuditedRetentionPublication {
+    pub files: Vec<AuditedRetentionFile>,
+    pub windows_root_identity: Option<String>,
+    #[cfg(windows)]
+    _guard: Option<turkuaz_installer_package_engine::PinnedWindowsRetention>,
 }
 
 impl DeploymentInventory {
@@ -148,7 +156,7 @@ impl VersionedDeploymentStore {
         version: &SemanticVersion,
         directory: &Path,
         signed_payload: Option<&Path>,
-    ) -> Result<Vec<AuditedRetentionFile>, DeploymentActivationError> {
+    ) -> Result<AuditedRetentionPublication, DeploymentActivationError> {
         let files = self.verified_directory_files(package_id, version, directory)?;
         if let Some(payload) = signed_payload {
             if collect_inventory(payload)? != files {
@@ -158,7 +166,7 @@ impl VersionedDeploymentStore {
             }
         }
         #[cfg(windows)]
-        let identities = {
+        let guard = {
             use turkuaz_installer_package_engine::{
                 refuse_running_binary_resources, running_resource,
             };
@@ -179,7 +187,7 @@ impl VersionedDeploymentStore {
             refuse_running_binary_resources(&resources)
                 .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))?;
             if signed_payload.is_some() {
-                turkuaz_installer_package_engine::capture_verified_windows_file_identities(
+                Some(turkuaz_installer_package_engine::pin_verified_windows_retention(
                     directory,
                     files
                         .iter()
@@ -189,14 +197,20 @@ impl VersionedDeploymentStore {
                     DeploymentActivationError::Io(io::Error::other(format!(
                         "Retention handle preflight failed: {error}"
                     )))
-                })?
+                })?)
             } else {
-                Vec::new()
+                None
             }
         };
+        #[cfg(windows)]
+        let identities = guard.as_ref().map_or(&[][..], |pin| pin.file_identities());
         #[cfg(not(windows))]
-        let identities: Vec<String> = Vec::new();
-        Ok(files
+        let identities: &[String] = &[];
+        #[cfg(windows)]
+        let windows_root_identity = guard.as_ref().map(|pin| pin.root_identity().to_owned());
+        #[cfg(not(windows))]
+        let windows_root_identity = None;
+        let files = files
             .into_iter()
             .enumerate()
             .map(|(index, file)| AuditedRetentionFile {
@@ -205,7 +219,13 @@ impl VersionedDeploymentStore {
                 sha256: file.sha256,
                 windows_file_identity: identities.get(index).cloned(),
             })
-            .collect())
+            .collect();
+        Ok(AuditedRetentionPublication {
+            files,
+            windows_root_identity,
+            #[cfg(windows)]
+            _guard: guard,
+        })
     }
 }
 

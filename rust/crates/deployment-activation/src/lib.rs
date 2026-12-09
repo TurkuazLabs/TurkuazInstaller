@@ -17,7 +17,9 @@ use turkuaz_installer_package_engine::PackageStage;
 use uuid::Uuid;
 
 mod integrity;
-pub use integrity::{AuditedRetentionFile, DeploymentIntegrityReport, InventoryEntry};
+pub use integrity::{
+    AuditedRetentionFile, AuditedRetentionPublication, DeploymentIntegrityReport, InventoryEntry,
+};
 mod retention;
 pub use retention::{RetentionEntry, RetentionRole};
 

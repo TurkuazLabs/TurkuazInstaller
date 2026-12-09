@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/retention.rs
 // Amac: Eski surum temizligi icin kalici niyet ve monoton dosya ilerlemesi
 // Modul - Rust Repository Contract
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Imzali kaynak kimligi ve korunan surumleri tek journal kaydina baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -23,6 +23,8 @@ const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct RetentionIdentity {
     pub directory_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_root_identity: Option<String>,
     pub active_key: String,
     pub rollback_key: Option<String>,
     pub artifact_sha256: String,
@@ -190,6 +192,10 @@ impl RetentionCleanupPlan {
         let mut seen = HashSet::new();
         let mut identities = HashSet::new();
         let has_identity = self.files[0].windows_file_identity.is_some();
+        let root = identity.windows_root_identity.as_deref();
+        if root.is_some() != has_identity || root.is_some_and(|id| !valid_windows_identity(id)) {
+            return Err(invalid("retention root identity is missing or invalid"));
+        }
         let mut total = 0_u64;
         for file in &self.files {
             if file.path.len() > MAX_PATH_BYTES
@@ -204,7 +210,11 @@ impl RetentionCleanupPlan {
                     .windows_file_identity
                     .as_deref()
                     .is_some_and(|identity| {
-                        !valid_windows_identity(identity) || !identities.insert(identity)
+                        !valid_windows_identity(identity)
+                            || root.is_some_and(|root| {
+                                root == identity || root[..16] != identity[..16]
+                            })
+                            || !identities.insert(identity)
                     })
             {
                 return Err(invalid(
@@ -290,6 +300,7 @@ mod tests {
         }];
         let identity = RetentionIdentity {
             directory_key: "1.0.0".to_owned(),
+            windows_root_identity: Some(format!("{}:{}", "1".repeat(16), "4".repeat(32))),
             active_key: "2.0.0".to_owned(),
             rollback_key: None,
             artifact_sha256: "b".repeat(64),
@@ -320,6 +331,7 @@ mod tests {
         assert!(RetentionCleanupPlan::new(identity.clone(), files.clone()).is_err());
         files.pop();
         files[0].windows_file_identity = None;
+        identity.windows_root_identity = None;
         identity.inventory_sha256 = RetentionCleanupPlan::inventory_sha256(&files).unwrap();
         let preview = RetentionCleanupPlan::new(identity, files).unwrap();
         assert!(
