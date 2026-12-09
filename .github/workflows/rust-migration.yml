@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/rust-migration.yml
 # Amac: Asamali Rust gecisindeki kodu release olusturmadan derleme seviyesinde dogrulamak
 # Modul - GitHub Actions YAML
-# Version: 0.3.19
+# Version: 0.3.20
 # Aciklama: RC artifact icindeki scriptlerin kaynak/hash ve bozulma reddi testleri
 # Bagimli Oldugu Katman: Tool | Repo
 
@@ -349,6 +349,8 @@ jobs:
           retention-days: 7
 
       - name: Download test artifact ZIPs for roundtrip verification
+        id: rc_roundtrip_download
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           pattern: turkuaz-*-v${{ env.RUST_CLI_VERSION }}-windows-x64
@@ -356,11 +358,13 @@ jobs:
           merge-multiple: false
 
       # @dev-id TI-RC-ARTIFACT-005
-      # A finalized upload may briefly be absent from the download listing.
-      # Retry only incomplete discovery, never a byte-integrity failure.
+      # Retry a failed transfer or incomplete discovery once in a fresh root.
+      # The retry itself and all subsequent integrity gates remain mandatory.
       - name: Check downloaded artifact completeness
         id: rc_roundtrip_completeness
         shell: pwsh
+        env:
+          FIRST_DOWNLOAD_OUTCOME: ${{ steps.rc_roundtrip_download.outcome }}
         run: |
           $roundtrip = Join-Path $env:RUNNER_TEMP 'turkuaz-test-artifacts-roundtrip'
           $expected = @('installer-cli', 'setup-gui-stub', 'setup-builder', 'web-setup-test', 'example-test-setup', 'test-artifact-inventory')
@@ -368,10 +372,10 @@ jobs:
             $directory = Join-Path $roundtrip "turkuaz-$_-v$env:RUST_CLI_VERSION-windows-x64"
             !(Test-Path -LiteralPath $directory -PathType Container)
           })
-          if ($missing.Count -eq 0) {
+          if ($env:FIRST_DOWNLOAD_OUTCOME -eq 'success' -and $missing.Count -eq 0) {
             'retry=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           } else {
-            Write-Warning "Artifact listing incomplete: $($missing -join ', '). Retrying once into a fresh directory."
+            Write-Warning "Artifact download outcome=$env:FIRST_DOWNLOAD_OUTCOME; missing=$($missing -join ', '). Retrying once into a fresh directory."
             $diagnosticRoot = Join-Path $env:RUNNER_TEMP 'turkuaz-test-artifacts-roundtrip-incomplete'
             if (Test-Path -LiteralPath $diagnosticRoot) { throw 'Incomplete-download diagnostic root already exists.' }
             if (Test-Path -LiteralPath $roundtrip) {
@@ -381,7 +385,7 @@ jobs:
             Start-Sleep -Seconds 5
           }
 
-      - name: Retry incomplete artifact discovery once
+      - name: Retry failed or incomplete artifact download once
         if: steps.rc_roundtrip_completeness.outputs.retry == 'true'
         uses: actions/download-artifact@v4
         with:
