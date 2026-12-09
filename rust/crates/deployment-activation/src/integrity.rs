@@ -238,12 +238,9 @@ fn read_inventory(
     let package_root = store.package_root(package_id);
     let inventory_root = package_root.join(INVENTORY_DIRECTORY);
     ensure_existing_real_directory(&inventory_root)?;
-    let directory_key = directory
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or(DeploymentActivationError::InvalidInventory(
-            "deployment directory name is invalid",
-        ))?;
+    let directory_key = directory.file_name().and_then(|name| name.to_str()).ok_or(
+        DeploymentActivationError::InvalidInventory("deployment directory name is invalid"),
+    )?;
     let path = inventory_path(&package_root, directory_key);
     let metadata = fs::symlink_metadata(&path).map_err(DeploymentActivationError::Io)?;
     if is_reparse_point(&metadata)

@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.16
+Version: 0.2.17
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -84,3 +84,7 @@ Use the existing retention audit key/version options plus paired `--audit-bundle
 ## Windows signed audit handle preflight
 
 After independent signed content and Restart Manager checks, the Windows signed audit attempts DELETE + read access to every verified payload file, denies write and delete sharing, rejects reparse paths, checks the file object's size and SHA-256 and retains all handles until the bounded 1024-file preflight returns. It never calls file disposition or deletes content. Windows smoke holds an ordinary data file open without delete sharing, requires rejection without mutation and repeats successfully after releasing the handle. This is a diagnostic, not a deletion transaction: handles are released at return, ancestors are checked but not pinned, hard-link ownership is not established, and process/file races after return remain possible. Larger publications fail closed. Automatic cleanup remains disabled.
+
+## Retention directory pinning and hard-link rejection
+
+Windows signed preflight pins ancestors from volume root to each payload parent using directory handles without delete sharing; reparse points are rejected on opened directory objects. A separate 4096-directory limit bounds the handles. Every verified file is checked through GetFileInformationByHandle for exactly one hard link. Windows package-engine regression checks directory rename refusal until pins are released, and signed smoke checks an external hard link is rejected with both names intact. These are preflight restrictions, not a deletion transaction; directory metadata write sharing remains permitted, and all handles are released on return. No ownership receipt is created and automatic cleanup is disabled. The three rustfmt diagnostics from CI #48278640393 were also applied to this branch.

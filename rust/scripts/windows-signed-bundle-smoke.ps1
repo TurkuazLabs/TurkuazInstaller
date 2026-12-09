@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.10
+# Version: 0.3.11
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -602,6 +602,22 @@ fn main() {
     if ($beforeAudit -cne (Get-ManagedStateFingerprint)) {
         throw 'Handle preflight modified deployment or installed state.'
     }
+    $externalLink = Join-Path $script:WorkDirectory 'external-retention-hardlink.txt'
+    New-Item -ItemType HardLink -Path $externalLink -Target $orphanRelease | Out-Null
+    try {
+        $beforeLinkAudit = Get-ManagedStateFingerprint
+        $linkHash = (Get-FileHash -LiteralPath $externalLink -Algorithm SHA256).Hash
+        $linkAudit = Invoke-InstallerExpectFailure -Step 'signed audit rejects externally linked inactive file' -Arguments $signedAuditArgs
+        if (!$linkAudit.Contains('hard links') -or
+            $beforeLinkAudit -cne (Get-ManagedStateFingerprint) -or
+            (Get-FileHash -LiteralPath $externalLink -Algorithm SHA256).Hash -cne $linkHash) {
+            throw 'Hard-link preflight did not preserve both names.'
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $externalLink -ErrorAction Stop
+    }
+    Invoke-Installer -Step 'signed audit succeeds after hard link removal' -Arguments $signedAuditArgs | Out-Null
     # Start only the disposable fixture from the inactive publication.
     $runningMarker = Join-Path $script:WorkDirectory ('retention-running-' + [Guid]::NewGuid().ToString('N') + '.txt')
     $runningFixture = $null

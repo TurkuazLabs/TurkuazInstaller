@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.10
+// Version: 0.1.11
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -609,12 +609,8 @@ pub fn preflight_verified_windows_files<'a>(
     if !root.is_absolute() || root.parent().is_none() {
         return Err(invalid("retention root must be a non-root absolute path"));
     }
-    for ancestor in root.ancestors() {
-        let meta = fs::symlink_metadata(ancestor).map_err(PackageEngineError::Io)?;
-        if !meta.is_dir() || meta.file_type().is_symlink() || is_reparse(&meta) {
-            return Err(invalid("retention root contains a junction or link"));
-        }
-    }
+    let mut directories = std::collections::HashMap::new();
+    pin_retention_ancestors(root, &mut directories)?;
     let mut handles = Vec::new();
     let mut seen = HashSet::new();
     for (path, size_bytes, sha256) in files {
@@ -637,13 +633,76 @@ pub fn preflight_verified_windows_files<'a>(
             sha256: sha256.to_owned(),
         };
         let full = checked_file_path(root, &item)?;
+        let parent = full
+            .parent()
+            .ok_or(invalid("retention file has no parent directory"))?;
+        pin_retention_ancestors(parent, &mut directories)?;
         let handle =
             open_verified_windows_file_with_share(&full, &item, WINDOWS_FILE_SHARE_READ)?
                 .ok_or(invalid("retention file disappeared during handle preflight"))?;
+        require_single_windows_link(&handle)?;
         handles.push(handle);
     }
     // Dropping handles releases sharing restrictions; no disposition call.
     Ok(handles.len())
+}
+
+// Pin parents from the volume root down, denying delete sharing so that
+// a checked parent cannot normally be renamed while its descendants are opened.
+#[cfg(windows)]
+fn pin_retention_ancestors(
+    directory: &Path,
+    pins: &mut std::collections::HashMap<PathBuf, fs::File>,
+) -> Result<(), PackageEngineError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    const MAX_PINNED_DIRECTORIES: usize = 4096;
+    let ancestors: Vec<_> = directory.ancestors().collect();
+    for path in ancestors.into_iter().rev() {
+        if pins.contains_key(path) {
+            continue;
+        }
+        if pins.len() >= MAX_PINNED_DIRECTORIES {
+            return Err(invalid("retention directory handle limit exceeded"));
+        }
+        let file = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(PackageEngineError::Io)?;
+        let metadata = file.metadata().map_err(PackageEngineError::Io)?;
+        if !metadata.is_dir() || is_reparse(&metadata) || metadata.file_type().is_symlink() {
+            return Err(invalid("retention root contains a junction or link"));
+        }
+        pins.insert(path.to_path_buf(), file);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn require_single_windows_link(file: &fs::File) -> Result<(), PackageEngineError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: file owns a live handle; the API initializes the output on success.
+    let result = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
+    if result == 0 {
+        return Err(PackageEngineError::Io(io::Error::last_os_error()));
+    }
+    // SAFETY: the successful API call initialized info.
+    let info = unsafe { info.assume_init() };
+    if info.nNumberOfLinks != 1 {
+        return Err(invalid("retention file has multiple or unknown hard links"));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -804,6 +863,21 @@ mod tests {
         assert!(target.join("bin/hello.txt").exists());
         assert!(uninstall_local_install(&target, "other.package").is_err());
         assert!(target.join(RECORD_NAME).exists());
+        fs::remove_dir_all(base).expect("cleanup");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retention_directory_pin_blocks_rename_until_released() {
+        let (base, target) = fixture();
+        let nested = target.join("bin");
+        let renamed = target.join("renamed-bin");
+        let mut pins = std::collections::HashMap::new();
+        pin_retention_ancestors(&nested, &mut pins).expect("pin ancestors");
+        assert!(fs::rename(&nested, &renamed).is_err());
+        assert!(nested.join("hello.txt").is_file());
+        drop(pins);
+        fs::rename(&nested, &renamed).expect("rename after releasing pins");
         fs::remove_dir_all(base).expect("cleanup");
     }
 

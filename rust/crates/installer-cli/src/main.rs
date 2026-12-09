@@ -2052,10 +2052,8 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
                 let nonce = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)?
                     .as_nanos();
-                let extraction = data_root.join(format!(
-                    ".retention-audit-{}-{nonce}",
-                    process::id()
-                ));
+                let extraction =
+                    data_root.join(format!(".retention-audit-{}-{nonce}", process::id()));
                 let files = tokio::task::spawn_blocking(move || {
                     extract_setup_bundle(bundle_path, extraction)
                 })
@@ -2098,7 +2096,9 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
             } else {
                 deployment.audit_inactive_publication(&package_id, key, &version)?
             };
-            println!("Inactive publication matches local inventory: key={key} version={version} files={count}");
+            println!(
+                "Inactive publication matches local inventory: key={key} version={version} files={count}"
+            );
             if cfg!(windows) {
                 println!("Running binary check: no use reported at query time.");
             } else {

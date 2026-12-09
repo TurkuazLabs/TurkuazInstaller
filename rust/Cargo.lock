@@ -3040,6 +3040,7 @@ dependencies = [
  "turkuaz-installer-artifact-validation",
  "turkuaz-installer-domain",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
