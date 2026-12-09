@@ -471,6 +471,7 @@ fn operation_from_number(value: i32) -> Result<InstallerOperationType, JournalEr
         2 => Ok(InstallerOperationType::Repair),
         3 => Ok(InstallerOperationType::Rollback),
         4 => Ok(InstallerOperationType::Uninstall),
+        5 => Ok(InstallerOperationType::RetentionCleanup),
         _ => Err(JournalError::InvalidEntry("operation value is unknown")),
     }
 }
