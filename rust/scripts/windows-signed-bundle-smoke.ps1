@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.1
+# Version: 0.3.2
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -121,6 +121,68 @@ function Invoke-InstallerExpectFailure {
         throw "Installer unexpectedly accepted '$Step'."
     }
     return $result.Output
+}
+
+# @dev-id TI-SIGNED-JOURNAL-FAULT-001
+# Compare active deployment, state and unmanaged files byte-for-byte.
+function Get-ManagedStateFingerprint {
+    $records = @(
+        foreach ($root in @($script:TargetPath, (Join-Path $script:DataRoot 'state'))) {
+            if (Test-Path -LiteralPath $root -PathType Container) {
+                foreach ($file in (Get-ChildItem -LiteralPath $root -Recurse -Force -File)) {
+                    $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+                    "$($file.FullName)|$($file.Length)|$hash"
+                }
+            }
+        }
+    )
+    return (($records | Sort-Object -CaseSensitive) -join "`n")
+}
+
+function Assert-JournalStorageRejection {
+    param(
+        [Parameter(Mandatory = $true)][string]$Label,
+        [Parameter(Mandatory = $true)][string[]]$Arguments
+    )
+
+    # Isolated CI data root only. A regular file at journal/ deterministically
+    # simulates unavailable journal storage without changing ACLs or filling a disk.
+    New-Item -ItemType Directory -Path $script:DataRoot -Force | Out-Null
+    $journal = Join-Path $script:DataRoot 'journal'
+    $backup = Join-Path $script:DataRoot ('journal-ci-backup-' + [Guid]::NewGuid().ToString('N'))
+    $hadJournal = Test-Path -LiteralPath $journal -PathType Container
+    if ((Test-Path -LiteralPath $journal) -and !$hadJournal) {
+        throw 'Unexpected preexisting journal storage obstruction.'
+    }
+    if ($hadJournal) {
+        Move-Item -LiteralPath $journal -Destination $backup
+    }
+    $marker = 'turkuaz-ci-journal-storage-obstruction'
+    try {
+        [IO.File]::WriteAllText($journal, $marker)
+        $before = Get-ManagedStateFingerprint
+        $failure = Invoke-InstallerExpectFailure -Step "journal storage unavailable: $Label" -Arguments $Arguments
+        if ($failure -notmatch '(?i)journal') {
+            throw "Expected a journal-related failure for $Label."
+        }
+        if (!(Test-Path -LiteralPath $journal -PathType Leaf) -or
+            [IO.File]::ReadAllText($journal) -cne $marker) {
+            throw "Journal obstruction was modified during $Label."
+        }
+        $after = Get-ManagedStateFingerprint
+        if ($before -cne $after) {
+            throw "Managed deployment, installed state or user files changed during rejected $Label."
+        }
+        Write-Host "PASS: journal storage failure rejected $Label; existing files unchanged."
+    }
+    finally {
+        if (Test-Path -LiteralPath $journal -PathType Leaf) {
+            Remove-Item -LiteralPath $journal -Force
+        }
+        if ($hadJournal -and !(Test-Path -LiteralPath $journal)) {
+            Move-Item -LiteralPath $backup -Destination $journal
+        }
+    }
 }
 
 function Invoke-AppLaunchCheck {
@@ -359,6 +421,12 @@ fn main() {
     $versionOne = New-SignedBundle -Version '1.0.0'
     $versionTwo = New-SignedBundle -Version '1.1.0'
 
+    Assert-JournalStorageRejection -Label 'install' -Arguments @(
+        'install-bundle', '--package-id', $script:PackageId,
+        '--bundle', $versionOne.Bundle, '--trust-store', $script:TrustStorePath,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--operation', 'install'
+    )
     Invoke-Installer -Step 'install version 1.0.0 from offline bundle' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,
         '--bundle', $versionOne.Bundle, '--trust-store', $script:TrustStorePath,
@@ -371,6 +439,12 @@ fn main() {
     [IO.File]::WriteAllText($sentinelPath, 'unmanaged', [Text.UTF8Encoding]::new($false))
     Invoke-AppLaunchCheck -Label 'version 1.0.0'
 
+    Assert-JournalStorageRejection -Label 'update' -Arguments @(
+        'install-bundle', '--package-id', $script:PackageId,
+        '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--operation', 'update'
+    )
     Invoke-Installer -Step 'update to version 1.1.0 from offline bundle' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,
         '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
@@ -400,6 +474,12 @@ fn main() {
         '--target', $script:TargetPath, '--data-root', $script:DataRoot
     ) | Out-Null
 
+    Assert-JournalStorageRejection -Label 'repair' -Arguments @(
+        'install-bundle', '--package-id', $script:PackageId,
+        '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--operation', 'repair'
+    )
     Invoke-Installer -Step 'repair version 1.1.0 from offline bundle' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,
         '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
@@ -414,6 +494,12 @@ fn main() {
         throw 'Repair did not restore version 1.1.0.'
     }
 
+    Assert-JournalStorageRejection -Label 'rollback' -Arguments @(
+        'install-bundle', '--package-id', $script:PackageId,
+        '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--operation', 'rollback'
+    )
     Invoke-Installer -Step 'rollback to version 1.0.0 under signed policy' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,
         '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
@@ -429,6 +515,11 @@ fn main() {
     }
     Invoke-AppLaunchCheck -Label 'version 1.0.0 after rollback'
 
+    Assert-JournalStorageRejection -Label 'uninstall' -Arguments @(
+        'uninstall', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--confirm-uninstall', 'YES'
+    )
     Invoke-Installer -Step 'uninstall managed package' -Arguments @(
         'uninstall', '--package-id', $script:PackageId,
         '--target', $script:TargetPath, '--data-root', $script:DataRoot,

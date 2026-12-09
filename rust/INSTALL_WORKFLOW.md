@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.6
+Version: 0.2.7
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -44,3 +44,7 @@ The service rollback method requires the caller to provide the signed current re
 - Prerequisite checks/installers and Windows registry/shortcut integration remain future work. On no-argument launch, the GUI shows startup recovery results and blocks new setup if recovery is ambiguous; custom data roots are checked per package operation.
 - The Windows CLI CI artifact is a development binary, not the Turkuaz setup.
 - CI also creates an ephemeral Windows test certificate, verifies a detached CMS-signed offline bundle, runs install/update/launch/tamper detection/repair/rollback/uninstall, builds the single Rust primary setup, Authenticode-signs the self-extracting primary with the test certificate, and installs from that signed executable. Acceptance with the production publisher certificate and on a clean end-user VM remains unrun.
+
+## Journal storage fault regression
+
+The existing Windows signed offline lifecycle smoke uses an isolated temporary data root to replace the journal directory temporarily with a regular file. For each install, update, repair, rollback and uninstall command it requires a nonzero exit with a journal-related diagnostic, compares target and installed-state file names, lengths and SHA-256 hashes, restores journal storage and runs the original successful lifecycle operation. This exercises the CLI and service boundary; rejection may occur in CLI recovery preflight, so it is not proof that every individual post-start write failure or power-loss point is covered. No real disk filling, ACL changes or user data are involved.
