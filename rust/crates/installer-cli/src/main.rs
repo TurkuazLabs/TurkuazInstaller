@@ -2101,7 +2101,9 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
                 let count = deployment.audit_inactive_signed_publication(key, &stage)?;
                 println!("Inactive publication matches verified signed package.");
                 if cfg!(windows) {
-                    println!("Windows handle preflight: verified DELETE access, no deletion performed.");
+                    println!(
+                        "Windows handle preflight: verified DELETE access, no deletion performed."
+                    );
                 }
                 count
             } else {

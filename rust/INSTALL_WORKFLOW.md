@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.18
+Version: 0.2.19
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -103,3 +103,7 @@ Operation number 5 is reserved for RetentionCleanup; existing numeric operation 
 - Acceptance requires actual locked-file, late replacement, hard-link, unknown-content, partial disposition and process termination scenarios, including idempotent recovery and unchanged active/rollback/user bytes. Physical power-loss and Windows filesystem semantics require separate acceptance.
 
 These are planned transaction requirements; the operation reservation and recovery refusal are implemented, but intent storage, per-file progress and disposal/recovery are not yet implemented.
+
+## Directory share-access correction
+
+CI #48328851851 rejected the metadata-only directory pin: rename succeeded while the handle was live. The pin now requests FILE_LIST_DIRECTORY together with FILE_READ_ATTRIBUTES, while continuing to omit FILE_SHARE_DELETE. The original rename-refusal regression is preserved without weakening its assertion. Three observed rustfmt diagnostics are applied verbatim. The new access mask still needs independent Windows CI; no deletion is enabled.

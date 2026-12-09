@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.11
+// Version: 0.1.12
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -637,9 +637,10 @@ pub fn preflight_verified_windows_files<'a>(
             .parent()
             .ok_or(invalid("retention file has no parent directory"))?;
         pin_retention_ancestors(parent, &mut directories)?;
-        let handle =
-            open_verified_windows_file_with_share(&full, &item, WINDOWS_FILE_SHARE_READ)?
-                .ok_or(invalid("retention file disappeared during handle preflight"))?;
+        let handle = open_verified_windows_file_with_share(&full, &item, WINDOWS_FILE_SHARE_READ)?
+            .ok_or(invalid(
+                "retention file disappeared during handle preflight",
+            ))?;
         require_single_windows_link(&handle)?;
         handles.push(handle);
     }
@@ -656,8 +657,8 @@ fn pin_retention_ancestors(
 ) -> Result<(), PackageEngineError> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
     const MAX_PINNED_DIRECTORIES: usize = 4096;
@@ -670,7 +671,7 @@ fn pin_retention_ancestors(
             return Err(invalid("retention directory handle limit exceeded"));
         }
         let file = fs::OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
+            .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)

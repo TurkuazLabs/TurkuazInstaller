@@ -171,9 +171,9 @@ impl VersionedDeploymentStore {
             if signed_payload.is_some() {
                 turkuaz_installer_package_engine::preflight_verified_windows_files(
                     directory,
-                    files.iter().map(|file| {
-                        (file.path.as_str(), file.size_bytes, file.sha256.as_str())
-                    }),
+                    files
+                        .iter()
+                        .map(|file| (file.path.as_str(), file.size_bytes, file.sha256.as_str())),
                 )
                 .map_err(|error| {
                     DeploymentActivationError::Io(io::Error::other(format!(
