@@ -54,8 +54,8 @@ pub use setup_theme::{
     SetupThemePreset,
 };
 pub use shortcut_receipt::{
-    RecordedShortcut, ShortcutObservation, ShortcutReceipt, ShortcutReceiptError,
-    ShortcutStatus, classify_shortcut,
+    RecordedShortcut, ShortcutObservation, ShortcutReceipt, ShortcutReceiptError, ShortcutStatus,
+    classify_shortcut,
 };
 pub use turkuaz_av_adapter::{NoMatchPolicy, TurkuazAvScanner};
 pub use unsigned_setup::{

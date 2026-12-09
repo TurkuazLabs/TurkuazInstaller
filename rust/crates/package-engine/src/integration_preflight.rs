@@ -176,13 +176,15 @@ mod tests {
 
     fn policy(path: &str) -> WindowsIntegrationPolicy {
         WindowsIntegrationPolicy::new(
-            vec![WindowsShortcutIntegration::new(
-                "launch",
-                "Turkuaz",
-                WindowsShortcutLocation::Desktop,
-                path,
-            )
-            .unwrap()],
+            vec![
+                WindowsShortcutIntegration::new(
+                    "launch",
+                    "Turkuaz",
+                    WindowsShortcutLocation::Desktop,
+                    path,
+                )
+                .unwrap(),
+            ],
             vec![WindowsProtocolIntegration::new("turkuaz-app", path).unwrap()],
         )
         .unwrap()

@@ -72,9 +72,9 @@ impl WindowsProtocolIntegration {
                 .bytes()
                 .next()
                 .is_some_and(|byte| byte.is_ascii_alphabetic())
-            || !scheme.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')
-            })
+            || !scheme
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
         {
             return Err(DomainError::InvalidWindowsIntegration);
         }
@@ -173,7 +173,10 @@ fn valid_windows_segment(value: &str) -> bool {
         || value.starts_with(' ')
         || value.chars().any(|character| {
             character.is_control()
-                || matches!(character, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '~')
+                || matches!(
+                    character,
+                    '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '~'
+                )
         })
     {
         return false;
@@ -246,8 +249,7 @@ mod tests {
                 "{path:?}"
             );
         }
-        let protocol =
-            WindowsProtocolIntegration::new("Turkuaz-App", r"bin\Uygulama.EXE").unwrap();
+        let protocol = WindowsProtocolIntegration::new("Turkuaz-App", r"bin\Uygulama.EXE").unwrap();
         assert_eq!(protocol.scheme(), "turkuaz-app");
         assert_eq!(protocol.executable_relative_path(), "bin/Uygulama.EXE");
     }

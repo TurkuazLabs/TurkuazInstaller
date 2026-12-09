@@ -77,7 +77,9 @@ impl RecordedShortcut {
         link: &ShortcutObservation,
     ) -> Result<Self, ShortcutReceiptError> {
         if !link.valid() {
-            return Err(ShortcutReceiptError::Invalid("invalid shortcut observation"));
+            return Err(ShortcutReceiptError::Invalid(
+                "invalid shortcut observation",
+            ));
         }
         Ok(Self {
             action_id: action.id().to_owned(),
