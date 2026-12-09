@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.13
+// Version: 0.1.14
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -616,12 +616,47 @@ pub fn capture_verified_windows_file_identities<'a>(
     root: &Path,
     files: impl IntoIterator<Item = (&'a str, u64, &'a str)>,
 ) -> Result<Vec<String>, PackageEngineError> {
+    Ok(pin_verified_windows_retention(root, files)?.identities)
+}
+
+/// Owns live file and directory handles until the caller drops this guard.
+/// Read-only: no file handle or disposition API is exposed.
+#[cfg(windows)]
+pub struct PinnedWindowsRetention {
+    identities: Vec<String>,
+    root_identity: String,
+    _files: Vec<fs::File>,
+    _directories: std::collections::HashMap<PathBuf, fs::File>,
+}
+
+#[cfg(windows)]
+impl PinnedWindowsRetention {
+    pub fn root_identity(&self) -> &str {
+        &self.root_identity
+    }
+
+    pub fn file_identities(&self) -> &[String] {
+        &self.identities
+    }
+}
+
+/// @dev-id TI-WIN-RETENTION-IDENTITY-002
+/// Hold verified handles across caller-side validation. Never delete files.
+#[cfg(windows)]
+pub fn pin_verified_windows_retention<'a>(
+    root: &Path,
+    files: impl IntoIterator<Item = (&'a str, u64, &'a str)>,
+) -> Result<PinnedWindowsRetention, PackageEngineError> {
     const MAX_PINNED_FILES: usize = 1024;
     if !root.is_absolute() || root.parent().is_none() {
         return Err(invalid("retention root must be a non-root absolute path"));
     }
     let mut directories = std::collections::HashMap::new();
     pin_retention_ancestors(root, &mut directories)?;
+    let root_handle = directories
+        .get(root)
+        .ok_or(invalid("retention root directory handle is missing"))?;
+    let root_identity = windows_file_identity(root_handle)?;
     let mut handles = Vec::new();
     let mut identities = Vec::new();
     let mut seen = HashSet::new();
@@ -662,8 +697,12 @@ pub fn capture_verified_windows_file_identities<'a>(
         identities.push(identity);
         handles.push(handle);
     }
-    // Dropping handles releases sharing restrictions; no disposition call.
-    Ok(identities)
+    Ok(PinnedWindowsRetention {
+        identities,
+        root_identity,
+        _files: handles,
+        _directories: directories,
+    })
 }
 
 // Pin parents from the volume root down, denying delete sharing so that
@@ -944,6 +983,44 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::rename(&original, &path).unwrap();
         assert_eq!(capture(), first);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retention_guard_keeps_verified_file_and_directory_handles_live() {
+        let (base, target) = fixture();
+        let path = target.join("bin/hello.txt");
+        let moved = base.join("moved");
+        let digest = format!("{:x}", Sha256::digest(b"trusted contents"));
+        let pin = || {
+            pin_verified_windows_retention(&target, [("bin/hello.txt", 16, digest.as_str())])
+                .unwrap()
+        };
+        let guard = pin();
+        let original_root_id = guard.root_identity().to_owned();
+        let original_files = guard.file_identities().to_vec();
+        assert_eq!(original_root_id.len(), 49);
+        assert_eq!(original_files.len(), 1);
+        assert!(fs::rename(&target, &moved).is_err());
+        assert!(fs::write(&path, b"changed").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"trusted contents");
+        drop(guard);
+
+        fs::rename(&target, &moved).unwrap();
+        fs::create_dir_all(target.join("bin")).unwrap();
+        fs::copy(moved.join("bin/hello.txt"), &path).unwrap();
+        let replacement = pin();
+        assert_ne!(replacement.root_identity(), original_root_id);
+        assert_ne!(replacement.file_identities(), original_files.as_slice());
+        drop(replacement);
+        fs::remove_dir_all(&target).unwrap();
+        fs::rename(&moved, &target).unwrap();
+
+        let restored = pin();
+        assert_eq!(restored.root_identity(), original_root_id);
+        assert_eq!(restored.file_identities(), original_files.as_slice());
+        drop(restored);
         fs::remove_dir_all(base).unwrap();
     }
 

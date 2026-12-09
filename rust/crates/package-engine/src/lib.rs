@@ -30,7 +30,8 @@ pub use local_install_receipt::{
 };
 #[cfg(windows)]
 pub use local_install_receipt::{
-    capture_verified_windows_file_identities, preflight_verified_windows_files,
+    PinnedWindowsRetention, capture_verified_windows_file_identities,
+    pin_verified_windows_retention, preflight_verified_windows_files,
     refuse_running_binary_resources, running_resource,
 };
 pub use malware_scan::{
