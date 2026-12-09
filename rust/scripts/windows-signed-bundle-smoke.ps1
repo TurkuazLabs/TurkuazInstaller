@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.5
+# Version: 0.3.6
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -606,6 +606,34 @@ fn main() {
         throw 'Same-version retry selected or modified the inactive publication.'
     }
     Write-Host 'PASS: same signed update retried with a fresh verified publication; inactive bytes preserved.'
+    $foreignEntry = Join-Path $orphanRoot 'foreign.txt'
+    [IO.File]::WriteAllText($foreignEntry, 'unmanaged-retention-fixture')
+    $beforePlan = Get-ManagedStateFingerprint
+    $plan = Invoke-Installer -Step 'read-only retention classification' -Arguments @(
+        'retention-plan', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot
+    )
+    foreach ($role in @('active', 'rollback', 'inactive-unverified', 'unknown')) {
+        if ($plan -notmatch "(?m)^role=$role directory=") {
+            throw "Retention plan did not report $role."
+        }
+    }
+    if ($beforePlan -cne (Get-ManagedStateFingerprint)) {
+        throw 'Retention planning modified deployment or installed state.'
+    }
+    Write-RecoveryJournal -Operation 1 -Phase 0 -Version '1.2.0'
+    $journalBeforePlan = (Get-FileHash -LiteralPath $journalPath -Algorithm SHA256).Hash
+    $rejectedPlan = Invoke-InstallerExpectFailure -Step 'retention blocked by pending journal' -Arguments @(
+        'retention-plan', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot
+    )
+    if (!$rejectedPlan.Contains('Pending journal') -or
+        (Get-FileHash -LiteralPath $journalPath -Algorithm SHA256).Hash -cne $journalBeforePlan -or
+        $beforePlan -cne (Get-ManagedStateFingerprint)) {
+        throw 'Retention planning changed pending recovery evidence.'
+    }
+    Invoke-RecoveryCheck -Label 'clear retention test journal'
+
     $releasePath = Join-Path $activeDirectory 'release.txt'
     if (!(Test-Path -LiteralPath $releasePath -PathType Leaf)) {
         throw 'The active deployment is missing release.txt.'

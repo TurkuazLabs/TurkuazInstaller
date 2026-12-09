@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/lib.rs
 // Amac: Kurulum payload'ini immutable surum dizinine yayinlayip etkin surumu atomik secmek
 // Modul - Rust Library
-// Version: 0.3.2
+// Version: 0.3.3
 // Aciklama: Yeni deployment hazirlanirken etkin surum isaretcisini korur
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 mod integrity;
 pub use integrity::DeploymentIntegrityReport;
+mod retention;
+pub use retention::{RetentionEntry, RetentionRole};
 
 const ACTIVE_FILE: &str = "active.json";
 const MAXIMUM_ACTIVE_FILE_BYTES: u64 = 4 * 1024;

@@ -1,0 +1,147 @@
+// Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/retention.rs
+// Amac: Surum dizinlerini silmeden saklama rolleriyle siniflandirmak
+// Modul - Rust Library
+// Version: 0.1.0
+// Aciklama: Aktif ve rollback dizinleri korunur; diger girdiler dogrulanmamis sayilir
+// Bagimli Oldugu Katman: Service | Infrastructure
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use turkuaz_installer_domain::package_id::PackageId;
+
+use super::{DeploymentActivationError, VersionedDeploymentStore, ensure_existing_directory};
+
+const MAX_RETENTION_ENTRIES: usize = 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetentionRole {
+    Active,
+    Rollback,
+    InactiveUnverified,
+    Unknown,
+}
+
+impl RetentionRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Rollback => "rollback",
+            Self::InactiveUnverified => "inactive-unverified",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetentionEntry {
+    pub directory: PathBuf,
+    pub role: RetentionRole,
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+fn real_directory(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT: never descend into a junction.
+        const REPARSE_POINT: u32 = 0x400;
+        metadata.is_dir() && metadata.file_attributes() & REPARSE_POINT == 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_dir()
+    }
+}
+
+impl VersionedDeploymentStore {
+    /// @dev-id TIZ-DEPLOY-RETENTION-010
+    /// @contract Caller holds package lock. Read-only classification; never authorizes deletion.
+    pub fn retention_plan(
+        &self,
+        package_id: &PackageId,
+    ) -> Result<Vec<RetentionEntry>, DeploymentActivationError> {
+        if self.has_uninstall_quarantine(package_id)? {
+            return Err(DeploymentActivationError::InvalidLayout(
+                "uninstall quarantine requires recovery before retention planning",
+            ));
+        }
+        let active = self
+            .current(package_id)?
+            .ok_or(DeploymentActivationError::InvalidLayout(
+                "active deployment is missing",
+            ))?;
+        let versions = self.package_root(package_id).join("versions");
+        ensure_existing_directory(&versions)?;
+        let metadata = fs::symlink_metadata(&versions).map_err(DeploymentActivationError::Io)?;
+        if !real_directory(&metadata) {
+            return Err(DeploymentActivationError::InvalidLayout(
+                "versions root is not a real directory",
+            ));
+        }
+
+        let mut entries = Vec::new();
+        for item in fs::read_dir(&versions).map_err(DeploymentActivationError::Io)? {
+            if entries.len() >= MAX_RETENTION_ENTRIES {
+                return Err(DeploymentActivationError::InvalidLayout(
+                    "retention scan exceeds the 1024-entry limit",
+                ));
+            }
+            let path = item.map_err(DeploymentActivationError::Io)?.path();
+            let metadata = fs::symlink_metadata(&path).map_err(DeploymentActivationError::Io)?;
+            let role = if same_path(&path, active.directory()) {
+                if !real_directory(&metadata) {
+                    return Err(DeploymentActivationError::InvalidLayout(
+                        "active retention entry is not a real directory",
+                    ));
+                }
+                RetentionRole::Active
+            } else if active
+                .previous_directory()
+                .is_some_and(|previous| same_path(&path, previous))
+            {
+                if !real_directory(&metadata) {
+                    return Err(DeploymentActivationError::InvalidLayout(
+                        "rollback retention entry is not a real directory",
+                    ));
+                }
+                RetentionRole::Rollback
+            } else if real_directory(&metadata) {
+                RetentionRole::InactiveUnverified
+            } else {
+                RetentionRole::Unknown
+            };
+            entries.push(RetentionEntry {
+                directory: path,
+                role,
+            });
+        }
+        if !entries
+            .iter()
+            .any(|entry| entry.role == RetentionRole::Active)
+            || (active.previous_directory().is_some()
+                && !entries
+                    .iter()
+                    .any(|entry| entry.role == RetentionRole::Rollback))
+        {
+            return Err(DeploymentActivationError::InvalidLayout(
+                "protected deployment is missing from retention scan",
+            ));
+        }
+        entries.sort_by(|left, right| left.directory.cmp(&right.directory));
+        Ok(entries)
+    }
+}

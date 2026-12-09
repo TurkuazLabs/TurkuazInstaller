@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.11
+Version: 0.2.12
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -64,3 +64,7 @@ A failed update or rollback state write restores the exact prior active snapshot
 ## Same-version retry after failed activation commit
 
 When the canonical version directory already exists but that version is not active, a fresh verified stage is published to a unique retry directory with its own integrity inventory. The active version cannot be republished through this path; use repair instead. A non-directory canonical publication is rejected. Existing inactive bytes and inventories are preserved. Windows smoke locks installed state during a signed update, restores the old active snapshot, deliberately changes the inactive release file, then retries the exact signed update and verifies the new active directory and old file hash. Automatic garbage collection, bounded retention, and a real power-loss test remain separate gates. The deployment root must be trusted and the package lock held.
+
+## Read-only retention plan
+
+Run `turkuaz-installer retention-plan --package-id ID --target DIR --data-root DIR` to classify direct version-root entries as active, rollback, inactive-unverified or unknown. The command requires the package lock, consistent verified active state and no pending journal or uninstall quarantine. It does not automatically recover a journal, traverse inactive payloads, estimate reclaimable space or delete anything. Inactive entries are not proven disposable; this is a bounded 1024-entry diagnostic, not an automatic garbage collector. Windows signed smoke checks all four roles, byte preservation and refusal to clear a pending journal. Explicit ownership proof, running-process detection, deletion policy and retention limits remain future gates.
