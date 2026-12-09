@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.2
+// Version: 0.4.3
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -223,6 +223,16 @@ impl JsonOperationJournalRepository {
     /// @contract Writes a same-directory temporary file, flushes it, then atomically replaces the package journal.
     /// @depends Tokio filesystem, JSON serialization, and unique temporary names.
     pub async fn save(&self, entry: &JournalEntry) -> Result<(), JournalError> {
+        if entry.phase == InstallerOperationPhase::ApplyingIntegrations
+            || self
+                .get(&entry.package_id)
+                .await?
+                .is_some_and(|old| old.phase == InstallerOperationPhase::ApplyingIntegrations)
+        {
+            return Err(JournalError::InvalidEntry(
+                "integration checkpoint requires a dedicated transaction writer",
+            ));
+        }
         if entry.retention_plan.is_some()
             || self
                 .get(&entry.package_id)
@@ -310,14 +320,17 @@ impl JsonOperationJournalRepository {
     }
 
     pub async fn delete(&self, package_id: &PackageId) -> Result<(), JournalError> {
-        if self
-            .get(package_id)
-            .await?
-            .is_some_and(|entry| entry.operation == InstallerOperationType::RetentionCleanup)
-        {
-            return Err(JournalError::InvalidEntry(
-                "retention cleanup journal requires dedicated recovery",
-            ));
+        if let Some(entry) = self.get(package_id).await? {
+            if entry.operation == InstallerOperationType::RetentionCleanup {
+                return Err(JournalError::InvalidEntry(
+                    "retention cleanup journal requires dedicated recovery",
+                ));
+            }
+            if entry.phase == InstallerOperationPhase::ApplyingIntegrations {
+                return Err(JournalError::InvalidEntry(
+                    "integration checkpoint requires dedicated recovery",
+                ));
+            }
         }
         match fs::remove_file(self.path_for(package_id)).await {
             Ok(()) => sync_directory(self.options.root_directory())
@@ -714,6 +727,35 @@ mod tests {
             let stored = repository.get(&entry.package_id).await.unwrap().unwrap();
             assert_eq!(stored.phase, InstallerOperationPhase::Completed);
             assert_eq!(stored.retention_plan.unwrap().confirmed_prefix(), 1);
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ordinary_journal_writer_cannot_clear_or_replace_integration_checkpoint() {
+        let root = temporary_directory();
+        let repository = JsonOperationJournalRepository::new(
+            JsonOperationJournalRepositoryOptions::new(&root).unwrap(),
+        );
+        block_on(async {
+            let mut entry = sample_entry("ci.integrations");
+            entry.phase = InstallerOperationPhase::ApplyingIntegrations;
+            assert!(repository.save(&entry).await.is_err());
+
+            // Synthetic persisted record from an interrupted integration
+            // transaction. Only the test bypasses the public writer.
+            repository.save_document(&entry).await.unwrap();
+            let path = root.join("ci.integrations.json");
+            let before = std::fs::read(&path).unwrap();
+            let stored = repository.get(&entry.package_id).await.unwrap().unwrap();
+            assert_eq!(stored.phase, InstallerOperationPhase::ApplyingIntegrations);
+            assert_eq!(repository.list().await.unwrap().len(), 1);
+            assert!(repository.delete(&entry.package_id).await.is_err());
+            entry.phase = InstallerOperationPhase::Completed;
+            assert!(repository.save(&entry).await.is_err());
+            let unrelated = sample_entry("ci.integrations");
+            assert!(repository.save(&unrelated).await.is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
         });
         std::fs::remove_dir_all(root).unwrap();
     }

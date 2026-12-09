@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.43
+// Version: 0.2.44
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -1392,6 +1392,16 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Retention cleanup journal requires dedicated recovery. No files or state were changed.",
+        )
+        .into());
+    }
+
+    // Matching installed and active versions do not prove that a shortcut
+    // or registry operation finished. Preserve the reserved checkpoint.
+    if entry.phase == InstallerOperationPhase::ApplyingIntegrations {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Integration checkpoint requires dedicated recovery. No files or state were changed.",
         )
         .into());
     }

@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.14
+# Version: 0.3.15
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -808,6 +808,24 @@ fn main() {
             (Get-FileHash -LiteralPath $journalPath -Algorithm SHA256).Hash -cne $cleanupJournalHash -or
             $beforePlan -cne (Get-ManagedStateFingerprint)) {
             throw 'Legacy recovery cleared or changed a retention cleanup record.'
+        }
+        Remove-Item -LiteralPath $journalPath -ErrorAction Stop
+    }
+
+    # A matching deployed version does not authorize clearing integration
+    # intent. Exercise every legacy operation kind without mutating shortcuts.
+    foreach ($operation in @(0, 1, 2, 3, 4)) {
+        Write-RecoveryJournal -Operation $operation -Phase 13 -Version '1.1.0'
+        Assert-RecoveryRejection -Label "retain integration checkpoint operation $operation" -Expected 'Integration checkpoint requires dedicated recovery'
+        $integrationJournalHash = (Get-FileHash -LiteralPath $journalPath -Algorithm SHA256).Hash
+        $blocked = Invoke-InstallerExpectFailure -Step "verify blocks integration operation $operation" -Arguments @(
+            'verify', '--package-id', $script:PackageId,
+            '--target', $script:TargetPath, '--data-root', $script:DataRoot
+        )
+        if (!$blocked.Contains('Integration checkpoint requires dedicated recovery') -or
+            (Get-FileHash -LiteralPath $journalPath -Algorithm SHA256).Hash -cne $integrationJournalHash -or
+            $beforePlan -cne (Get-ManagedStateFingerprint)) {
+            throw 'Legacy recovery changed an integration checkpoint.'
         }
         Remove-Item -LiteralPath $journalPath -ErrorAction Stop
     }
