@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.9
+# Version: 0.3.10
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -582,6 +582,25 @@ fn main() {
     if (!$signedAudit.Contains('Inactive publication matches verified signed package') -or
         $beforeAudit -cne (Get-ManagedStateFingerprint)) {
         throw 'Signed inactive audit did not preserve existing files.'
+    }
+    if (!$signedAudit.Contains('Windows handle preflight: verified DELETE access')) {
+        throw 'Signed inactive audit did not report handle preflight.'
+    }
+    $lockedHandle = [IO.File]::Open($orphanRelease, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $beforeLockedAudit = Get-ManagedStateFingerprint
+        $lockedAudit = Invoke-InstallerExpectFailure -Step 'signed audit rejects locked inactive data file' -Arguments $signedAuditArgs
+        if (!$lockedAudit.Contains('Retention handle preflight failed') -or
+            $beforeLockedAudit -cne (Get-ManagedStateFingerprint)) {
+            throw 'Handle preflight did not reject locked data without changing files.'
+        }
+    }
+    finally {
+        $lockedHandle.Dispose()
+    }
+    Invoke-Installer -Step 'signed audit succeeds after data handle release' -Arguments $signedAuditArgs | Out-Null
+    if ($beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Handle preflight modified deployment or installed state.'
     }
     # Start only the disposable fixture from the inactive publication.
     $runningMarker = Join-Path $script:WorkDirectory ('retention-running-' + [Guid]::NewGuid().ToString('N') + '.txt')

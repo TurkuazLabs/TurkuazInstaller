@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.4
+// Version: 0.1.5
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -168,6 +168,19 @@ impl VersionedDeploymentStore {
             }
             refuse_running_binary_resources(&resources)
                 .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))?;
+            if signed_payload.is_some() {
+                turkuaz_installer_package_engine::preflight_verified_windows_files(
+                    directory,
+                    files.iter().map(|file| {
+                        (file.path.as_str(), file.size_bytes, file.sha256.as_str())
+                    }),
+                )
+                .map_err(|error| {
+                    DeploymentActivationError::Io(io::Error::other(format!(
+                        "Retention handle preflight failed: {error}"
+                    )))
+                })?;
+            }
         }
         Ok(files.len())
     }

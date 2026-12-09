@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.15
+Version: 0.2.16
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -80,3 +80,7 @@ The selected inactive publication audit reuses the package engine Restart Manage
 ## Independent signed inactive audit
 
 Use the existing retention audit key/version options plus paired `--audit-bundle FILE.tzsetup --audit-trust-store POLICY.yaml`. The CLI holds the package lock, validates the detached signed manifest with the selected trust policy, verifies the artifact descriptor and extracts a bounded package stage into a disposable data-root directory. The selected inactive publication must match both its local inventory and the independent signed payload's file paths, sizes and SHA-256 values. The temporary extraction is removed on normal scope exit. Windows smoke proves that an intact publication matches and that a locally consistent but modified payload/inventory is rejected by the signed comparison. This is evidence of content equivalence to the supplied trusted package, not proof of historical installation ownership or deletion authority; empty directories, hard-link identity, handle-pinned removal, runtime races, cleanup after abrupt exit and publisher trust selection remain separate. No automatic deletion is enabled.
+
+## Windows signed audit handle preflight
+
+After independent signed content and Restart Manager checks, the Windows signed audit attempts DELETE + read access to every verified payload file, denies write and delete sharing, rejects reparse paths, checks the file object's size and SHA-256 and retains all handles until the bounded 1024-file preflight returns. It never calls file disposition or deletes content. Windows smoke holds an ordinary data file open without delete sharing, requires rejection without mutation and repeats successfully after releasing the handle. This is a diagnostic, not a deletion transaction: handles are released at return, ancestors are checked but not pinned, hard-link ownership is not established, and process/file races after return remain possible. Larger publications fail closed. Automatic cleanup remains disabled.

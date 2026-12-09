@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.39
+// Version: 0.2.40
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -2091,6 +2091,9 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
                 .await?;
                 let count = deployment.audit_inactive_signed_publication(key, &stage)?;
                 println!("Inactive publication matches verified signed package.");
+                if cfg!(windows) {
+                    println!("Windows handle preflight: verified DELETE access, no deletion performed.");
+                }
                 count
             } else {
                 deployment.audit_inactive_publication(&package_id, key, &version)?

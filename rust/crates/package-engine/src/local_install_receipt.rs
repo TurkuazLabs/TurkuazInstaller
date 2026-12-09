@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.9
+// Version: 0.1.10
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -560,12 +560,25 @@ fn open_verified_windows_file(
     path: &Path,
     item: &OwnedFile,
 ) -> Result<Option<fs::File>, PackageEngineError> {
+    open_verified_windows_file_with_share(
+        path,
+        item,
+        WINDOWS_FILE_SHARE_READ | WINDOWS_FILE_SHARE_DELETE,
+    )
+}
+
+#[cfg(windows)]
+fn open_verified_windows_file_with_share(
+    path: &Path,
+    item: &OwnedFile,
+    share_mode: u32,
+) -> Result<Option<fs::File>, PackageEngineError> {
     use std::os::windows::fs::OpenOptionsExt;
 
     let mut options = fs::OpenOptions::new();
     options
         .access_mode(WINDOWS_GENERIC_READ_ACCESS | WINDOWS_DELETE_ACCESS)
-        .share_mode(WINDOWS_FILE_SHARE_READ | WINDOWS_FILE_SHARE_DELETE)
+        .share_mode(share_mode)
         .custom_flags(WINDOWS_FILE_FLAG_OPEN_REPARSE_POINT);
     let mut handle = match options.open(path) {
         Ok(file) => file,
@@ -580,6 +593,57 @@ fn open_verified_windows_file(
         return Err(invalid("local install file was changed; uninstall refused"));
     }
     Ok(Some(handle))
+}
+
+/// @dev-id TI-WIN-RETENTION-PREFLIGHT-001
+/// @purpose Pin and verify all selected files with DELETE access, without deleting.
+/// @contract Input must originate from an independently verified package inventory.
+/// All handles remain live until the complete bounded check returns.
+/// No handle is marked for deletion; this is not a deletion authorization.
+#[cfg(windows)]
+pub fn preflight_verified_windows_files<'a>(
+    root: &Path,
+    files: impl IntoIterator<Item = (&'a str, u64, &'a str)>,
+) -> Result<usize, PackageEngineError> {
+    const MAX_PINNED_FILES: usize = 1024;
+    if !root.is_absolute() || root.parent().is_none() {
+        return Err(invalid("retention root must be a non-root absolute path"));
+    }
+    for ancestor in root.ancestors() {
+        let meta = fs::symlink_metadata(ancestor).map_err(PackageEngineError::Io)?;
+        if !meta.is_dir() || meta.file_type().is_symlink() || is_reparse(&meta) {
+            return Err(invalid("retention root contains a junction or link"));
+        }
+    }
+    let mut handles = Vec::new();
+    let mut seen = HashSet::new();
+    for (path, size_bytes, sha256) in files {
+        if handles.len() >= MAX_PINNED_FILES {
+            return Err(invalid(
+                "retention handle preflight exceeds the 1024-file limit",
+            ));
+        }
+        if !seen.insert(path.to_lowercase())
+            || sha256.len() != 64
+            || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(invalid(
+                "retention handle preflight contains an invalid file entry",
+            ));
+        }
+        let item = OwnedFile {
+            path: path.to_owned(),
+            size_bytes,
+            sha256: sha256.to_owned(),
+        };
+        let full = checked_file_path(root, &item)?;
+        let handle =
+            open_verified_windows_file_with_share(&full, &item, WINDOWS_FILE_SHARE_READ)?
+                .ok_or(invalid("retention file disappeared during handle preflight"))?;
+        handles.push(handle);
+    }
+    // Dropping handles releases sharing restrictions; no disposition call.
+    Ok(handles.len())
 }
 
 #[cfg(windows)]
