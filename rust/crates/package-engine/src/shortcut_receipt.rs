@@ -1,11 +1,22 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/shortcut_receipt.rs
 // Amac: Signed Windows kisayol kayitlarini release ve manifest action ile baglamak
 // Modul - Rust Package Evidence
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Bounded JSON ve salt okunur mevcut durum siniflandirmasi
 // Bagimli Oldugu Katman: Service | Security
 
-use std::{collections::HashSet, error::Error, fmt};
+use std::{
+    collections::HashSet,
+    error::Error,
+    fmt, io,
+};
+
+#[cfg(any(windows, test))]
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use turkuaz_installer_domain::{
@@ -21,6 +32,7 @@ const MAX_LINK_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug)]
 pub enum ShortcutReceiptError {
+    Io(io::Error),
     Json(serde_json::Error),
     Invalid(&'static str),
 }
@@ -28,6 +40,7 @@ pub enum ShortcutReceiptError {
 impl fmt::Display for ShortcutReceiptError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Io(error) => write!(formatter, "Shortcut receipt I/O failed: {error}"),
             Self::Json(error) => write!(formatter, "Shortcut receipt JSON is invalid: {error}"),
             Self::Invalid(message) => write!(formatter, "Shortcut receipt is invalid: {message}"),
         }
@@ -37,6 +50,7 @@ impl fmt::Display for ShortcutReceiptError {
 impl Error for ShortcutReceiptError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            Self::Io(error) => Some(error),
             Self::Json(error) => Some(error),
             Self::Invalid(_) => None,
         }
@@ -253,6 +267,125 @@ impl ShortcutReceipt {
                 ));
             }
         }
+        Ok(())
+    }
+}
+
+/// Publish an initial evidence record into a caller-owned, existing private
+/// repository. Caller must hold the package lock. Never replace an existing
+/// record, and never infer permission to mutate shortcuts from this result.
+/// An error after publication may leave a record visible; recovery must inspect
+/// it rather than retry blindly. No production workflow calls this function.
+#[cfg(windows)]
+pub fn publish_initial_shortcut_receipt(
+    repository: &Path,
+    release: &turkuaz_installer_domain::release::PackageRelease,
+    receipt: &ShortcutReceipt,
+    targets: &[crate::IntegrationTargetEvidence],
+) -> Result<PathBuf, ShortcutReceiptError> {
+    receipt.validate_for(
+        release.package_id(),
+        release.version(),
+        release.artifact().digest(),
+        release.install().windows_integration(),
+    )?;
+    receipt.verify_target_evidence(targets)?;
+    if receipt.shortcuts.is_empty()
+        || receipt
+            .shortcuts
+            .iter()
+            .any(|entry| entry.windows_object_id.is_none())
+    {
+        return Err(ShortcutReceiptError::Invalid(
+            "initial shortcut receipt requires Windows object evidence",
+        ));
+    }
+    publish_initial_document(repository, release.package_id(), &receipt.encode()?)
+}
+
+#[cfg(any(windows, test))]
+fn publish_initial_document(
+    repository: &Path,
+    package: &PackageId,
+    bytes: &[u8],
+) -> Result<PathBuf, ShortcutReceiptError> {
+    if bytes.len() > MAX_RECEIPT_BYTES
+        || !repository.is_absolute()
+        || repository.parent().is_none()
+    {
+        return Err(ShortcutReceiptError::Invalid(
+            "invalid receipt repository or document size",
+        ));
+    }
+    // This is a private, caller-provisioned repository; never create an
+    // arbitrary folder or follow links in its ancestors.
+    #[cfg(windows)]
+    let _directory_pins = {
+        let mut pins = std::collections::HashMap::new();
+        crate::local_install_receipt::pin_retention_ancestors(repository, &mut pins)
+            .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+        pins
+    };
+    #[cfg(not(windows))]
+    for directory in repository.ancestors() {
+        let metadata = fs::symlink_metadata(directory).map_err(ShortcutReceiptError::Io)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(ShortcutReceiptError::Invalid(
+                "receipt repository contains a link",
+            ));
+        }
+    }
+    let destination = repository.join(format!("shortcut-{}.json", package.as_str()));
+    let temporary = repository.join(format!(".shortcut-{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(ShortcutReceiptError::Io)?;
+    let result: io::Result<PathBuf> = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        publish_without_replacement(&temporary, &destination)?;
+        Ok(destination)
+    })();
+    // Only the newly reserved temporary name is eligible for cleanup.
+    // Never remove the destination even if publication or sync reports failure.
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result.map_err(ShortcutReceiptError::Io)
+}
+
+#[cfg(any(windows, test))]
+fn publish_without_replacement(source: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+
+        let source: Vec<u16> = source.as_os_str().encode_wide().chain([0]).collect();
+        let destination: Vec<u16> = destination.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: both path buffers are NUL-terminated and live for the call.
+        // No REPLACE_EXISTING or COPY_ALLOWED flag is supplied.
+        if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), MOVEFILE_WRITE_THROUGH) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::hard_link(source, destination)?;
+        fs::remove_file(source)?;
+        #[cfg(unix)]
+        fs::File::open(
+            destination
+                .parent()
+                .ok_or_else(|| io::Error::other("receipt destination has no parent"))?,
+        )?
+        .sync_all()?;
         Ok(())
     }
 }
@@ -491,6 +624,34 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn initial_receipt_publication_never_replaces_an_existing_record() {
+        let root = std::env::temp_dir().join(format!("turkuaz-receipt-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let package = PackageId::parse("qa.shortcuts").unwrap();
+        let destination = root.join("shortcut-qa.shortcuts.json");
+
+        fs::write(&destination, b"foreign record").unwrap();
+        assert!(publish_initial_document(&root, &package, b"candidate").is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"foreign record");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+
+        fs::remove_file(&destination).unwrap();
+        assert_eq!(
+            publish_initial_document(&root, &package, b"initial record").unwrap(),
+            destination
+        );
+        assert!(publish_initial_document(&root, &package, b"replacement").is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"initial record");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert!(
+            publish_initial_document(&root, &package, &vec![0; MAX_RECEIPT_BYTES + 1]).is_err()
+        );
+        assert_eq!(fs::read(&destination).unwrap(), b"initial record");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
