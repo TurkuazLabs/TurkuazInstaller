@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.12
+# Version: 0.3.13
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -583,6 +583,22 @@ fn main() {
         $beforeAudit -cne (Get-ManagedStateFingerprint)) {
         throw 'Signed inactive audit did not preserve existing files.'
     }
+    $previewArgs = $signedAuditArgs + @('--preview-cleanup', 'YES')
+    $previewOne = Invoke-Installer -Step 'preview signed cleanup plan' -Arguments $previewArgs
+    $previewTwo = Invoke-Installer -Step 'repeat signed cleanup plan' -Arguments $previewArgs
+    $previewPattern = '(?m)^Cleanup preview: files=(\d+) plan-sha256=([a-f0-9]{64})'
+    $one = [regex]::Match($previewOne, $previewPattern)
+    $two = [regex]::Match($previewTwo, $previewPattern)
+    if (!$one.Success -or !$two.Success -or $one.Value -cne $two.Value -or
+        [int]$one.Groups[1].Value -lt 1 -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Cleanup preview is not deterministic or changed installed files.'
+    }
+    $previewJournal = Join-Path (Join-Path $script:DataRoot 'journal') ($script:PackageId + '.json')
+    if (Test-Path -LiteralPath $previewJournal) {
+        throw 'Read-only cleanup preview created a journal.'
+    }
+    Invoke-InstallerExpectFailure -Step 'reject unsigned cleanup preview' -Arguments ($auditArgs + @('--preview-cleanup', 'YES')) | Out-Null
     if (!$signedAudit.Contains('Windows handle preflight: verified DELETE access')) {
         throw 'Signed inactive audit did not report handle preflight.'
     }

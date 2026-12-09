@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/retention.rs
 // Amac: Surum dizinlerini silmeden saklama rolleriyle siniflandirmak
 // Modul - Rust Library
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Aktif ve rollback dizinleri korunur; diger girdiler dogrulanmamis sayilir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -14,6 +14,7 @@ use turkuaz_installer_domain::{package_id::PackageId, semantic_version::Semantic
 
 use super::{
     DeploymentActivationError, VersionedDeploymentStore, ensure_existing_directory,
+    integrity::InventoryEntry,
     validate_deployment_key,
 };
 
@@ -79,7 +80,9 @@ impl VersionedDeploymentStore {
         directory_key: &str,
         version: &SemanticVersion,
     ) -> Result<usize, DeploymentActivationError> {
-        self.audit_inactive(package_id, directory_key, version, None)
+        Ok(self
+            .audit_inactive(package_id, directory_key, version, None)?
+            .len())
     }
 
     /// @dev-id TIZ-DEPLOY-RETENTION-012
@@ -90,6 +93,15 @@ impl VersionedDeploymentStore {
         directory_key: &str,
         stage: &turkuaz_installer_package_engine::PackageStage,
     ) -> Result<usize, DeploymentActivationError> {
+        Ok(self.audit_inactive_signed_files(directory_key, stage)?.len())
+    }
+
+    /// Return exact independently audited file evidence for a read-only plan.
+    pub fn audit_inactive_signed_files(
+        &self,
+        directory_key: &str,
+        stage: &turkuaz_installer_package_engine::PackageStage,
+    ) -> Result<Vec<InventoryEntry>, DeploymentActivationError> {
         self.audit_inactive(
             stage.package_id(),
             directory_key,
@@ -104,7 +116,7 @@ impl VersionedDeploymentStore {
         directory_key: &str,
         version: &SemanticVersion,
         signed_payload: Option<&Path>,
-    ) -> Result<usize, DeploymentActivationError> {
+    ) -> Result<Vec<InventoryEntry>, DeploymentActivationError> {
         let key = validate_deployment_key(directory_key.to_owned())?;
         let entry = self
             .retention_plan(package_id)?

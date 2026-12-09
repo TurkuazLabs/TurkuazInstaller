@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.41
+// Version: 0.2.42
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -1915,6 +1915,7 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
         if retention_only {
             println!("Optional: --audit-key DIRECTORY_KEY --audit-version SEMVER");
             println!("Signed audit: --audit-bundle FILE.tzsetup --audit-trust-store POLICY.yaml");
+            println!("Read-only cleanup preview: --preview-cleanup YES (requires signed audit)");
         }
         return Ok(());
     }
@@ -1948,6 +1949,7 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
             "audit-version",
             "audit-bundle",
             "audit-trust-store",
+            "preview-cleanup",
         ]
     } else {
         &["package-id", "target", "data-root"]
@@ -1978,6 +1980,17 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Signed audit requires audit key, version, bundle and trust store.",
+            )
+            .into());
+        }
+    };
+    let preview_cleanup = match values.get("preview-cleanup").map(String::as_str) {
+        None => false,
+        Some("YES") if signed_audit.is_some() => true,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Cleanup preview requires --preview-cleanup YES and signed audit options.",
             )
             .into());
         }
@@ -2072,7 +2085,12 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
                 let _guard = SetupBundleExtractionGuard(files.root().to_path_buf());
                 let manifest = std::fs::read(files.manifest_path())?;
                 let signature = std::fs::read(files.signature_path())?;
-                let trust_store = YamlManifestTrustPolicyRepository::new(trust_path)?;
+                // Hash exactly the trust bytes used by this audit, not a second
+                // independent read of the operator-supplied policy file.
+                let (policy_bytes, _) = read_bounded_local_file(&trust_path, 1024 * 1024)?;
+                let policy_snapshot = files.root().join("audit-policy.yaml");
+                std::fs::write(&policy_snapshot, &policy_bytes)?;
+                let trust_store = YamlManifestTrustPolicyRepository::new(policy_snapshot)?;
                 let release = read_verified_release(
                     &mut std::io::Cursor::new(manifest.as_slice()),
                     &mut std::io::Cursor::new(signature.as_slice()),
@@ -2098,7 +2116,71 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
                     PackageExtractionLimits::default(),
                 )
                 .await?;
-                let count = deployment.audit_inactive_signed_publication(key, &stage)?;
+                let audited = deployment.audit_inactive_signed_files(key, &stage)?;
+                let count = audited.len();
+                if preview_cleanup {
+                    use turkuaz_installer_operation_journal::{
+                        RetentionCleanupPlan, RetentionFile, RetentionIdentity,
+                    };
+                    let current = deployment.current(&package_id)?;
+                    if current.as_ref() != Some(report.active()) {
+                        return Err(io::Error::other(
+                            "Protected deployment changed during cleanup preview.",
+                        )
+                        .into());
+                    }
+                    let active_key = report
+                        .active()
+                        .directory()
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or_else(|| io::Error::other("Invalid active directory key"))?
+                        .to_owned();
+                    let rollback_key = report
+                        .active()
+                        .previous_directory()
+                        .map(|directory| {
+                            directory
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .map(str::to_owned)
+                                .ok_or_else(|| io::Error::other("Invalid rollback directory key"))
+                        })
+                        .transpose()?;
+                    let files: Vec<_> = audited
+                        .into_iter()
+                        .map(|file| RetentionFile {
+                            path: file.path,
+                            size_bytes: file.size_bytes,
+                            sha256: file.sha256,
+                        })
+                        .collect();
+                    let inventory_sha256 =
+                        format!("{:x}", Sha256::digest(serde_json::to_vec(&files)?));
+                    let plan = RetentionCleanupPlan::new(
+                        RetentionIdentity {
+                            directory_key: key.clone(),
+                            active_key,
+                            rollback_key,
+                            artifact_sha256: release.artifact().digest().to_string(),
+                            trust_policy_sha256: format!("{:x}", Sha256::digest(&policy_bytes)),
+                            inventory_sha256,
+                        },
+                        files,
+                    )?;
+                    let encoded = serde_json::to_vec(&plan)?;
+                    if encoded.len() > 900 * 1024 {
+                        return Err(
+                            io::Error::other("Cleanup preview exceeds plan size limit.").into()
+                        );
+                    }
+                    println!(
+                        "Cleanup preview: files={} plan-sha256={:x}",
+                        plan.files().len(),
+                        Sha256::digest(&encoded)
+                    );
+                    println!("Preview only; no cleanup journal or deletion was created.");
+                }
                 println!("Inactive publication matches verified signed package.");
                 if cfg!(windows) {
                     println!(

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.5
+// Version: 0.1.6
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -54,10 +54,10 @@ struct DeploymentInventory {
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct InventoryEntry {
-    path: String,
-    size_bytes: u64,
-    sha256: String,
+pub struct InventoryEntry {
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
 }
 
 impl DeploymentInventory {
@@ -138,7 +138,7 @@ impl VersionedDeploymentStore {
         version: &SemanticVersion,
         directory: &Path,
         signed_payload: Option<&Path>,
-    ) -> Result<usize, DeploymentActivationError> {
+    ) -> Result<Vec<InventoryEntry>, DeploymentActivationError> {
         let files = self.verified_directory_files(package_id, version, directory)?;
         if let Some(payload) = signed_payload {
             if collect_inventory(payload)? != files {
@@ -182,7 +182,7 @@ impl VersionedDeploymentStore {
                 })?;
             }
         }
-        Ok(files.len())
+        Ok(files)
     }
 }
 

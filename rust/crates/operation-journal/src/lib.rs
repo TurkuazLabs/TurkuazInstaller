@@ -223,7 +223,12 @@ impl JsonOperationJournalRepository {
     /// @contract Writes a same-directory temporary file, flushes it, then atomically replaces the package journal.
     /// @depends Tokio filesystem, JSON serialization, and unique temporary names.
     pub async fn save(&self, entry: &JournalEntry) -> Result<(), JournalError> {
-        if entry.retention_plan.is_some() {
+        if entry.retention_plan.is_some()
+            || self
+                .get(&entry.package_id)
+                .await?
+                .is_some_and(|old| old.operation == InstallerOperationType::RetentionCleanup)
+        {
             return Err(JournalError::InvalidEntry(
                 "use the dedicated retention checkpoint writer",
             ));
@@ -299,6 +304,15 @@ impl JsonOperationJournalRepository {
     }
 
     pub async fn delete(&self, package_id: &PackageId) -> Result<(), JournalError> {
+        if self
+            .get(package_id)
+            .await?
+            .is_some_and(|entry| entry.operation == InstallerOperationType::RetentionCleanup)
+        {
+            return Err(JournalError::InvalidEntry(
+                "retention cleanup journal requires dedicated recovery",
+            ));
+        }
         match fs::remove_file(self.path_for(package_id)).await {
             Ok(()) => sync_directory(self.options.root_directory())
                 .await
@@ -599,6 +613,9 @@ mod tests {
                 .unwrap(),
             );
             repository.save_retention_checkpoint(&entry).await.unwrap();
+            let unrelated = sample_entry("ci.cleanup-plan");
+            assert!(repository.save(&unrelated).await.is_err());
+            assert!(repository.delete(&entry.package_id).await.is_err());
             entry.phase = InstallerOperationPhase::Applying;
             repository.save_retention_checkpoint(&entry).await.unwrap();
             let mut skipped = entry.clone();
