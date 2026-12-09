@@ -1,8 +1,8 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.0
-// Aciklama: Journal entry'lerini bounded okur ve ayni dizinde atomik rename ile gunceller
+// Version: 0.4.1
+// Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
 use std::{
@@ -219,14 +219,19 @@ impl JsonOperationJournalRepository {
     /// @contract Writes a same-directory temporary file, flushes it, then atomically replaces the package journal.
     /// @depends Tokio filesystem, JSON serialization, and unique temporary names.
     pub async fn save(&self, entry: &JournalEntry) -> Result<(), JournalError> {
+        let document = JournalDocument::from_entry(entry);
+        let bytes = serde_json::to_vec_pretty(&document).map_err(JournalError::Json)?;
+        if bytes.len() as u64 > MAX_JOURNAL_BYTES {
+            return Err(JournalError::InvalidEntry(
+                "journal exceeds the 1 MiB limit",
+            ));
+        }
         fs::create_dir_all(self.options.root_directory())
             .await
             .map_err(JournalError::Io)?;
 
         let path = self.path_for(&entry.package_id);
         let temporary_path = path.with_extension(format!("tmp-{}", Uuid::new_v4()));
-        let document = JournalDocument::from_entry(entry);
-        let bytes = serde_json::to_vec_pretty(&document).map_err(JournalError::Json)?;
 
         let write_result = async {
             let mut file = OpenOptions::new()
@@ -238,7 +243,7 @@ impl JsonOperationJournalRepository {
             file.write_all(&bytes).await.map_err(JournalError::Io)?;
             file.sync_all().await.map_err(JournalError::Io)?;
             drop(file);
-            fs::rename(&temporary_path, &path)
+            publish_checkpoint(&temporary_path, &path)
                 .await
                 .map_err(JournalError::Io)
         }
@@ -252,7 +257,9 @@ impl JsonOperationJournalRepository {
 
     pub async fn delete(&self, package_id: &PackageId) -> Result<(), JournalError> {
         match fs::remove_file(self.path_for(package_id)).await {
-            Ok(()) => Ok(()),
+            Ok(()) => sync_directory(self.options.root_directory())
+                .await
+                .map_err(JournalError::Io),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(JournalError::Io(error)),
         }
@@ -262,6 +269,70 @@ impl JsonOperationJournalRepository {
         self.options
             .root_directory()
             .join(format!("{}.{}", package_id.as_str(), JOURNAL_EXTENSION))
+    }
+}
+
+// @dev-id TIZ-OP-JOURNAL-013
+// The temporary file is already flushed and lives beside the destination.
+// An error after rename can mean the new checkpoint is visible; callers must
+// stop mutation rather than assume the previous phase is still on disk.
+async fn publish_checkpoint(source: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+
+        let source: Vec<u16> = source
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let destination: Vec<u16> = destination
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        tokio::task::spawn_blocking(move || {
+            // Both buffers are NUL-terminated and valid for the call.
+            let succeeded = unsafe {
+                MoveFileExW(
+                    source.as_ptr(),
+                    destination.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            };
+            if succeeded == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(source, destination).await?;
+        let parent = destination
+            .parent()
+            .ok_or_else(|| io::Error::other("Journal path has no parent directory"))?;
+        sync_directory(parent).await
+    }
+}
+
+async fn sync_directory(directory: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::File::open(directory).await?.sync_all().await
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows publication uses MOVEFILE_WRITE_THROUGH. Directory deletion
+        // durability and newly-created ancestor metadata are not guaranteed.
+        let _ = directory;
+        Ok(())
     }
 }
 
@@ -432,6 +503,35 @@ mod tests {
         let entries = block_on(repository.list()).expect("missing journal directory is empty");
         assert!(entries.is_empty());
         std::fs::remove_dir_all(parent).expect("test directory should be removed");
+    }
+
+    #[test]
+    fn checkpoint_replacement_is_readable_and_oversized_write_preserves_it() {
+        let root = temporary_directory();
+        let repository = JsonOperationJournalRepository::new(
+            JsonOperationJournalRepositoryOptions::new(&root)
+                .expect("journal options should be valid"),
+        );
+        block_on(async {
+            let mut entry = sample_entry("ci.checkpoint");
+            repository.save(&entry).await.unwrap();
+            entry.phase = InstallerOperationPhase::Applying;
+            repository.save(&entry).await.unwrap();
+            let path = root.join("ci.checkpoint.json");
+            let bytes = std::fs::read(&path).unwrap();
+            entry.failure = Some("x".repeat(MAX_JOURNAL_BYTES as usize));
+            assert!(matches!(
+                repository.save(&entry).await,
+                Err(JournalError::InvalidEntry(_))
+            ));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            let stored = repository.get(&entry.package_id).await.unwrap().unwrap();
+            assert_eq!(stored.phase, InstallerOperationPhase::Applying);
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+            repository.delete(&entry.package_id).await.unwrap();
+            assert!(repository.get(&entry.package_id).await.unwrap().is_none());
+        });
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

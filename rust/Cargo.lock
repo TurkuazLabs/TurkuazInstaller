@@ -3017,6 +3017,7 @@ dependencies = [
  "tokio",
  "turkuaz-installer-domain",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/rust-migration.yml
 # Amac: Asamali Rust gecisindeki kodu release olusturmadan derleme seviyesinde dogrulamak
 # Modul - GitHub Actions YAML
-# Version: 0.3.15
+# Version: 0.3.16
 # Aciklama: RC artifact icindeki scriptlerin kaynak/hash ve bozulma reddi testleri
 # Bagimli Oldugu Katman: Tool | Repo
 
@@ -169,6 +169,9 @@ jobs:
 
       - name: Test Windows installed-app registry ownership
         run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --release --bin turkuaz-installer --features setup-authoring-gui windows_local_registration::tests
+
+      - name: Test Windows journal storage publication
+        run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-operation-journal --release
 
       - name: Test required signed operation journal failures
         run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-operation-context --release

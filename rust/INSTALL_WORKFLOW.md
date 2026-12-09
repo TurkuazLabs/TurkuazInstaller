@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.8
+Version: 0.2.9
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -52,3 +52,7 @@ The existing Windows signed offline lifecycle smoke uses an isolated temporary d
 ## Recovery boundary regression
 
 A package-specific uninstall quarantine blocks new signed workflow operations under the package lock. Recovery refuses orphan quarantine, quarantine paired with a different operation, and uninstall quarantine whose journal phase does not authorize mutation. Windows signed smoke constructs a post-activation/pre-state update boundary and a post-quarantine/pre-state-delete uninstall boundary from real signed test deployments. It checks rejection of incompatible phases, successful recovery with Applying, journal cleanup, repeated recovery and unmanaged file preservation. These are synthetic on-disk interruption states, not actual process termination or power-loss tests. Local records remain unauthenticated and require a trusted data root.
+
+## Journal publication durability
+
+Journal writes reject oversized JSON before creating a temporary file. The existing file is flushed before publication; Windows uses same-directory MoveFileExW with REPLACE_EXISTING and WRITE_THROUGH (as in deployment activation), and Unix syncs the containing directory after rename and deletion. A post-rename sync error is a failed required checkpoint even if the new record is visible. This does not guarantee fresh ancestor directory durability, Windows deletion durability, storage hardware power-loss behavior or an atomic transaction spanning deployment and installed state. Regression tests verify replacement and preservation after oversized writes; physical interruption acceptance remains open.
