@@ -107,7 +107,10 @@ impl RecordedShortcut {
             && canonical_digest(&self.target_sha256)
             && canonical_digest(&self.link_sha256)
             && (1..=MAX_LINK_BYTES).contains(&self.link_size_bytes)
-            && self.windows_object_id.as_deref().is_none_or(valid_object_id)
+            && self
+                .windows_object_id
+                .as_deref()
+                .is_none_or(valid_object_id)
     }
 }
 
