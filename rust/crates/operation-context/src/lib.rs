@@ -115,6 +115,7 @@ impl InstallerOperationContext {
             failure: None,
             pending_prerequisite_id: None,
             retention_plan: None,
+            shortcut_plan: None,
         };
         Self { entry, journal }
     }

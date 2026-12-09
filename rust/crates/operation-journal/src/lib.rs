@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.3
+// Version: 0.4.4
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -24,7 +24,9 @@ use turkuaz_installer_domain::{
 use uuid::Uuid;
 
 mod retention;
+mod shortcut_plan;
 pub use retention::{RetentionCleanupPlan, RetentionFile, RetentionIdentity};
+pub use shortcut_plan::{ShortcutCreationPlan, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity};
 
 const MAX_JOURNAL_BYTES: u64 = 1024 * 1024;
 const JOURNAL_EXTENSION: &str = "json";
@@ -106,6 +108,7 @@ pub struct JournalEntry {
     pub failure: Option<String>,
     pub pending_prerequisite_id: Option<String>,
     pub retention_plan: Option<RetentionCleanupPlan>,
+    pub shortcut_plan: Option<ShortcutCreationPlan>,
 }
 
 #[derive(Debug, Clone)]
@@ -223,7 +226,8 @@ impl JsonOperationJournalRepository {
     /// @contract Writes a same-directory temporary file, flushes it, then atomically replaces the package journal.
     /// @depends Tokio filesystem, JSON serialization, and unique temporary names.
     pub async fn save(&self, entry: &JournalEntry) -> Result<(), JournalError> {
-        if entry.phase == InstallerOperationPhase::ApplyingIntegrations
+        if entry.shortcut_plan.is_some()
+            || entry.phase == InstallerOperationPhase::ApplyingIntegrations
             || self
                 .get(&entry.package_id)
                 .await?
@@ -278,6 +282,44 @@ impl JsonOperationJournalRepository {
                     "retention checkpoint conflicts with previous durable state",
                 ));
             }
+        }
+        self.save_document(entry).await
+    }
+
+    /// Persist initial-install shortcut intent or exactly one progress step.
+    /// Caller holds the package lock. No integration mutation is performed.
+    /// The journal remains reserved even when all outcomes are recorded.
+    pub async fn save_shortcut_checkpoint(&self, entry: &JournalEntry) -> Result<(), JournalError> {
+        let plan = entry
+            .shortcut_plan
+            .as_ref()
+            .ok_or(JournalError::InvalidEntry(
+                "shortcut checkpoint requires a plan",
+            ))?;
+        validate_shortcut_entry(entry)?;
+        let previous = self
+            .get(&entry.package_id)
+            .await?
+            .ok_or(JournalError::InvalidEntry(
+                "shortcut checkpoint requires an install journal",
+            ))?;
+        let same_identity = previous.operation == entry.operation
+            && previous.operation_id == entry.operation_id
+            && previous.version == entry.version
+            && previous.target_path == entry.target_path
+            && previous.started_at_utc == entry.started_at_utc
+            && previous.updated_at_utc <= entry.updated_at_utc;
+        let valid_transition = match (previous.phase, previous.shortcut_plan.as_ref()) {
+            (InstallerOperationPhase::Applying, None) => {
+                plan.outcomes().is_empty() && !plan.pending()
+            }
+            (InstallerOperationPhase::ApplyingIntegrations, Some(old)) => plan.follows(old),
+            _ => false,
+        };
+        if !same_identity || !valid_transition {
+            return Err(JournalError::InvalidEntry(
+                "shortcut checkpoint conflicts with previous durable state",
+            ));
         }
         self.save_document(entry).await
     }
@@ -429,6 +471,8 @@ struct JournalDocument {
     pending_prerequisite_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retention_plan: Option<RetentionCleanupPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shortcut_plan: Option<ShortcutCreationPlan>,
 }
 
 impl JournalDocument {
@@ -445,6 +489,7 @@ impl JournalDocument {
             failure: entry.failure.clone(),
             pending_prerequisite_id: entry.pending_prerequisite_id.clone(),
             retention_plan: entry.retention_plan.clone(),
+            shortcut_plan: entry.shortcut_plan.clone(),
         }
     }
 
@@ -462,10 +507,34 @@ impl JournalDocument {
             failure: self.failure,
             pending_prerequisite_id: self.pending_prerequisite_id,
             retention_plan: self.retention_plan,
+            shortcut_plan: self.shortcut_plan,
         };
         validate_retention_entry(&entry)?;
+        validate_shortcut_entry(&entry)?;
         Ok(entry)
     }
+}
+
+fn validate_shortcut_entry(entry: &JournalEntry) -> Result<(), JournalError> {
+    if let Some(plan) = &entry.shortcut_plan {
+        if entry.operation != InstallerOperationType::Install
+            || entry.phase != InstallerOperationPhase::ApplyingIntegrations
+            || entry.operation_id.is_nil()
+            || entry.target_path.trim().is_empty()
+            || entry.retention_plan.is_some()
+            || entry.pending_prerequisite_id.is_some()
+            || entry.failure.is_some()
+            || entry.version.as_deref().is_none_or(|value| {
+                turkuaz_installer_domain::semantic_version::SemanticVersion::parse(value).is_err()
+            })
+        {
+            return Err(JournalError::InvalidEntry(
+                "invalid shortcut journal identity",
+            ));
+        }
+        plan.validate()?;
+    }
+    Ok(())
 }
 
 fn validate_retention_entry(entry: &JournalEntry) -> Result<(), JournalError> {
@@ -567,6 +636,7 @@ mod tests {
             failure: None,
             pending_prerequisite_id: None,
             retention_plan: None,
+            shortcut_plan: None,
         }
     }
 
@@ -727,6 +797,51 @@ mod tests {
             let stored = repository.get(&entry.package_id).await.unwrap().unwrap();
             assert_eq!(stored.phase, InstallerOperationPhase::Completed);
             assert_eq!(stored.retention_plan.unwrap().confirmed_prefix(), 1);
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shortcut_checkpoint_roundtrip_preserves_pending_intent() {
+        let root = temporary_directory();
+        let repository = JsonOperationJournalRepository::new(
+            JsonOperationJournalRepositoryOptions::new(&root).unwrap(),
+        );
+        block_on(async {
+            let mut entry = sample_entry("ci.shortcut-plan");
+            entry.phase = InstallerOperationPhase::Applying;
+            repository.save(&entry).await.unwrap();
+            entry.phase = InstallerOperationPhase::ApplyingIntegrations;
+            entry.shortcut_plan = Some(shortcut_plan::tests::fixture());
+            repository.save_shortcut_checkpoint(&entry).await.unwrap();
+            entry.shortcut_plan.as_mut().unwrap().begin_next().unwrap();
+            repository.save_shortcut_checkpoint(&entry).await.unwrap();
+            let mut stored = repository.get(&entry.package_id).await.unwrap().unwrap();
+            assert!(stored.shortcut_plan.as_ref().unwrap().pending());
+            let outcome = ShortcutOutcome {
+                object_id: format!("{}:{}", "1".repeat(16), "3".repeat(32)),
+                sha256: "f".repeat(64),
+                size_bytes: 100,
+            };
+            stored
+                .shortcut_plan
+                .as_mut()
+                .unwrap()
+                .confirm_next(outcome)
+                .unwrap();
+            repository.save_shortcut_checkpoint(&stored).await.unwrap();
+            assert!(repository.save_shortcut_checkpoint(&entry).await.is_err());
+            assert!(repository.delete(&stored.package_id).await.is_err());
+            assert!(
+                repository
+                    .get(&stored.package_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .shortcut_plan
+                    .unwrap()
+                    .is_complete()
+            );
         });
         std::fs::remove_dir_all(root).unwrap();
     }
