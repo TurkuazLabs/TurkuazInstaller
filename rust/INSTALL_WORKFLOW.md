@@ -167,3 +167,7 @@ Before enabling cleanup, require all of the following:
 - Real Windows 10/11 acceptance with supported storage and running applications, followed by separate approval for any production release.
 
 In parallel with retention acceptance, the non-destructive release candidate can be evaluated for signed Windows integrations, publisher Authenticode/timestamp verification, manual setup/uninstall UI acceptance and the TurkuazOffice pilot. No merge, release or destructive implementation is authorized by this checklist.
+
+## Signed Windows integration lexical preflight (issue #64)
+
+Harden the existing domain models before enabling signed runtime adapters. Shortcut and protocol executable targets reject empty segments, traversal, Windows device names, trailing dots/spaces, ADS/invalid characters, control characters and conservative tilde/short-name ambiguity; paths are bounded and backslashes normalized. Protocol schemes are ASCII only; distinct shortcut IDs cannot claim the same case-folded name in one location. Same display name across Desktop and Start Menu remains allowed. These checks are deliberately conservative, may reject previously accepted ambiguous manifests, and are not a substitute for actual filesystem identity, ownership, reserved protocol collision and reparse checks. Existing signed workflow fail-closed gates remain unchanged. No registry, shortcut or external installer action is enabled. Unit regressions await CI.
