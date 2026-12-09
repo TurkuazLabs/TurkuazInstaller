@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.14
+Version: 0.2.15
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -76,3 +76,7 @@ Retention planning accepts optional paired `--audit-key KEY --audit-version SEMV
 ## Inactive binary usage audit (Windows)
 
 The selected inactive publication audit reuses the package engine Restart Manager query after verifying its full inventory. It checks verified executable/module extensions (EXE, DLL, COM, OCX), with a 4096-resource bound; a reported running resource or query failure rejects the audit. It never stops an application or authorizes deletion. Linux and other platforms report usage detection as unavailable. The signed Windows smoke starts only an isolated inactive fixture, checks rejection and unchanged files while it runs, then closes that test fixture and retries. This is a point-in-time binary usage query, not a guarantee that all open files or later process launches are excluded. Local ownership proof, handle-pinned removal and deletion policy remain separate.
+
+## Independent signed inactive audit
+
+Use the existing retention audit key/version options plus paired `--audit-bundle FILE.tzsetup --audit-trust-store POLICY.yaml`. The CLI holds the package lock, validates the detached signed manifest with the selected trust policy, verifies the artifact descriptor and extracts a bounded package stage into a disposable data-root directory. The selected inactive publication must match both its local inventory and the independent signed payload's file paths, sizes and SHA-256 values. The temporary extraction is removed on normal scope exit. Windows smoke proves that an intact publication matches and that a locally consistent but modified payload/inventory is rejected by the signed comparison. This is evidence of content equivalence to the supplied trusted package, not proof of historical installation ownership or deletion authority; empty directories, hard-link identity, handle-pinned removal, runtime races, cleanup after abrupt exit and publisher trust selection remain separate. No automatic deletion is enabled.

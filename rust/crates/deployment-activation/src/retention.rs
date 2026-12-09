@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/retention.rs
 // Amac: Surum dizinlerini silmeden saklama rolleriyle siniflandirmak
 // Modul - Rust Library
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Aktif ve rollback dizinleri korunur; diger girdiler dogrulanmamis sayilir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -79,6 +79,32 @@ impl VersionedDeploymentStore {
         directory_key: &str,
         version: &SemanticVersion,
     ) -> Result<usize, DeploymentActivationError> {
+        self.audit_inactive(package_id, directory_key, version, None)
+    }
+
+    /// @dev-id TIZ-DEPLOY-RETENTION-012
+    /// Compare against an independently verified package stage as well as local inventory.
+    /// A matching file set is not an authorization to delete files.
+    pub fn audit_inactive_signed_publication(
+        &self,
+        directory_key: &str,
+        stage: &turkuaz_installer_package_engine::PackageStage,
+    ) -> Result<usize, DeploymentActivationError> {
+        self.audit_inactive(
+            stage.package_id(),
+            directory_key,
+            stage.version(),
+            Some(stage.payload_directory()),
+        )
+    }
+
+    fn audit_inactive(
+        &self,
+        package_id: &PackageId,
+        directory_key: &str,
+        version: &SemanticVersion,
+        signed_payload: Option<&Path>,
+    ) -> Result<usize, DeploymentActivationError> {
         let key = validate_deployment_key(directory_key.to_owned())?;
         let entry = self
             .retention_plan(package_id)?
@@ -97,7 +123,7 @@ impl VersionedDeploymentStore {
                 "retention audit requires an inactive unverified directory",
             ));
         }
-        self.audit_directory_usage(package_id, version, &entry.directory)
+        self.audit_directory_usage(package_id, version, &entry.directory, signed_payload)
     }
 
     /// @dev-id TIZ-DEPLOY-RETENTION-010

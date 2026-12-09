@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.8
+# Version: 0.3.9
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -575,6 +575,14 @@ fn main() {
         $beforeAudit -cne (Get-ManagedStateFingerprint)) {
         throw 'Inactive audit did not preserve intact publication.'
     }
+    $signedAuditArgs = $auditArgs + @(
+        '--audit-bundle', $versionTwo.Bundle, '--audit-trust-store', $script:TrustStorePath
+    )
+    $signedAudit = Invoke-Installer -Step 'audit inactive publication against signed package' -Arguments $signedAuditArgs
+    if (!$signedAudit.Contains('Inactive publication matches verified signed package') -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Signed inactive audit did not preserve existing files.'
+    }
     # Start only the disposable fixture from the inactive publication.
     $runningMarker = Join-Path $script:WorkDirectory ('retention-running-' + [Guid]::NewGuid().ToString('N') + '.txt')
     $runningFixture = $null
@@ -613,6 +621,28 @@ fn main() {
     if (!$audit.Contains('Deployment files do not match') -or
         $beforeAudit -cne (Get-ManagedStateFingerprint)) {
         throw 'Inactive audit did not reject changed bytes without mutation.'
+    }
+    # A locally modified inventory can agree with modified payload bytes.
+    # The independent signed package comparison must still reject them.
+    $inventoryPath = Join-Path (Join-Path (Split-Path -Parent $orphanRoot) 'integrity') '1.1.0.json'
+    $inventoryBytes = [IO.File]::ReadAllBytes($inventoryPath)
+    try {
+        $forged = Get-Content -LiteralPath $inventoryPath -Raw | ConvertFrom-Json
+        $entry = @($forged.files | Where-Object { $_.path -ceq 'release.txt' })
+        if ($entry.Count -ne 1) { throw 'Inactive inventory fixture is missing release.txt.' }
+        $entry[0].sizeBytes = (Get-Item -LiteralPath $orphanRelease).Length
+        $entry[0].sha256 = (Get-FileHash -LiteralPath $orphanRelease -Algorithm SHA256).Hash.ToLowerInvariant()
+        [IO.File]::WriteAllText($inventoryPath, ($forged | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+        $beforeForgedAudit = Get-ManagedStateFingerprint
+        Invoke-Installer -Step 'local audit accepts internally consistent altered inventory' -Arguments $auditArgs | Out-Null
+        $failure = Invoke-InstallerExpectFailure -Step 'signed audit rejects altered inventory and payload' -Arguments $signedAuditArgs
+        if (!$failure.Contains('differs from the verified signed package') -or
+            $beforeForgedAudit -cne (Get-ManagedStateFingerprint)) {
+            throw 'Signed inactive audit did not independently reject modified content.'
+        }
+    }
+    finally {
+        [IO.File]::WriteAllBytes($inventoryPath, $inventoryBytes)
     }
     $orphanHash = (Get-FileHash -LiteralPath $orphanRelease -Algorithm SHA256).Hash
 

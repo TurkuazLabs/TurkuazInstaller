@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -137,8 +137,16 @@ impl VersionedDeploymentStore {
         package_id: &PackageId,
         version: &SemanticVersion,
         directory: &Path,
+        signed_payload: Option<&Path>,
     ) -> Result<usize, DeploymentActivationError> {
         let files = self.verified_directory_files(package_id, version, directory)?;
+        if let Some(payload) = signed_payload {
+            if collect_inventory(payload)? != files {
+                return Err(DeploymentActivationError::InvalidInventory(
+                    "inactive publication differs from the verified signed package",
+                ));
+            }
+        }
         #[cfg(windows)]
         {
             use turkuaz_installer_package_engine::{

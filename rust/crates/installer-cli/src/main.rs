@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.38
+// Version: 0.2.39
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -1903,6 +1903,7 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
         println!("Usage: turkuaz-installer {command} --package-id ID --target DIR --data-root DIR");
         if retention_only {
             println!("Optional: --audit-key DIRECTORY_KEY --audit-version SEMVER");
+            println!("Signed audit: --audit-bundle FILE.tzsetup --audit-trust-store POLICY.yaml");
         }
         return Ok(());
     }
@@ -1928,7 +1929,15 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
         }
     }
     let allowed: &[&str] = if retention_only {
-        &["package-id", "target", "data-root", "audit-key", "audit-version"]
+        &[
+            "package-id",
+            "target",
+            "data-root",
+            "audit-key",
+            "audit-version",
+            "audit-bundle",
+            "audit-trust-store",
+        ]
     } else {
         &["package-id", "target", "data-root"]
     };
@@ -1947,6 +1956,17 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Retention audit requires both --audit-key and --audit-version.",
+            )
+            .into());
+        }
+    };
+    let signed_audit = match (values.get("audit-bundle"), values.get("audit-trust-store")) {
+        (Some(bundle), Some(trust)) if audit.is_some() => Some((bundle, trust)),
+        (None, None) => None,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Signed audit requires audit key, version, bundle and trust store.",
             )
             .into());
         }
@@ -2026,7 +2046,55 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
 
     if retention_only {
         if let Some((key, version)) = audit {
-            let count = deployment.audit_inactive_publication(&package_id, key, &version)?;
+            let count = if let Some((bundle, trust)) = signed_audit {
+                let bundle_path = absolute_path(Path::new(bundle))?;
+                let trust_path = absolute_path(Path::new(trust))?;
+                let nonce = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_nanos();
+                let extraction = data_root.join(format!(
+                    ".retention-audit-{}-{nonce}",
+                    process::id()
+                ));
+                let files = tokio::task::spawn_blocking(move || {
+                    extract_setup_bundle(bundle_path, extraction)
+                })
+                .await??;
+                let _guard = SetupBundleExtractionGuard(files.root().to_path_buf());
+                let manifest = std::fs::read(files.manifest_path())?;
+                let signature = std::fs::read(files.signature_path())?;
+                let trust_store = YamlManifestTrustPolicyRepository::new(trust_path)?;
+                let release = read_verified_release(
+                    &mut std::io::Cursor::new(manifest.as_slice()),
+                    &mut std::io::Cursor::new(signature.as_slice()),
+                    Some(manifest.len() as u64),
+                    Some(signature.len() as u64),
+                    &package_id,
+                    &trust_store,
+                )
+                .await?;
+                if release.version() != &version {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Signed audit bundle version does not match the requested version.",
+                    )
+                    .into());
+                }
+                let artifact =
+                    verify_staged_artifact(files.artifact_path(), release.artifact()).await?;
+                let stage = turkuaz_installer_package_engine::stage_full_package(
+                    artifact,
+                    &release,
+                    files.root().join("audit-payload"),
+                    PackageExtractionLimits::default(),
+                )
+                .await?;
+                let count = deployment.audit_inactive_signed_publication(key, &stage)?;
+                println!("Inactive publication matches verified signed package.");
+                count
+            } else {
+                deployment.audit_inactive_publication(&package_id, key, &version)?
+            };
             println!("Inactive publication matches local inventory: key={key} version={version} files={count}");
             if cfg!(windows) {
                 println!("Running binary check: no use reported at query time.");
