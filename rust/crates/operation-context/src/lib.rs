@@ -114,6 +114,7 @@ impl InstallerOperationContext {
             updated_at_utc: now,
             failure: None,
             pending_prerequisite_id: None,
+            retention_plan: None,
         };
         Self { entry, journal }
     }

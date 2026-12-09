@@ -1,0 +1,226 @@
+// Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/retention.rs
+// Amac: Eski surum temizligi icin kalici niyet ve monoton dosya ilerlemesi
+// Modul - Rust Repository Contract
+// Version: 0.1.0
+// Aciklama: Imzali kaynak kimligi ve korunan surumleri tek journal kaydina baglar
+// Bagimli Oldugu Katman: Repo | Security
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+use turkuaz_installer_domain::{
+    artifact_digest::ArtifactDigest, operation::InstallerOperationPhase,
+};
+
+use super::JournalError;
+
+const MAX_FILES: usize = 1024;
+const MAX_PATH_BYTES: usize = 1024;
+const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct RetentionIdentity {
+    pub directory_key: String,
+    pub active_key: String,
+    pub rollback_key: Option<String>,
+    pub artifact_sha256: String,
+    pub trust_policy_sha256: String,
+    pub inventory_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct RetentionFile {
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct RetentionCleanupPlan {
+    identity: RetentionIdentity,
+    files: Vec<RetentionFile>,
+    confirmed_prefix: usize,
+    disposition_pending: bool,
+}
+
+fn invalid(message: &'static str) -> JournalError {
+    JournalError::InvalidEntry(message)
+}
+
+fn valid_digest(value: &str) -> bool {
+    ArtifactDigest::parse_sha256(value).is_ok_and(|digest| digest.as_str() == value)
+}
+
+fn safe_segment(value: &str) -> bool {
+    if value.is_empty()
+        || value.len() > 255
+        || value.ends_with('.')
+        || value.ends_with(' ')
+        || value == "."
+        || value == ".."
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+        || value.bytes().any(|byte| b"\\/:<>|\"?*".contains(&byte))
+    {
+        return false;
+    }
+    let stem = value
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+            })
+        })
+}
+
+fn safe_key(value: &str) -> bool {
+    safe_segment(value)
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'+')
+        })
+}
+
+impl RetentionCleanupPlan {
+    /// @dev-id TIZ-RETENTION-PLAN-010
+    /// Construct a bounded plan. No filesystem ownership is inferred here.
+    pub fn new(
+        identity: RetentionIdentity,
+        files: Vec<RetentionFile>,
+    ) -> Result<Self, JournalError> {
+        let plan = Self {
+            identity,
+            files,
+            confirmed_prefix: 0,
+            disposition_pending: false,
+        };
+        plan.validate()?;
+        Ok(plan)
+    }
+
+    pub fn identity(&self) -> &RetentionIdentity {
+        &self.identity
+    }
+
+    pub fn files(&self) -> &[RetentionFile] {
+        &self.files
+    }
+
+    pub fn confirmed_prefix(&self) -> usize {
+        self.confirmed_prefix
+    }
+
+    pub fn disposition_pending(&self) -> bool {
+        self.disposition_pending
+    }
+
+    /// Record intent before disposition. A pending intent is ambiguous on restart.
+    pub fn begin_next(&mut self) -> Result<(), JournalError> {
+        if self.disposition_pending || self.confirmed_prefix >= self.files.len() {
+            return Err(invalid("retention disposition cannot begin"));
+        }
+        self.disposition_pending = true;
+        Ok(())
+    }
+
+    /// Caller must independently verify the exact file disposition outcome first.
+    pub fn confirm_next(&mut self) -> Result<(), JournalError> {
+        if !self.disposition_pending || self.confirmed_prefix >= self.files.len() {
+            return Err(invalid("retention disposition cannot be confirmed"));
+        }
+        self.confirmed_prefix += 1;
+        self.disposition_pending = false;
+        Ok(())
+    }
+
+    pub(super) fn validate(&self) -> Result<(), JournalError> {
+        let identity = &self.identity;
+        if !safe_key(&identity.directory_key)
+            || !safe_key(&identity.active_key)
+            || identity
+                .directory_key
+                .eq_ignore_ascii_case(&identity.active_key)
+            || identity.rollback_key.as_ref().is_some_and(|key| {
+                !safe_key(key) || key.eq_ignore_ascii_case(&identity.directory_key)
+            })
+            || !valid_digest(&identity.artifact_sha256)
+            || !valid_digest(&identity.trust_policy_sha256)
+            || !valid_digest(&identity.inventory_sha256)
+        {
+            return Err(invalid("retention identity is invalid or protected"));
+        }
+        if self.files.is_empty()
+            || self.files.len() > MAX_FILES
+            || self.confirmed_prefix > self.files.len()
+            || (self.disposition_pending && self.confirmed_prefix == self.files.len())
+        {
+            return Err(invalid("retention file count or progress is invalid"));
+        }
+        let mut seen = HashSet::new();
+        let mut total = 0_u64;
+        for file in &self.files {
+            if file.path.len() > MAX_PATH_BYTES
+                || !file.path.split('/').all(safe_segment)
+                || !valid_digest(&file.sha256)
+                || !seen.insert(file.path.to_ascii_lowercase())
+            {
+                return Err(invalid("retention file path or digest is invalid"));
+            }
+            total = total
+                .checked_add(file.size_bytes)
+                .ok_or(invalid("retention file sizes overflow"))?;
+            if total > MAX_TOTAL_BYTES {
+                return Err(invalid("retention total size exceeds limit"));
+            }
+        }
+        for path in &seen {
+            for (index, _) in path.match_indices('/') {
+                if seen.contains(&path[..index]) {
+                    return Err(invalid("retention file paths collide with a parent"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_phase(
+        &self,
+        phase: InstallerOperationPhase,
+    ) -> Result<(), JournalError> {
+        self.validate()?;
+        match phase {
+            InstallerOperationPhase::Started
+                if self.confirmed_prefix == 0 && !self.disposition_pending =>
+            {
+                Ok(())
+            }
+            InstallerOperationPhase::Applying | InstallerOperationPhase::Failed => Ok(()),
+            InstallerOperationPhase::Completed
+                if self.confirmed_prefix == self.files.len() && !self.disposition_pending =>
+            {
+                Ok(())
+            }
+            _ => Err(invalid("retention phase does not match its progress")),
+        }
+    }
+
+    pub(super) fn follows(&self, previous: &Self) -> bool {
+        if self.identity != previous.identity || self.files != previous.files {
+            return false;
+        }
+        self == previous
+            || (!previous.disposition_pending
+                && self.disposition_pending
+                && self.confirmed_prefix == previous.confirmed_prefix)
+            || (previous.disposition_pending
+                && !self.disposition_pending
+                && self.confirmed_prefix == previous.confirmed_prefix + 1)
+    }
+}

@@ -23,6 +23,9 @@ use turkuaz_installer_domain::{
 };
 use uuid::Uuid;
 
+mod retention;
+pub use retention::{RetentionCleanupPlan, RetentionFile, RetentionIdentity};
+
 const MAX_JOURNAL_BYTES: u64 = 1024 * 1024;
 const JOURNAL_EXTENSION: &str = "json";
 const MAXIMUM_JOURNAL_SCAN_ENTRIES: usize = 1024;
@@ -102,6 +105,7 @@ pub struct JournalEntry {
     pub updated_at_utc: OffsetDateTime,
     pub failure: Option<String>,
     pub pending_prerequisite_id: Option<String>,
+    pub retention_plan: Option<RetentionCleanupPlan>,
 }
 
 #[derive(Debug, Clone)]
@@ -219,6 +223,45 @@ impl JsonOperationJournalRepository {
     /// @contract Writes a same-directory temporary file, flushes it, then atomically replaces the package journal.
     /// @depends Tokio filesystem, JSON serialization, and unique temporary names.
     pub async fn save(&self, entry: &JournalEntry) -> Result<(), JournalError> {
+        if entry.retention_plan.is_some() {
+            return Err(JournalError::InvalidEntry(
+                "use the dedicated retention checkpoint writer",
+            ));
+        }
+        self.save_document(entry).await
+    }
+
+    /// @dev-id TIZ-RETENTION-PLAN-011
+    /// Caller holds the package lock. No file disposition is performed here.
+    pub async fn save_retention_checkpoint(
+        &self,
+        entry: &JournalEntry,
+    ) -> Result<(), JournalError> {
+        let plan = entry.retention_plan.as_ref().ok_or(JournalError::InvalidEntry(
+            "retention checkpoint requires a complete plan",
+        ))?;
+        validate_retention_entry(entry)?;
+        match self.get(&entry.package_id).await? {
+            None if entry.phase == InstallerOperationPhase::Started => {}
+            Some(previous)
+                if previous.operation == InstallerOperationType::RetentionCleanup
+                    && previous.operation_id == entry.operation_id
+                    && previous.version == entry.version
+                    && previous.target_path == entry.target_path
+                    && previous.started_at_utc == entry.started_at_utc
+                    && entry.updated_at_utc >= previous.updated_at_utc
+                    && previous.retention_plan.as_ref().is_some_and(|old| plan.follows(old))
+                    && retention_phase_follows(&previous, entry) => {}
+            _ => {
+                return Err(JournalError::InvalidEntry(
+                    "retention checkpoint conflicts with previous durable state",
+                ));
+            }
+        }
+        self.save_document(entry).await
+    }
+
+    async fn save_document(&self, entry: &JournalEntry) -> Result<(), JournalError> {
         let document = JournalDocument::from_entry(entry);
         let bytes = serde_json::to_vec_pretty(&document).map_err(JournalError::Json)?;
         if bytes.len() as u64 > MAX_JOURNAL_BYTES {
@@ -351,6 +394,8 @@ struct JournalDocument {
     updated_at_utc: OffsetDateTime,
     failure: Option<String>,
     pending_prerequisite_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retention_plan: Option<RetentionCleanupPlan>,
 }
 
 impl JournalDocument {
@@ -366,11 +411,12 @@ impl JournalDocument {
             updated_at_utc: entry.updated_at_utc,
             failure: entry.failure.clone(),
             pending_prerequisite_id: entry.pending_prerequisite_id.clone(),
+            retention_plan: entry.retention_plan.clone(),
         }
     }
 
     fn into_entry(self) -> Result<JournalEntry, JournalError> {
-        Ok(JournalEntry {
+        let entry = JournalEntry {
             operation_id: self.operation_id,
             package_id: PackageId::parse(&self.package_id)
                 .map_err(|_| JournalError::InvalidEntry("package ID is invalid"))?,
@@ -382,7 +428,39 @@ impl JournalDocument {
             updated_at_utc: self.updated_at_utc,
             failure: self.failure,
             pending_prerequisite_id: self.pending_prerequisite_id,
-        })
+            retention_plan: self.retention_plan,
+        };
+        validate_retention_entry(&entry)?;
+        Ok(entry)
+    }
+}
+
+fn validate_retention_entry(entry: &JournalEntry) -> Result<(), JournalError> {
+    if let Some(plan) = &entry.retention_plan {
+        if entry.operation != InstallerOperationType::RetentionCleanup
+            || entry.operation_id.is_nil()
+            || entry.target_path.trim().is_empty()
+            || entry.pending_prerequisite_id.is_some()
+            || entry.version.as_deref().is_none_or(|value| {
+                turkuaz_installer_domain::semantic_version::SemanticVersion::parse(value).is_err()
+            })
+        {
+            return Err(JournalError::InvalidEntry("invalid retention journal identity"));
+        }
+        plan.validate_phase(entry.phase)?;
+    }
+    Ok(())
+}
+
+fn retention_phase_follows(previous: &JournalEntry, next: &JournalEntry) -> bool {
+    use InstallerOperationPhase::{Applying, Completed, Failed, Started};
+    match (previous.phase, next.phase) {
+        (Started, Started | Applying | Failed)
+        | (Applying, Completed | Failed)
+        | (Failed, Failed)
+        | (Completed, Completed) => previous.retention_plan == next.retention_plan,
+        (Applying, Applying) => true,
+        _ => false,
     }
 }
 
@@ -452,6 +530,7 @@ mod tests {
             updated_at_utc: now,
             failure: None,
             pending_prerequisite_id: None,
+            retention_plan: None,
         }
     }
 
@@ -489,6 +568,59 @@ mod tests {
             vec!["a.example".to_owned(), "z.example".to_owned()]
         );
         std::fs::remove_dir_all(root).expect("test directory should be removed");
+    }
+
+    #[test]
+    fn retention_checkpoint_preserves_pending_intent_and_rejects_skipped_progress() {
+        let root = temporary_directory();
+        let repository = JsonOperationJournalRepository::new(
+            JsonOperationJournalRepositoryOptions::new(&root).unwrap(),
+        );
+        block_on(async {
+            let mut entry = sample_entry("ci.cleanup-plan");
+            entry.operation = InstallerOperationType::RetentionCleanup;
+            entry.retention_plan = Some(
+                RetentionCleanupPlan::new(
+                    RetentionIdentity {
+                        directory_key: "1.0.0".to_owned(),
+                        active_key: "2.0.0".to_owned(),
+                        rollback_key: Some("1.5.0".to_owned()),
+                        artifact_sha256: "a".repeat(64),
+                        trust_policy_sha256: "b".repeat(64),
+                        inventory_sha256: "c".repeat(64),
+                    },
+                    vec![RetentionFile {
+                        path: "bin/app.exe".to_owned(),
+                        size_bytes: 42,
+                        sha256: "d".repeat(64),
+                    }],
+                )
+                .unwrap(),
+            );
+            repository.save_retention_checkpoint(&entry).await.unwrap();
+            entry.phase = InstallerOperationPhase::Applying;
+            repository.save_retention_checkpoint(&entry).await.unwrap();
+            let mut skipped = entry.clone();
+            skipped.retention_plan.as_mut().unwrap().begin_next().unwrap();
+            skipped.retention_plan.as_mut().unwrap().confirm_next().unwrap();
+            assert!(repository.save_retention_checkpoint(&skipped).await.is_err());
+            entry.retention_plan.as_mut().unwrap().begin_next().unwrap();
+            repository.save_retention_checkpoint(&entry).await.unwrap();
+            let mut recovered = repository.get(&entry.package_id).await.unwrap().unwrap();
+            assert!(recovered.retention_plan.as_ref().unwrap().disposition_pending());
+            recovered.phase = InstallerOperationPhase::Completed;
+            assert!(repository.save_retention_checkpoint(&recovered).await.is_err());
+            recovered.phase = InstallerOperationPhase::Applying;
+            recovered.retention_plan.as_mut().unwrap().confirm_next().unwrap();
+            repository.save_retention_checkpoint(&recovered).await.unwrap();
+            recovered.phase = InstallerOperationPhase::Completed;
+            repository.save_retention_checkpoint(&recovered).await.unwrap();
+            assert!(repository.save_retention_checkpoint(&entry).await.is_err());
+            let stored = repository.get(&entry.package_id).await.unwrap().unwrap();
+            assert_eq!(stored.phase, InstallerOperationPhase::Completed);
+            assert_eq!(stored.retention_plan.unwrap().confirmed_prefix(), 1);
+        });
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
