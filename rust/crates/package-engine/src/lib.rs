@@ -30,7 +30,8 @@ pub use local_install_receipt::{
 };
 #[cfg(windows)]
 pub use local_install_receipt::{
-    preflight_verified_windows_files, refuse_running_binary_resources, running_resource,
+    capture_verified_windows_file_identities, preflight_verified_windows_files,
+    refuse_running_binary_resources, running_resource,
 };
 pub use malware_scan::{
     MalwareScanner, ScanGateError, ScanPhase, ScanSummary, ScanVerdict, scan_directory,

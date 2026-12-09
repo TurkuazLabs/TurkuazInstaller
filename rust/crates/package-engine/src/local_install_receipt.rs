@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.12
+// Version: 0.1.13
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -605,6 +605,17 @@ pub fn preflight_verified_windows_files<'a>(
     root: &Path,
     files: impl IntoIterator<Item = (&'a str, u64, &'a str)>,
 ) -> Result<usize, PackageEngineError> {
+    Ok(capture_verified_windows_file_identities(root, files)?.len())
+}
+
+/// @dev-id TI-WIN-RETENTION-IDENTITY-001
+/// Observe volume and 128-bit file ID on the same live verified handle.
+/// Identities are returned in input order; no disposal or ownership is implied.
+#[cfg(windows)]
+pub fn capture_verified_windows_file_identities<'a>(
+    root: &Path,
+    files: impl IntoIterator<Item = (&'a str, u64, &'a str)>,
+) -> Result<Vec<String>, PackageEngineError> {
     const MAX_PINNED_FILES: usize = 1024;
     if !root.is_absolute() || root.parent().is_none() {
         return Err(invalid("retention root must be a non-root absolute path"));
@@ -612,7 +623,9 @@ pub fn preflight_verified_windows_files<'a>(
     let mut directories = std::collections::HashMap::new();
     pin_retention_ancestors(root, &mut directories)?;
     let mut handles = Vec::new();
+    let mut identities = Vec::new();
     let mut seen = HashSet::new();
+    let mut seen_identities = HashSet::new();
     for (path, size_bytes, sha256) in files {
         if handles.len() >= MAX_PINNED_FILES {
             return Err(invalid(
@@ -642,10 +655,15 @@ pub fn preflight_verified_windows_files<'a>(
                 "retention file disappeared during handle preflight",
             ))?;
         require_single_windows_link(&handle)?;
+        let identity = windows_file_identity(&handle)?;
+        if !seen_identities.insert(identity.clone()) {
+            return Err(invalid("retention contains duplicate file identities"));
+        }
+        identities.push(identity);
         handles.push(handle);
     }
     // Dropping handles releases sharing restrictions; no disposition call.
-    Ok(handles.len())
+    Ok(identities)
 }
 
 // Pin parents from the volume root down, denying delete sharing so that
@@ -683,6 +701,40 @@ fn pin_retention_ancestors(
         pins.insert(path.to_path_buf(), file);
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn windows_file_identity(file: &fs::File) -> Result<String, PackageEngineError> {
+    use std::fmt::Write as _;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+
+    let mut info = std::mem::MaybeUninit::<FILE_ID_INFO>::uninit();
+    // SAFETY: the handle is live and the output buffer has the required size.
+    let result = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            info.as_mut_ptr().cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if result == 0 {
+        return Err(PackageEngineError::Io(io::Error::last_os_error()));
+    }
+    // SAFETY: the successful API call initialized info.
+    let info = unsafe { info.assume_init() };
+    if info.FileId.Identifier == [0; 16] {
+        return Err(invalid("retention file identity is unavailable"));
+    }
+    let mut identity = format!("{:016x}:", info.VolumeSerialNumber);
+    for byte in info.FileId.Identifier {
+        // Writing formatted bytes to a String cannot fail.
+        write!(&mut identity, "{byte:02x}").expect("String formatting");
+    }
+    Ok(identity)
 }
 
 #[cfg(windows)]
@@ -865,6 +917,34 @@ mod tests {
         assert!(uninstall_local_install(&target, "other.package").is_err());
         assert!(target.join(RECORD_NAME).exists());
         fs::remove_dir_all(base).expect("cleanup");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retention_file_identity_distinguishes_byte_identical_replacement() {
+        let (base, target) = fixture();
+        let path = target.join("bin/hello.txt");
+        let original = base.join("original.txt");
+        let digest = format!("{:x}", Sha256::digest(b"trusted contents"));
+        let capture = || {
+            capture_verified_windows_file_identities(
+                &target,
+                [("bin/hello.txt", 16, digest.as_str())],
+            )
+            .unwrap()
+        };
+        let first = capture();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].len(), 49);
+        assert_eq!(capture(), first);
+        fs::rename(&path, &original).unwrap();
+        fs::copy(&original, &path).unwrap();
+        assert_eq!(fs::read(&original).unwrap(), fs::read(&path).unwrap());
+        assert_ne!(capture(), first);
+        fs::remove_file(&path).unwrap();
+        fs::rename(&original, &path).unwrap();
+        assert_eq!(capture(), first);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[cfg(windows)]
