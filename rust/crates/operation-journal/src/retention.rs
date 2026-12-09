@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/retention.rs
 // Amac: Eski surum temizligi icin kalici niyet ve monoton dosya ilerlemesi
 // Modul - Rust Repository Contract
-// Version: 0.1.4
+// Version: 0.1.5
 // Aciklama: Imzali kaynak kimligi ve korunan surumleri tek journal kaydina baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -69,9 +69,7 @@ fn valid_windows_identity(value: &str) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
     };
-    canonical_hex(volume, 16)
-        && canonical_hex(file, 32)
-        && file.bytes().any(|byte| byte != b'0')
+    canonical_hex(volume, 16) && canonical_hex(file, 32) && file.bytes().any(|byte| byte != b'0')
 }
 
 fn safe_segment(value: &str) -> bool {
@@ -308,6 +306,32 @@ mod tests {
             inventory_sha256: RetentionCleanupPlan::inventory_sha256(&files).unwrap(),
         };
         (identity, files)
+    }
+
+    #[test]
+    fn root_identity_must_be_distinct_and_on_the_same_volume() {
+        let (identity, files) = fixture();
+        let mut changed = identity.clone();
+        changed.windows_root_identity = files[0].windows_file_identity.clone();
+        assert!(RetentionCleanupPlan::new(changed, files.clone()).is_err());
+
+        let mut changed = identity.clone();
+        changed.windows_root_identity = Some(format!("{}:{}", "5".repeat(16), "4".repeat(32)));
+        assert!(RetentionCleanupPlan::new(changed, files.clone()).is_err());
+
+        let mut changed = identity.clone();
+        changed.windows_root_identity = None;
+        assert!(RetentionCleanupPlan::new(changed, files.clone()).is_err());
+
+        let original = RetentionCleanupPlan::new(identity.clone(), files.clone()).unwrap();
+        let mut changed = identity;
+        changed.windows_root_identity = Some(format!("{}:{}", "1".repeat(16), "5".repeat(32)));
+        let replacement = RetentionCleanupPlan::new(changed, files).unwrap();
+        assert_ne!(
+            serde_json::to_vec(&original).unwrap(),
+            serde_json::to_vec(&replacement).unwrap()
+        );
+        assert!(!replacement.follows(&original));
     }
 
     #[test]
