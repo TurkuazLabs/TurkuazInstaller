@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/lib.rs
 // Amac: Kurulum payload'ini immutable surum dizinine yayinlayip etkin surumu atomik secmek
 // Modul - Rust Library
-// Version: 0.3.1
+// Version: 0.3.2
 // Aciklama: Yeni deployment hazirlanirken etkin surum isaretcisini korur
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -174,11 +174,34 @@ impl VersionedDeploymentStore {
         ensure_directory(&package_root)?;
         ensure_directory(&versions_root)?;
 
-        let destination = versions_root.join(version.to_string());
+        // A failed state commit can leave an inactive publication behind.
+        // Never reuse its bytes or overwrite its inventory. A same-version
+        // active deployment must still use the explicit repair workflow.
+        if self
+            .current(&package_id)?
+            .is_some_and(|active| active.version() == &version)
+        {
+            return Err(DeploymentActivationError::VersionAlreadyPublished);
+        }
+        let canonical_key = version.to_string();
+        let canonical = versions_root.join(&canonical_key);
+        let directory_key = match fs::symlink_metadata(&canonical) {
+            Ok(metadata) if metadata.file_type().is_dir() => {
+                format!("retry-{}", Uuid::new_v4())
+            }
+            Ok(_) => {
+                return Err(DeploymentActivationError::InvalidLayout(
+                    "existing version publication is not a real directory",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => canonical_key.clone(),
+            Err(error) => return Err(DeploymentActivationError::Io(error)),
+        };
+        let destination = versions_root.join(&directory_key);
         match fs::symlink_metadata(&destination) {
-            Ok(_) => return Err(DeploymentActivationError::VersionAlreadyPublished),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(DeploymentActivationError::Io(error)),
+            Ok(_) => return Err(DeploymentActivationError::VersionAlreadyPublished),
         }
 
         let temporary_directory = versions_root.join(format!(".stage-{}", Uuid::new_v4()));
@@ -197,7 +220,11 @@ impl VersionedDeploymentStore {
             integrity::write_inventory(&package_root, &package_id, &version, &destination)
         {
             let _ = fs::remove_dir_all(&destination);
-            let _ = integrity::remove_inventory(&package_root, &version);
+            let _ = if directory_key == canonical_key {
+                integrity::remove_inventory(&package_root, &version)
+            } else {
+                integrity::remove_inventory_for_key(&package_root, &directory_key)
+            };
             return Err(error);
         }
 
@@ -210,7 +237,11 @@ impl VersionedDeploymentStore {
             Ok(active) => Ok(active),
             Err(error) => {
                 let _ = fs::remove_dir_all(&destination);
-                let _ = integrity::remove_inventory(&package_root, &version);
+                let _ = if directory_key == canonical_key {
+                    integrity::remove_inventory(&package_root, &version)
+                } else {
+                    integrity::remove_inventory_for_key(&package_root, &directory_key)
+                };
                 Err(error)
             }
         }

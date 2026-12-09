@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.4
+# Version: 0.3.5
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -546,15 +546,23 @@ fn main() {
     Invoke-AppLaunchCheck -Label 'version 1.0.0'
     $statePath = Join-Path (Join-Path $script:DataRoot 'state') ($script:PackageId + '.json')
     $preUpdateState = [IO.File]::ReadAllBytes($statePath)
-    # A distinct version avoids reusing an intentionally retained inactive
-    # publication from the failed update. Safe orphan retry is a separate gate.
-    $failedVersion = New-SignedBundle -Version '1.2.0'
+    # Fail the exact update that will be retried; the inactive publication
+    # must remain untouched and must not become the next active payload.
     Assert-StateWriteCompensation -Label 'update' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,
-        '--bundle', $failedVersion.Bundle, '--trust-store', $script:TrustStorePath,
+        '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
         '--target', $script:TargetPath, '--data-root', $script:DataRoot,
         '--operation', 'update'
     )
+
+    $orphanRoot = Join-Path (Join-Path (Join-Path $script:TargetPath '.turkuaz-installer') $script:PackageId) 'versions'
+    $orphanPath = Join-Path $orphanRoot '1.1.0'
+    $orphanRelease = Join-Path $orphanPath 'release.txt'
+    if (!(Test-Path -LiteralPath $orphanRelease -PathType Leaf)) {
+        throw 'Failed update did not leave the expected inactive publication.'
+    }
+    [IO.File]::WriteAllText($orphanRelease, 'untrusted-old-publication', [Text.UTF8Encoding]::new($false))
+    $orphanHash = (Get-FileHash -LiteralPath $orphanRelease -Algorithm SHA256).Hash
 
     Assert-JournalStorageRejection -Label 'update' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,
@@ -593,6 +601,11 @@ fn main() {
         throw 'Could not identify the active package directory from verify output.'
     }
     $activeDirectory = $directoryMatch.Groups[1].Value.Trim()
+    if ([IO.Path]::GetFileName($activeDirectory) -notlike 'retry-*' -or
+        (Get-FileHash -LiteralPath $orphanRelease -Algorithm SHA256).Hash -cne $orphanHash) {
+        throw 'Same-version retry selected or modified the inactive publication.'
+    }
+    Write-Host 'PASS: same signed update retried with a fresh verified publication; inactive bytes preserved.'
     $releasePath = Join-Path $activeDirectory 'release.txt'
     if (!(Test-Path -LiteralPath $releasePath -PathType Leaf)) {
         throw 'The active deployment is missing release.txt.'

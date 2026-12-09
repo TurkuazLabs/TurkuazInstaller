@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.10
+Version: 0.2.11
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -59,4 +59,8 @@ Journal writes reject oversized JSON before creating a temporary file. The exist
 
 ## State write compensation
 
-A failed update or rollback state write restores the exact prior active snapshot (including previous version/directory and entry points), not a fresh activation that would place the failed candidate in rollback history. Windows signed smoke holds a read-only state handle without delete sharing to induce real state replacement/deletion failure during update, rollback and uninstall. It checks the diagnostic, prior state and active JSON hashes, Failed journal, recovery, active deployment verification and unmanaged sentinel. The failed update uses a distinct version: an inactive published candidate can remain and same-version retry/orphan cleanup is not solved here. The trusted root and package lock remain assumptions; post-write ambiguous storage failures and physical power-loss acceptance remain separate.
+A failed update or rollback state write restores the exact prior active snapshot (including previous version/directory and entry points), not a fresh activation that would place the failed candidate in rollback history. Windows signed smoke holds a read-only state handle without delete sharing to induce real state replacement/deletion failure during update, rollback and uninstall. It checks the diagnostic, prior state and active JSON hashes, Failed journal, recovery, active deployment verification and unmanaged sentinel. An inactive published candidate can remain after failure; the same signed update is now retried using a fresh unique directory and independent inventory. Existing bytes are not reused or deleted. The trusted root and package lock remain assumptions; post-write ambiguous storage failures and physical power-loss acceptance remain separate.
+
+## Same-version retry after failed activation commit
+
+When the canonical version directory already exists but that version is not active, a fresh verified stage is published to a unique retry directory with its own integrity inventory. The active version cannot be republished through this path; use repair instead. A non-directory canonical publication is rejected. Existing inactive bytes and inventories are preserved. Windows smoke locks installed state during a signed update, restores the old active snapshot, deliberately changes the inactive release file, then retries the exact signed update and verifies the new active directory and old file hash. Automatic garbage collection, bounded retention, and a real power-loss test remain separate gates. The deployment root must be trusted and the package lock held.
