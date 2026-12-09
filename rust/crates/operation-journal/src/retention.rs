@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/retention.rs
 // Amac: Eski surum temizligi icin kalici niyet ve monoton dosya ilerlemesi
 // Modul - Rust Repository Contract
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Imzali kaynak kimligi ve korunan surumleri tek journal kaydina baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -274,5 +274,58 @@ impl RetentionCleanupPlan {
             || (previous.disposition_pending
                 && !self.disposition_pending
                 && self.confirmed_prefix == previous.confirmed_prefix + 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (RetentionIdentity, Vec<RetentionFile>) {
+        let files = vec![RetentionFile {
+            path: "bin/app.exe".to_owned(),
+            size_bytes: 42,
+            sha256: "a".repeat(64),
+            windows_file_identity: Some(format!("{}:{}", "1".repeat(16), "2".repeat(32))),
+        }];
+        let identity = RetentionIdentity {
+            directory_key: "1.0.0".to_owned(),
+            active_key: "2.0.0".to_owned(),
+            rollback_key: None,
+            artifact_sha256: "b".repeat(64),
+            trust_policy_sha256: "c".repeat(64),
+            inventory_sha256: RetentionCleanupPlan::inventory_sha256(&files).unwrap(),
+        };
+        (identity, files)
+    }
+
+    #[test]
+    fn windows_object_identity_changes_inventory_digest() {
+        let (mut identity, mut files) = fixture();
+        let first = identity.inventory_sha256.clone();
+        files[0].windows_file_identity = Some(format!("{}:{}", "1".repeat(16), "3".repeat(32)));
+        assert!(RetentionCleanupPlan::new(identity.clone(), files.clone()).is_err());
+        identity.inventory_sha256 = RetentionCleanupPlan::inventory_sha256(&files).unwrap();
+        assert_ne!(identity.inventory_sha256, first);
+        assert!(RetentionCleanupPlan::new(identity, files).is_ok());
+    }
+
+    #[test]
+    fn missing_or_duplicate_identity_cannot_authorize_durable_checkpoint() {
+        let (mut identity, mut files) = fixture();
+        let mut second = files[0].clone();
+        second.path = "bin/second.exe".to_owned();
+        files.push(second);
+        identity.inventory_sha256 = RetentionCleanupPlan::inventory_sha256(&files).unwrap();
+        assert!(RetentionCleanupPlan::new(identity.clone(), files.clone()).is_err());
+        files.pop();
+        files[0].windows_file_identity = None;
+        identity.inventory_sha256 = RetentionCleanupPlan::inventory_sha256(&files).unwrap();
+        let preview = RetentionCleanupPlan::new(identity, files).unwrap();
+        assert!(
+            preview
+                .validate_phase(InstallerOperationPhase::Started)
+                .is_err()
+        );
     }
 }
