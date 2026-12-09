@@ -12,7 +12,9 @@ use turkuaz_installer_domain::{
     operation::{InstallerOperationPhase, InstallerOperationType},
     package_id::PackageId,
 };
-use turkuaz_installer_operation_journal::{JournalEntry, JournalError, JsonOperationJournalRepository};
+use turkuaz_installer_operation_journal::{
+    JournalEntry, JournalError, JsonOperationJournalRepository,
+};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,9 +55,8 @@ impl fmt::Display for RequiredJournalError {
             Self::MissingRepository => {
                 formatter.write_str("A signed operation requires a journal repository.")
             }
-            Self::PendingOperation => {
-                formatter.write_str("A pending journal must be recovered before starting a new operation.")
-            }
+            Self::PendingOperation => formatter
+                .write_str("A pending journal must be recovered before starting a new operation."),
             Self::Storage(error) => write!(formatter, "Required operation journal failed: {error}"),
         }
     }
@@ -316,7 +317,8 @@ mod tests {
     use turkuaz_installer_operation_journal::JsonOperationJournalRepositoryOptions;
 
     fn fixture() -> (PathBuf, JsonOperationJournalRepository) {
-        let root = std::env::temp_dir().join(format!("turkuaz-required-journal-{}", Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("turkuaz-required-journal-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let repo = JsonOperationJournalRepository::new(
             JsonOperationJournalRepositoryOptions::new(&root).unwrap(),
@@ -372,14 +374,23 @@ mod tests {
                 start(Some(repo.clone())).await,
                 Err(RequiredJournalError::PendingOperation)
             ));
-            let saved = repo.get(&context.entry().package_id).await.unwrap().unwrap();
+            let saved = repo
+                .get(&context.entry().package_id)
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(saved.operation_id, id);
             context
                 .checkpoint_required(InstallerOperationPhase::Applying)
                 .await
                 .unwrap();
             context.complete_required().await.unwrap();
-            assert!(repo.get(&context.entry().package_id).await.unwrap().is_none());
+            assert!(
+                repo.get(&context.entry().package_id)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
             fs::remove_dir_all(root).unwrap();
         });
     }
@@ -404,7 +415,11 @@ mod tests {
             assert!(path.is_dir());
             fs::remove_dir(&path).unwrap();
             fs::rename(saved, path).unwrap();
-            let saved = repo.get(&context.entry().package_id).await.unwrap().unwrap();
+            let saved = repo
+                .get(&context.entry().package_id)
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(saved.phase, InstallerOperationPhase::Started);
             fs::remove_dir_all(root).unwrap();
         });
