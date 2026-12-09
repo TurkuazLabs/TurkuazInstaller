@@ -14,8 +14,7 @@ use turkuaz_installer_domain::{package_id::PackageId, semantic_version::Semantic
 
 use super::{
     DeploymentActivationError, VersionedDeploymentStore, ensure_existing_directory,
-    integrity::InventoryEntry,
-    validate_deployment_key,
+    integrity::InventoryEntry, validate_deployment_key,
 };
 
 const MAX_RETENTION_ENTRIES: usize = 1024;
@@ -93,7 +92,9 @@ impl VersionedDeploymentStore {
         directory_key: &str,
         stage: &turkuaz_installer_package_engine::PackageStage,
     ) -> Result<usize, DeploymentActivationError> {
-        Ok(self.audit_inactive_signed_files(directory_key, stage)?.len())
+        Ok(self
+            .audit_inactive_signed_files(directory_key, stage)?
+            .len())
     }
 
     /// Return exact independently audited file evidence for a read-only plan.

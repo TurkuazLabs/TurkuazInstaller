@@ -83,9 +83,9 @@ fn safe_segment(value: &str) -> bool {
 
 fn safe_key(value: &str) -> bool {
     safe_segment(value)
-        && value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'+')
-        })
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'+'))
 }
 
 impl RetentionCleanupPlan {

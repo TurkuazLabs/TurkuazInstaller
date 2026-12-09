@@ -242,9 +242,12 @@ impl JsonOperationJournalRepository {
         &self,
         entry: &JournalEntry,
     ) -> Result<(), JournalError> {
-        let plan = entry.retention_plan.as_ref().ok_or(JournalError::InvalidEntry(
-            "retention checkpoint requires a complete plan",
-        ))?;
+        let plan = entry
+            .retention_plan
+            .as_ref()
+            .ok_or(JournalError::InvalidEntry(
+                "retention checkpoint requires a complete plan",
+            ))?;
         validate_retention_entry(entry)?;
         match self.get(&entry.package_id).await? {
             None if entry.phase == InstallerOperationPhase::Started => {}
@@ -255,7 +258,10 @@ impl JsonOperationJournalRepository {
                     && previous.target_path == entry.target_path
                     && previous.started_at_utc == entry.started_at_utc
                     && entry.updated_at_utc >= previous.updated_at_utc
-                    && previous.retention_plan.as_ref().is_some_and(|old| plan.follows(old))
+                    && previous
+                        .retention_plan
+                        .as_ref()
+                        .is_some_and(|old| plan.follows(old))
                     && retention_phase_follows(&previous, entry) => {}
             _ => {
                 return Err(JournalError::InvalidEntry(
@@ -459,7 +465,9 @@ fn validate_retention_entry(entry: &JournalEntry) -> Result<(), JournalError> {
                 turkuaz_installer_domain::semantic_version::SemanticVersion::parse(value).is_err()
             })
         {
-            return Err(JournalError::InvalidEntry("invalid retention journal identity"));
+            return Err(JournalError::InvalidEntry(
+                "invalid retention journal identity",
+            ));
         }
         plan.validate_phase(entry.phase)?;
     }
@@ -619,20 +627,57 @@ mod tests {
             entry.phase = InstallerOperationPhase::Applying;
             repository.save_retention_checkpoint(&entry).await.unwrap();
             let mut skipped = entry.clone();
-            skipped.retention_plan.as_mut().unwrap().begin_next().unwrap();
-            skipped.retention_plan.as_mut().unwrap().confirm_next().unwrap();
-            assert!(repository.save_retention_checkpoint(&skipped).await.is_err());
+            skipped
+                .retention_plan
+                .as_mut()
+                .unwrap()
+                .begin_next()
+                .unwrap();
+            skipped
+                .retention_plan
+                .as_mut()
+                .unwrap()
+                .confirm_next()
+                .unwrap();
+            assert!(
+                repository
+                    .save_retention_checkpoint(&skipped)
+                    .await
+                    .is_err()
+            );
             entry.retention_plan.as_mut().unwrap().begin_next().unwrap();
             repository.save_retention_checkpoint(&entry).await.unwrap();
             let mut recovered = repository.get(&entry.package_id).await.unwrap().unwrap();
-            assert!(recovered.retention_plan.as_ref().unwrap().disposition_pending());
+            assert!(
+                recovered
+                    .retention_plan
+                    .as_ref()
+                    .unwrap()
+                    .disposition_pending()
+            );
             recovered.phase = InstallerOperationPhase::Completed;
-            assert!(repository.save_retention_checkpoint(&recovered).await.is_err());
+            assert!(
+                repository
+                    .save_retention_checkpoint(&recovered)
+                    .await
+                    .is_err()
+            );
             recovered.phase = InstallerOperationPhase::Applying;
-            recovered.retention_plan.as_mut().unwrap().confirm_next().unwrap();
-            repository.save_retention_checkpoint(&recovered).await.unwrap();
+            recovered
+                .retention_plan
+                .as_mut()
+                .unwrap()
+                .confirm_next()
+                .unwrap();
+            repository
+                .save_retention_checkpoint(&recovered)
+                .await
+                .unwrap();
             recovered.phase = InstallerOperationPhase::Completed;
-            repository.save_retention_checkpoint(&recovered).await.unwrap();
+            repository
+                .save_retention_checkpoint(&recovered)
+                .await
+                .unwrap();
             assert!(repository.save_retention_checkpoint(&entry).await.is_err());
             let stored = repository.get(&entry.package_id).await.unwrap().unwrap();
             assert_eq!(stored.phase, InstallerOperationPhase::Completed);
