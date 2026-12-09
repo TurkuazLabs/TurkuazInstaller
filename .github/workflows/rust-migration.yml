@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/rust-migration.yml
 # Amac: Asamali Rust gecisindeki kodu release olusturmadan derleme seviyesinde dogrulamak
 # Modul - GitHub Actions YAML
-# Version: 0.3.16
+# Version: 0.3.17
 # Aciklama: RC artifact icindeki scriptlerin kaynak/hash ve bozulma reddi testleri
 # Bagimli Oldugu Katman: Tool | Repo
 
@@ -343,6 +343,52 @@ jobs:
           pattern: turkuaz-*-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: ${{ runner.temp }}/turkuaz-test-artifacts-roundtrip
           merge-multiple: false
+
+      # @dev-id TI-RC-ARTIFACT-005
+      # A finalized upload may briefly be absent from the download listing.
+      # Retry only incomplete discovery, never a byte-integrity failure.
+      - name: Check downloaded artifact completeness
+        id: rc_roundtrip_completeness
+        shell: pwsh
+        run: |
+          $roundtrip = Join-Path $env:RUNNER_TEMP 'turkuaz-test-artifacts-roundtrip'
+          $expected = @('installer-cli', 'setup-gui-stub', 'setup-builder', 'web-setup-test', 'example-test-setup', 'test-artifact-inventory')
+          $missing = @($expected | Where-Object {
+            $directory = Join-Path $roundtrip "turkuaz-$_-v$env:RUST_CLI_VERSION-windows-x64"
+            !(Test-Path -LiteralPath $directory -PathType Container)
+          })
+          if ($missing.Count -eq 0) {
+            'retry=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            Write-Warning "Artifact listing incomplete: $($missing -join ', '). Retrying once into a fresh directory."
+            $diagnosticRoot = Join-Path $env:RUNNER_TEMP 'turkuaz-test-artifacts-roundtrip-incomplete'
+            if (Test-Path -LiteralPath $diagnosticRoot) { throw 'Incomplete-download diagnostic root already exists.' }
+            if (Test-Path -LiteralPath $roundtrip) {
+              Move-Item -LiteralPath $roundtrip -Destination $diagnosticRoot -ErrorAction Stop
+            }
+            'retry=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Start-Sleep -Seconds 5
+          }
+
+      - name: Retry incomplete artifact discovery once
+        if: steps.rc_roundtrip_completeness.outputs.retry == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: turkuaz-*-v${{ env.RUST_CLI_VERSION }}-windows-x64
+          path: ${{ runner.temp }}/turkuaz-test-artifacts-roundtrip
+          merge-multiple: false
+
+      - name: Require all six downloaded test artifacts
+        shell: pwsh
+        run: |
+          $roundtrip = Join-Path $env:RUNNER_TEMP 'turkuaz-test-artifacts-roundtrip'
+          foreach ($name in @('installer-cli', 'setup-gui-stub', 'setup-builder', 'web-setup-test', 'example-test-setup', 'test-artifact-inventory')) {
+            $directory = Join-Path $roundtrip "turkuaz-$name-v$env:RUST_CLI_VERSION-windows-x64"
+            if (!(Test-Path -LiteralPath $directory -PathType Container)) {
+              throw "Required downloaded artifact is missing: $name"
+            }
+          }
+          Write-Host 'All six required test artifact directories are present.'
 
       - name: Verify downloaded RC scripts match source checkout
         shell: pwsh
