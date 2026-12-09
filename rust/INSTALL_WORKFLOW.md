@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.9
+Version: 0.2.10
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -56,3 +56,7 @@ A package-specific uninstall quarantine blocks new signed workflow operations un
 ## Journal publication durability
 
 Journal writes reject oversized JSON before creating a temporary file. The existing file is flushed before publication; Windows uses same-directory MoveFileExW with REPLACE_EXISTING and WRITE_THROUGH (as in deployment activation), and Unix syncs the containing directory after rename and deletion. A post-rename sync error is a failed required checkpoint even if the new record is visible. This does not guarantee fresh ancestor directory durability, Windows deletion durability, storage hardware power-loss behavior or an atomic transaction spanning deployment and installed state. Regression tests verify replacement and preservation after oversized writes; physical interruption acceptance remains open.
+
+## State write compensation
+
+A failed update or rollback state write restores the exact prior active snapshot (including previous version/directory and entry points), not a fresh activation that would place the failed candidate in rollback history. Windows signed smoke holds a read-only state handle without delete sharing to induce real state replacement/deletion failure during update, rollback and uninstall. It checks the diagnostic, prior state and active JSON hashes, Failed journal, recovery, active deployment verification and unmanaged sentinel. The failed update uses a distinct version: an inactive published candidate can remain and same-version retry/orphan cleanup is not solved here. The trusted root and package lock remain assumptions; post-write ambiguous storage failures and physical power-loss acceptance remain separate.

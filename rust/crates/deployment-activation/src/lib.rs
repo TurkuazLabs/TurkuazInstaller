@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/lib.rs
 // Amac: Kurulum payload'ini immutable surum dizinine yayinlayip etkin surumu atomik secmek
 // Modul - Rust Library
-// Version: 0.3.0
+// Version: 0.3.1
 // Aciklama: Yeni deployment hazirlanirken etkin surum isaretcisini korur
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -328,6 +328,48 @@ impl VersionedDeploymentStore {
                 .flatten()
         });
         self.activate_published(package_id, version, &directory, entry_point)
+    }
+
+    /// @dev-id TIZ-DEPLOY-017
+    /// Restore a prior active snapshot without adding the rejected activation to history.
+    /// Caller holds the package lock; both snapshots originate from this store.
+    pub fn restore_active_snapshot(
+        &self,
+        expected: &ActiveDeployment,
+        previous: &ActiveDeployment,
+    ) -> Result<(), DeploymentActivationError> {
+        let package_id = expected.package_id();
+        if previous.package_id() != package_id
+            || self.current(package_id)?.as_ref() != Some(expected)
+        {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+        }
+        ensure_existing_directory(previous.directory())?;
+        let directory_key = previous
+            .directory()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(DeploymentActivationError::InvalidLayout(
+                "deployment directory name is invalid",
+            ))?
+            .to_owned();
+        if self.deployment_directory(package_id, &directory_key) != previous.directory() {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+        }
+        let document = ActiveDeploymentDocument {
+            package_id: package_id.to_string(),
+            version: previous.version().to_string(),
+            previous_version: previous.previous_version().map(ToString::to_string),
+            directory_key: Some(directory_key),
+            previous_directory_key: previous
+                .previous_directory()
+                .and_then(|path| path.file_name())
+                .and_then(|name| name.to_str())
+                .map(str::to_owned),
+            entry_point: previous.entry_point().map(str::to_owned),
+            previous_entry_point: previous.previous_entry_point().map(str::to_owned),
+        };
+        write_active_document(&self.package_root(package_id), &document)
     }
 
     /// @dev-id TIZ-DEPLOY-014

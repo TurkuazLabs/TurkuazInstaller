@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/lib.rs
 // Amac: Verified full package'i stage edip versioned deployment ve installed state akisina baglamak
 // Modul - Rust Library
-// Version: 0.3.2
+// Version: 0.3.3
 // Aciklama: Package-scoped lock altinda install/update state gecislerini orkestre eder
 // Bagimli Oldugu Katman: Service
 
@@ -373,8 +373,7 @@ impl InstallWorkflow {
                 Some(previous) => self
                     .options
                     .deployment
-                    .activate_existing(&package_id, previous.version())
-                    .map(|_| ()),
+                    .restore_active_snapshot(&active, previous),
                 None => self
                     .options
                     .deployment
@@ -704,7 +703,7 @@ impl InstallWorkflow {
             let compensation = self
                 .options
                 .deployment
-                .activate_existing(&package_id, current_active.version());
+                .restore_active_snapshot(&active, &current_active);
             context.fail(&state_error.to_string()).await;
             if let Err(activation_error) = compensation {
                 return Err(InstallWorkflowError::ActivationCompensationFailed(

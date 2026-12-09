@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.3
+# Version: 0.3.4
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -242,6 +242,52 @@ function Assert-RecoveryRejection {
     } else { 'absent' }
     if ($before -cne (Get-ManagedStateFingerprint) -or $journalBefore -cne $journalAfter) {
         throw "Rejected recovery changed files or journal for $Label."
+    }
+}
+
+# @dev-id TI-SIGNED-STATE-FAULT-001
+# Permit reads while preventing replacement/deletion of the existing state file.
+function Assert-StateWriteCompensation {
+    param(
+        [Parameter(Mandatory = $true)][string]$Label,
+        [Parameter(Mandatory = $true)][string[]]$Arguments
+    )
+    $statePath = Join-Path (Join-Path $script:DataRoot 'state') ($script:PackageId + '.json')
+    $activePath = Join-Path (Join-Path (Join-Path $script:TargetPath '.turkuaz-installer') $script:PackageId) 'active.json'
+    $stateHash = (Get-FileHash -LiteralPath $statePath -Algorithm SHA256).Hash
+    $activeBefore = Get-Content -LiteralPath $activePath -Raw | ConvertFrom-Json
+    $activeHash = (Get-FileHash -LiteralPath $activePath -Algorithm SHA256).Hash
+    $handle = [IO.File]::Open($statePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $failure = Invoke-InstallerExpectFailure -Step "state write failure: $Label" -Arguments $Arguments
+        if (!$failure.Contains('Install state I/O failed') -or $failure.Contains('activation rollback also failed')) {
+            throw "Expected compensated state write failure for $Label."
+        }
+    }
+    finally {
+        $handle.Dispose()
+    }
+    if ((Get-FileHash -LiteralPath $statePath -Algorithm SHA256).Hash -cne $stateHash -or
+        (Get-FileHash -LiteralPath $activePath -Algorithm SHA256).Hash -cne $activeHash) {
+        throw "State compensation changed the prior state or active history for $Label."
+    }
+    $journalPath = Join-Path (Join-Path $script:DataRoot 'journal') ($script:PackageId + '.json')
+    $journal = Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json
+    if ($journal.Phase -ne 10 -or !$journal.Failure.Contains('Install state I/O failed')) {
+        throw "State failure did not leave a Failed recovery record for $Label."
+    }
+    Invoke-RecoveryCheck -Label "recover compensated $Label"
+    if (Test-Path -LiteralPath $journalPath) { throw "Recovery left a pending journal for $Label." }
+    $verified = Invoke-Installer -Step "verify compensated $Label" -Arguments @(
+        'verify', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot
+    )
+    if (!$verified.Contains("version=$($activeBefore.version)")) {
+        throw "Compensated $Label selected the wrong active version."
+    }
+    $sentinel = Join-Path $script:TargetPath 'keep-me.txt'
+    if ([IO.File]::ReadAllText($sentinel) -cne 'unmanaged') {
+        throw "Compensated $Label changed the unmanaged sentinel."
     }
 }
 
@@ -500,6 +546,15 @@ fn main() {
     Invoke-AppLaunchCheck -Label 'version 1.0.0'
     $statePath = Join-Path (Join-Path $script:DataRoot 'state') ($script:PackageId + '.json')
     $preUpdateState = [IO.File]::ReadAllBytes($statePath)
+    # A distinct version avoids reusing an intentionally retained inactive
+    # publication from the failed update. Safe orphan retry is a separate gate.
+    $failedVersion = New-SignedBundle -Version '1.2.0'
+    Assert-StateWriteCompensation -Label 'update' -Arguments @(
+        'install-bundle', '--package-id', $script:PackageId,
+        '--bundle', $failedVersion.Bundle, '--trust-store', $script:TrustStorePath,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--operation', 'update'
+    )
 
     Assert-JournalStorageRejection -Label 'update' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,
@@ -568,6 +623,12 @@ fn main() {
         throw 'Repair did not restore version 1.1.0.'
     }
 
+    Assert-StateWriteCompensation -Label 'rollback' -Arguments @(
+        'install-bundle', '--package-id', $script:PackageId,
+        '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--operation', 'rollback'
+    )
     Assert-JournalStorageRejection -Label 'rollback' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,
         '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
@@ -589,6 +650,11 @@ fn main() {
     }
     Invoke-AppLaunchCheck -Label 'version 1.0.0 after rollback'
 
+    Assert-StateWriteCompensation -Label 'uninstall' -Arguments @(
+        'uninstall', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--confirm-uninstall', 'YES'
+    )
     Assert-JournalStorageRejection -Label 'uninstall' -Arguments @(
         'uninstall', '--package-id', $script:PackageId,
         '--target', $script:TargetPath, '--data-root', $script:DataRoot,
