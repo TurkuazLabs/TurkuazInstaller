@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/lib.rs
 // Amac: Verified Turkuaz package archive'larini uygulamadan once guvenli staging alanina cikarmak
 // Modul - Rust Library
-// Version: 1.0.14
+// Version: 1.0.15
 // Aciklama: ZIP-slip, Windows path collision, symlink, duplicate entry ve archive bomb sinirlarini uygular
 // Bagimli Oldugu Katman: Service | Tool
 
@@ -9,6 +9,7 @@ mod builder;
 mod clamav_adapter;
 mod cloudmersive_adapter;
 mod format;
+mod integration_preflight;
 mod local_install_receipt;
 mod malware_scan;
 mod package_scan;
@@ -24,6 +25,7 @@ pub use clamav_adapter::ClamAvScanner;
 pub use cloudmersive_adapter::{
     CLOUDMERSIVE_KEY_ENV, CloudmersiveScanner, MAX_CLOUD_SCAN_FILE_BYTES,
 };
+pub use integration_preflight::{IntegrationTargetEvidence, inspect_integration_targets};
 pub use local_install_receipt::{
     LOCAL_INSTALL_RECEIPT_FILE_NAME, LOCAL_INSTALL_RUNNING_APPLICATION_ERROR,
     LocalUninstallSummary, uninstall_local_install,
