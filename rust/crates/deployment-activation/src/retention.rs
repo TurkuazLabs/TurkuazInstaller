@@ -14,7 +14,8 @@ use turkuaz_installer_domain::{package_id::PackageId, semantic_version::Semantic
 
 use super::{
     DeploymentActivationError, VersionedDeploymentStore, ensure_existing_directory,
-    integrity::{AuditedRetentionFile, AuditedRetentionPublication}, validate_deployment_key,
+    integrity::{AuditedRetentionFile, AuditedRetentionPublication},
+    validate_deployment_key,
 };
 
 const MAX_RETENTION_ENTRIES: usize = 1024;
@@ -104,7 +105,9 @@ impl VersionedDeploymentStore {
         directory_key: &str,
         stage: &turkuaz_installer_package_engine::PackageStage,
     ) -> Result<Vec<AuditedRetentionFile>, DeploymentActivationError> {
-        Ok(self.audit_inactive_signed_pinned(directory_key, stage)?.files)
+        Ok(self
+            .audit_inactive_signed_pinned(directory_key, stage)?
+            .files)
     }
 
     /// Keep the verified Windows guard live through caller-side plan validation.

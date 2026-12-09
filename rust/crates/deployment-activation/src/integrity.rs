@@ -87,9 +87,12 @@ impl AuditedRetentionPublication {
     ) -> Result<Option<String>, DeploymentActivationError> {
         #[cfg(windows)]
         {
-            let guard = self._guard.as_mut().ok_or(
-                DeploymentActivationError::InvalidLayout("signed retention guard is missing"),
-            )?;
+            let guard = self
+                ._guard
+                .as_mut()
+                .ok_or(DeploymentActivationError::InvalidLayout(
+                    "signed retention guard is missing",
+                ))?;
             guard
                 .pin_protected_sibling(directory)
                 .map(Some)
@@ -212,17 +215,19 @@ impl VersionedDeploymentStore {
             refuse_running_binary_resources(&resources)
                 .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))?;
             if signed_payload.is_some() {
-                Some(turkuaz_installer_package_engine::pin_verified_windows_retention(
-                    directory,
-                    files
-                        .iter()
-                        .map(|file| (file.path.as_str(), file.size_bytes, file.sha256.as_str())),
+                Some(
+                    turkuaz_installer_package_engine::pin_verified_windows_retention(
+                        directory,
+                        files.iter().map(|file| {
+                            (file.path.as_str(), file.size_bytes, file.sha256.as_str())
+                        }),
+                    )
+                    .map_err(|error| {
+                        DeploymentActivationError::Io(io::Error::other(format!(
+                            "Retention handle preflight failed: {error}"
+                        )))
+                    })?,
                 )
-                .map_err(|error| {
-                    DeploymentActivationError::Io(io::Error::other(format!(
-                        "Retention handle preflight failed: {error}"
-                    )))
-                })?)
             } else {
                 None
             }

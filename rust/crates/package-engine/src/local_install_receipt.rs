@@ -642,7 +642,10 @@ impl PinnedWindowsRetention {
 
     /// Keep a protected sibling directory pinned without opening its files.
     /// Running applications in the protected publication need not exit.
-    pub fn pin_protected_sibling(&mut self, directory: &Path) -> Result<String, PackageEngineError> {
+    pub fn pin_protected_sibling(
+        &mut self,
+        directory: &Path,
+    ) -> Result<String, PackageEngineError> {
         if directory.parent() != self.root_path.parent() {
             return Err(invalid("protected retention directory must be a sibling"));
         }
