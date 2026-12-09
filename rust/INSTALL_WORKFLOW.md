@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.7
+Version: 0.2.8
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -48,3 +48,7 @@ The service rollback method requires the caller to provide the signed current re
 ## Journal storage fault regression
 
 The existing Windows signed offline lifecycle smoke uses an isolated temporary data root to replace the journal directory temporarily with a regular file. For each install, update, repair, rollback and uninstall command it requires a nonzero exit with a journal-related diagnostic, compares target and installed-state file names, lengths and SHA-256 hashes, restores journal storage and runs the original successful lifecycle operation. This exercises the CLI and service boundary; rejection may occur in CLI recovery preflight, so it is not proof that every individual post-start write failure or power-loss point is covered. No real disk filling, ACL changes or user data are involved.
+
+## Recovery boundary regression
+
+A package-specific uninstall quarantine blocks new signed workflow operations under the package lock. Recovery refuses orphan quarantine, quarantine paired with a different operation, and uninstall quarantine whose journal phase does not authorize mutation. Windows signed smoke constructs a post-activation/pre-state update boundary and a post-quarantine/pre-state-delete uninstall boundary from real signed test deployments. It checks rejection of incompatible phases, successful recovery with Applying, journal cleanup, repeated recovery and unmanaged file preservation. These are synthetic on-disk interruption states, not actual process termination or power-loss tests. Local records remain unauthenticated and require a trusted data root.

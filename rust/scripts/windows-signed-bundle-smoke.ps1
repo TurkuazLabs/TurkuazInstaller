@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.2
+# Version: 0.3.3
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -182,6 +182,66 @@ function Assert-JournalStorageRejection {
         if ($hadJournal -and !(Test-Path -LiteralPath $journal)) {
             Move-Item -LiteralPath $backup -Destination $journal
         }
+    }
+}
+
+# @dev-id TI-SIGNED-RECOVERY-FAULT-001
+# Synthesize only documented interruption boundaries using disposable CI files.
+function Write-RecoveryJournal {
+    param(
+        [Parameter(Mandatory = $true)][int]$Operation,
+        [Parameter(Mandatory = $true)][int]$Phase,
+        [AllowNull()][string]$Version
+    )
+    $root = Join-Path $script:DataRoot 'journal'
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    $now = [DateTimeOffset]::UtcNow.ToString('o')
+    $entry = [ordered]@{
+        OperationId = [Guid]::NewGuid().ToString()
+        PackageId = $script:PackageId
+        Operation = $Operation
+        Version = $Version
+        TargetPath = $script:TargetPath
+        Phase = $Phase
+        StartedAtUtc = $now
+        UpdatedAtUtc = $now
+        Failure = $null
+        PendingPrerequisiteId = $null
+    }
+    $path = Join-Path $root ($script:PackageId + '.json')
+    [IO.File]::WriteAllText($path, ($entry | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+}
+
+function Invoke-RecoveryCheck {
+    param([Parameter(Mandatory = $true)][string]$Label)
+    Invoke-Installer -Step $Label -Arguments @(
+        'recover', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot
+    ) | Out-Null
+}
+
+function Assert-RecoveryRejection {
+    param(
+        [Parameter(Mandatory = $true)][string]$Label,
+        [Parameter(Mandatory = $true)][string]$Expected
+    )
+    $before = Get-ManagedStateFingerprint
+    $journal = Join-Path (Join-Path $script:DataRoot 'journal') ($script:PackageId + '.json')
+    $journalBefore = if (Test-Path -LiteralPath $journal -PathType Leaf) {
+        (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash
+    } else { 'absent' }
+    $failure = Invoke-InstallerExpectFailure -Step $Label -Arguments @(
+        'recover', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot
+    )
+    if (!$failure.Contains($Expected)) {
+        throw "Unexpected recovery diagnostic for $Label."
+    }
+    $journalAfter = if (Test-Path -LiteralPath $journal -PathType Leaf) {
+        (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash
+    } else { 'absent' }
+    if ($before -cne (Get-ManagedStateFingerprint) -or $journalBefore -cne $journalAfter) {
+        throw "Rejected recovery changed files or journal for $Label."
     }
 }
 
@@ -438,6 +498,8 @@ fn main() {
     $sentinelPath = Join-Path $script:TargetPath 'keep-me.txt'
     [IO.File]::WriteAllText($sentinelPath, 'unmanaged', [Text.UTF8Encoding]::new($false))
     Invoke-AppLaunchCheck -Label 'version 1.0.0'
+    $statePath = Join-Path (Join-Path $script:DataRoot 'state') ($script:PackageId + '.json')
+    $preUpdateState = [IO.File]::ReadAllBytes($statePath)
 
     Assert-JournalStorageRejection -Label 'update' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,
@@ -451,6 +513,18 @@ fn main() {
         '--target', $script:TargetPath, '--data-root', $script:DataRoot,
         '--operation', 'update'
     ) | Out-Null
+
+    # Simulate interruption after active version switch, before installed-state write.
+    [IO.File]::WriteAllBytes($statePath, $preUpdateState)
+    Write-RecoveryJournal -Operation 1 -Phase 4 -Version '1.1.0'
+    Assert-RecoveryRejection -Label 'reject pre-apply update journal' -Expected 'does not prove a safe update/rollback recovery'
+    Write-RecoveryJournal -Operation 1 -Phase 5 -Version '1.1.0'
+    Invoke-RecoveryCheck -Label 'recover interrupted signed update'
+    $recovered = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+    if ($recovered.Version -cne '1.1.0') { throw 'Update recovery did not persist the active version.' }
+    $journalPath = Join-Path (Join-Path $script:DataRoot 'journal') ($script:PackageId + '.json')
+    if (Test-Path -LiteralPath $journalPath) { throw 'Update recovery left a pending journal.' }
+    Invoke-RecoveryCheck -Label 'repeat update recovery without journal'
 
     $verification = Invoke-Installer -Step 'verify version 1.1.0' -Arguments @(
         'verify', '--package-id', $script:PackageId,
@@ -595,11 +669,21 @@ fn main() {
         throw 'The signed self-extracting setup installed the wrong version.'
     }
     Invoke-AppLaunchCheck -Label 'version 1.1.0 from signed self-extracting setup'
-    Invoke-Installer -Step 'uninstall self-extractor smoke package' -Arguments @(
-        'uninstall', '--package-id', $script:PackageId,
-        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
-        '--confirm-uninstall', 'YES'
-    ) | Out-Null
+    # Simulate interruption immediately after the managed directory was quarantined.
+    $deploymentRoot = Join-Path $script:TargetPath '.turkuaz-installer'
+    $packageRoot = Join-Path $deploymentRoot $script:PackageId
+    $quarantine = Join-Path $deploymentRoot ('.uninstall-' + $script:PackageId)
+    Move-Item -LiteralPath $packageRoot -Destination $quarantine
+    Assert-RecoveryRejection -Label 'reject orphan uninstall quarantine' -Expected 'no recovery journal'
+    Write-RecoveryJournal -Operation 4 -Phase 0 -Version $null
+    Assert-RecoveryRejection -Label 'reject pre-apply uninstall journal' -Expected 'does not authorize quarantine cleanup'
+    Write-RecoveryJournal -Operation 4 -Phase 5 -Version $null
+    Invoke-RecoveryCheck -Label 'recover interrupted signed uninstall'
+    if ((Test-Path -LiteralPath $quarantine) -or (Test-Path -LiteralPath $statePath) -or
+        (Test-Path -LiteralPath $journalPath)) {
+        throw 'Uninstall recovery did not clear quarantine, state and journal.'
+    }
+    Invoke-RecoveryCheck -Label 'repeat uninstall recovery without journal'
     $listOutput = Invoke-Installer -Step 'confirm self-extractor smoke package is uninstalled' -Arguments @(
         'list', '--data-root', $script:DataRoot
     )

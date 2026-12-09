@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.34
+// Version: 0.2.35
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -1335,7 +1335,15 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
     )?);
     let installed = state.get(&package_id).await?;
     let active = deployment.current(&package_id)?;
+    let has_quarantine = deployment.has_uninstall_quarantine(&package_id)?;
     let Some(entry) = journal.get(&package_id).await? else {
+        if has_quarantine {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Uninstall quarantine has no recovery journal. Manual recovery is required.",
+            )
+            .into());
+        }
         match (installed.as_ref(), active.as_ref()) {
             (None, None) => println!("No installed package or pending operation."),
             (Some(installed), Some(active))
@@ -1374,6 +1382,14 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
         .into());
     }
 
+    if has_quarantine && entry.operation != InstallerOperationType::Uninstall {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Uninstall quarantine conflicts with the operation journal. No files or state were changed.",
+        )
+        .into());
+    }
+
     if entry.operation == InstallerOperationType::Repair {
         match (installed.as_ref(), active.as_ref()) {
             (Some(installed), Some(active))
@@ -1399,7 +1415,20 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
     }
 
     if entry.operation == InstallerOperationType::Uninstall {
-        let has_quarantine = deployment.has_uninstall_quarantine(&package_id)?;
+        if has_quarantine
+            && !matches!(
+                entry.phase,
+                InstallerOperationPhase::Applying
+                    | InstallerOperationPhase::SavingState
+                    | InstallerOperationPhase::Failed
+            )
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Uninstall journal phase does not authorize quarantine cleanup. No files or state were changed.",
+            )
+            .into());
+        }
         match (installed.as_ref(), active.as_ref(), has_quarantine) {
             (Some(installed), Some(active), false)
                 if installed.version() == active.version()

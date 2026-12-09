@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/lib.rs
 // Amac: Verified full package'i stage edip versioned deployment ve installed state akisina baglamak
 // Modul - Rust Library
-// Version: 0.3.1
+// Version: 0.3.2
 // Aciklama: Package-scoped lock altinda install/update state gecislerini orkestre eder
 // Bagimli Oldugu Katman: Service
 
@@ -54,6 +54,7 @@ pub enum InstallWorkflowError {
     PreviousVersionUnavailable,
     ActivationCompensationFailed(String, String),
     UninstallHasPendingOperation,
+    UninstallQuarantineRequiresRecovery,
     RepairHasPendingOperation,
 }
 
@@ -116,6 +117,9 @@ impl fmt::Display for InstallWorkflowError {
             Self::UninstallHasPendingOperation => formatter.write_str(
                 "A journaled operation is pending; recover it before uninstalling this package.",
             ),
+            Self::UninstallQuarantineRequiresRecovery => formatter.write_str(
+                "An uninstall quarantine exists; recover it before starting a new operation.",
+            ),
             Self::RepairHasPendingOperation => formatter.write_str(
                 "A journaled operation is pending; recover it before repairing this package.",
             ),
@@ -146,6 +150,7 @@ impl Error for InstallWorkflowError {
             | Self::PreviousVersionUnavailable
             | Self::ActivationCompensationFailed(_, _)
             | Self::UninstallHasPendingOperation
+            | Self::UninstallQuarantineRequiresRecovery
             | Self::RepairHasPendingOperation => None,
         }
     }
@@ -199,6 +204,21 @@ impl InstallWorkflow {
         Self { options }
     }
 
+    fn require_no_uninstall_quarantine(
+        &self,
+        package_id: &turkuaz_installer_domain::package_id::PackageId,
+    ) -> Result<(), InstallWorkflowError> {
+        if self
+            .options
+            .deployment
+            .has_uninstall_quarantine(package_id)
+            .map_err(InstallWorkflowError::Activation)?
+        {
+            return Err(InstallWorkflowError::UninstallQuarantineRequiresRecovery);
+        }
+        Ok(())
+    }
+
     /// @dev-id TIZ-WORKFLOW-INSTALL-010
     /// @purpose Apply a verified full package for a first install or forward update.
     /// @reason Package verification, extraction, activation, and installed-state writes must share one serialized operation boundary.
@@ -247,6 +267,7 @@ impl InstallWorkflow {
         let package_id = release.package_id().clone();
         let _lock_lease = acquire_package_lock(&self.options.lock, &package_id)
             .map_err(InstallWorkflowError::Lock)?;
+        self.require_no_uninstall_quarantine(&package_id)?;
         let previous_state = self
             .options
             .state
@@ -418,6 +439,7 @@ impl InstallWorkflow {
         let package_id = release.package_id().clone();
         let _lock_lease = acquire_package_lock(&self.options.lock, &package_id)
             .map_err(InstallWorkflowError::Lock)?;
+        self.require_no_uninstall_quarantine(&package_id)?;
         let installed = self
             .options
             .state
@@ -525,6 +547,7 @@ impl InstallWorkflow {
 
         let _lock_lease = acquire_package_lock(&self.options.lock, package_id)
             .map_err(InstallWorkflowError::Lock)?;
+        self.require_no_uninstall_quarantine(package_id)?;
         let installed = self
             .options
             .state
@@ -614,6 +637,7 @@ impl InstallWorkflow {
         let package_id = current_release.package_id().clone();
         let _lock_lease = acquire_package_lock(&self.options.lock, &package_id)
             .map_err(InstallWorkflowError::Lock)?;
+        self.require_no_uninstall_quarantine(&package_id)?;
         let current_state = self
             .options
             .state
