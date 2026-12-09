@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.42
+// Version: 0.2.43
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -2155,8 +2155,7 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
                             sha256: file.sha256,
                         })
                         .collect();
-                    let inventory_sha256 =
-                        format!("{:x}", Sha256::digest(serde_json::to_vec(&files)?));
+                    let inventory_sha256 = RetentionCleanupPlan::inventory_sha256(&files)?;
                     let plan = RetentionCleanupPlan::new(
                         RetentionIdentity {
                             directory_key: key.clone(),

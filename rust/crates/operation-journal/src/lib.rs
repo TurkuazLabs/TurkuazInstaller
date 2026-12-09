@@ -602,6 +602,12 @@ mod tests {
         block_on(async {
             let mut entry = sample_entry("ci.cleanup-plan");
             entry.operation = InstallerOperationType::RetentionCleanup;
+            let files = vec![RetentionFile {
+                path: "bin/app.exe".to_owned(),
+                size_bytes: 42,
+                sha256: "d".repeat(64),
+            }];
+            let inventory_sha256 = RetentionCleanupPlan::inventory_sha256(&files).unwrap();
             entry.retention_plan = Some(
                 RetentionCleanupPlan::new(
                     RetentionIdentity {
@@ -610,17 +616,27 @@ mod tests {
                         rollback_key: Some("1.5.0".to_owned()),
                         artifact_sha256: "a".repeat(64),
                         trust_policy_sha256: "b".repeat(64),
-                        inventory_sha256: "c".repeat(64),
+                        inventory_sha256,
                     },
-                    vec![RetentionFile {
-                        path: "bin/app.exe".to_owned(),
-                        size_bytes: 42,
-                        sha256: "d".repeat(64),
-                    }],
+                    files,
                 )
                 .unwrap(),
             );
             repository.save_retention_checkpoint(&entry).await.unwrap();
+            let path = root.join("ci.cleanup-plan.json");
+            let original = std::fs::read(&path).unwrap();
+            let mut changed: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            changed["RetentionPlan"]["Files"][0]["SizeBytes"] = serde_json::json!(43);
+            std::fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
+            assert!(matches!(
+                repository.get(&entry.package_id).await,
+                Err(JournalError::InvalidEntry(
+                    "retention inventory digest does not match its file list"
+                ))
+            ));
+            assert!(repository.save_retention_checkpoint(&entry).await.is_err());
+            assert!(repository.delete(&entry.package_id).await.is_err());
+            std::fs::write(&path, original).unwrap();
             let unrelated = sample_entry("ci.cleanup-plan");
             assert!(repository.save(&unrelated).await.is_err());
             assert!(repository.delete(&entry.package_id).await.is_err());

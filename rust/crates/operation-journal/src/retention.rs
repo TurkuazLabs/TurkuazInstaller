@@ -1,13 +1,14 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/retention.rs
 // Amac: Eski surum temizligi icin kalici niyet ve monoton dosya ilerlemesi
 // Modul - Rust Repository Contract
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Imzali kaynak kimligi ve korunan surumleri tek journal kaydina baglar
 // Bagimli Oldugu Katman: Repo | Security
 
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use turkuaz_installer_domain::{
     artifact_digest::ArtifactDigest, operation::InstallerOperationPhase,
 };
@@ -89,6 +90,12 @@ fn safe_key(value: &str) -> bool {
 }
 
 impl RetentionCleanupPlan {
+    /// Digest of the ordered, compact JSON file list. Progress is not included.
+    pub fn inventory_sha256(files: &[RetentionFile]) -> Result<String, JournalError> {
+        let bytes = serde_json::to_vec(files).map_err(JournalError::Json)?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
+    }
+
     /// @dev-id TIZ-RETENTION-PLAN-010
     /// Construct a bounded plan. No filesystem ownership is inferred here.
     pub fn new(
@@ -186,6 +193,11 @@ impl RetentionCleanupPlan {
                     return Err(invalid("retention file paths collide with a parent"));
                 }
             }
+        }
+        if Self::inventory_sha256(&self.files)? != identity.inventory_sha256 {
+            return Err(invalid(
+                "retention inventory digest does not match its file list",
+            ));
         }
         Ok(())
     }
