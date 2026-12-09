@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.8
+// Version: 0.1.9
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -76,6 +76,31 @@ pub struct AuditedRetentionPublication {
     pub windows_root_identity: Option<String>,
     #[cfg(windows)]
     _guard: Option<turkuaz_installer_package_engine::PinnedWindowsRetention>,
+}
+
+impl AuditedRetentionPublication {
+    /// Pin protected publication roots through the same live audit guard.
+    /// Other platforms have no Windows object identity evidence.
+    pub fn pin_protected_directory(
+        &mut self,
+        directory: &Path,
+    ) -> Result<Option<String>, DeploymentActivationError> {
+        #[cfg(windows)]
+        {
+            let guard = self._guard.as_mut().ok_or(
+                DeploymentActivationError::InvalidLayout("signed retention guard is missing"),
+            )?;
+            guard
+                .pin_protected_sibling(directory)
+                .map(Some)
+                .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = directory;
+            Ok(None)
+        }
+    }
 }
 
 impl DeploymentInventory {

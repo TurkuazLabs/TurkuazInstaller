@@ -619,7 +619,17 @@ mod tests {
                             "4".repeat(32)
                         )),
                         active_key: "2.0.0".to_owned(),
+                        windows_active_identity: Some(format!(
+                            "{}:{}",
+                            "1".repeat(16),
+                            "6".repeat(32)
+                        )),
                         rollback_key: Some("1.5.0".to_owned()),
+                        windows_rollback_identity: Some(format!(
+                            "{}:{}",
+                            "1".repeat(16),
+                            "7".repeat(32)
+                        )),
                         artifact_sha256: "a".repeat(64),
                         trust_policy_sha256: "b".repeat(64),
                         inventory_sha256,

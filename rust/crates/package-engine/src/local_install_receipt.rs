@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.14
+// Version: 0.1.15
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -625,6 +625,7 @@ pub fn capture_verified_windows_file_identities<'a>(
 pub struct PinnedWindowsRetention {
     identities: Vec<String>,
     root_identity: String,
+    root_path: PathBuf,
     _files: Vec<fs::File>,
     _directories: std::collections::HashMap<PathBuf, fs::File>,
 }
@@ -637,6 +638,27 @@ impl PinnedWindowsRetention {
 
     pub fn file_identities(&self) -> &[String] {
         &self.identities
+    }
+
+    /// Keep a protected sibling directory pinned without opening its files.
+    /// Running applications in the protected publication need not exit.
+    pub fn pin_protected_sibling(&mut self, directory: &Path) -> Result<String, PackageEngineError> {
+        if directory.parent() != self.root_path.parent() {
+            return Err(invalid("protected retention directory must be a sibling"));
+        }
+        pin_retention_ancestors(directory, &mut self._directories)?;
+        let handle = self
+            ._directories
+            .get(directory)
+            .ok_or(invalid("protected retention directory handle is missing"))?;
+        let identity = windows_file_identity(handle)?;
+        if identity == self.root_identity
+            || identity[..16] != self.root_identity[..16]
+            || self.identities.contains(&identity)
+        {
+            return Err(invalid("protected retention directory aliases candidate"));
+        }
+        Ok(identity)
     }
 }
 
@@ -700,6 +722,7 @@ pub fn pin_verified_windows_retention<'a>(
     Ok(PinnedWindowsRetention {
         identities,
         root_identity,
+        root_path: root.to_path_buf(),
         _files: handles,
         _directories: directories,
     })
@@ -983,6 +1006,31 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::rename(&original, &path).unwrap();
         assert_eq!(capture(), first);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retention_guard_pins_protected_sibling_without_locking_its_payload() {
+        let (base, target) = fixture();
+        let protected = base.join("protected");
+        let moved = base.join("protected-moved");
+        fs::create_dir(&protected).unwrap();
+        let data = protected.join("user.txt");
+        fs::write(&data, b"original").unwrap();
+        let digest = format!("{:x}", Sha256::digest(b"trusted contents"));
+        let mut guard =
+            pin_verified_windows_retention(&target, [("bin/hello.txt", 16, digest.as_str())])
+                .unwrap();
+        let identity = guard.pin_protected_sibling(&protected).unwrap();
+        assert_ne!(identity, guard.root_identity());
+        assert!(guard.pin_protected_sibling(&target).is_err());
+        assert!(guard.pin_protected_sibling(&base).is_err());
+        assert!(fs::rename(&protected, &moved).is_err());
+        fs::write(&data, b"user data").unwrap();
+        drop(guard);
+        fs::rename(&protected, &moved).unwrap();
+        assert_eq!(fs::read(moved.join("user.txt")).unwrap(), b"user data");
         fs::remove_dir_all(base).unwrap();
     }
 

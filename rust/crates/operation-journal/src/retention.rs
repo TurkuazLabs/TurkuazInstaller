@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/retention.rs
 // Amac: Eski surum temizligi icin kalici niyet ve monoton dosya ilerlemesi
 // Modul - Rust Repository Contract
-// Version: 0.1.5
+// Version: 0.1.6
 // Aciklama: Imzali kaynak kimligi ve korunan surumleri tek journal kaydina baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -26,7 +26,11 @@ pub struct RetentionIdentity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows_root_identity: Option<String>,
     pub active_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_active_identity: Option<String>,
     pub rollback_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_rollback_identity: Option<String>,
     pub artifact_sha256: String,
     pub trust_policy_sha256: String,
     pub inventory_sha256: String,
@@ -194,6 +198,21 @@ impl RetentionCleanupPlan {
         if root.is_some() != has_identity || root.is_some_and(|id| !valid_windows_identity(id)) {
             return Err(invalid("retention root identity is missing or invalid"));
         }
+        let active = identity.windows_active_identity.as_deref();
+        let rollback = identity.windows_rollback_identity.as_deref();
+        if active.is_some() != has_identity
+            || rollback.is_some() != (has_identity && identity.rollback_key.is_some())
+        {
+            return Err(invalid("protected retention directory identity is missing"));
+        }
+        for directory in [root, active, rollback].into_iter().flatten() {
+            if !valid_windows_identity(directory)
+                || root.is_some_and(|root| root[..16] != directory[..16])
+                || !identities.insert(directory)
+            {
+                return Err(invalid("protected retention directory identity is invalid"));
+            }
+        }
         let mut total = 0_u64;
         for file in &self.files {
             if file.path.len() > MAX_PATH_BYTES
@@ -300,12 +319,32 @@ mod tests {
             directory_key: "1.0.0".to_owned(),
             windows_root_identity: Some(format!("{}:{}", "1".repeat(16), "4".repeat(32))),
             active_key: "2.0.0".to_owned(),
+            windows_active_identity: Some(format!("{}:{}", "1".repeat(16), "6".repeat(32))),
             rollback_key: None,
+            windows_rollback_identity: None,
             artifact_sha256: "b".repeat(64),
             trust_policy_sha256: "c".repeat(64),
             inventory_sha256: RetentionCleanupPlan::inventory_sha256(&files).unwrap(),
         };
         (identity, files)
+    }
+
+    #[test]
+    fn protected_directory_identities_cannot_alias_candidate_or_each_other() {
+        let (identity, files) = fixture();
+        let mut changed = identity.clone();
+        changed.windows_active_identity = changed.windows_root_identity.clone();
+        assert!(RetentionCleanupPlan::new(changed, files.clone()).is_err());
+        let mut changed = identity.clone();
+        changed.rollback_key = Some("1.5.0".to_owned());
+        assert!(RetentionCleanupPlan::new(changed.clone(), files.clone()).is_err());
+        changed.windows_rollback_identity = changed.windows_active_identity.clone();
+        assert!(RetentionCleanupPlan::new(changed, files.clone()).is_err());
+        let original = RetentionCleanupPlan::new(identity.clone(), files.clone()).unwrap();
+        let mut changed = identity;
+        changed.windows_active_identity = Some(format!("{}:{}", "1".repeat(16), "7".repeat(32)));
+        let replacement = RetentionCleanupPlan::new(changed, files).unwrap();
+        assert!(!replacement.follows(&original));
     }
 
     #[test]
@@ -356,6 +395,7 @@ mod tests {
         files.pop();
         files[0].windows_file_identity = None;
         identity.windows_root_identity = None;
+        identity.windows_active_identity = None;
         identity.inventory_sha256 = RetentionCleanupPlan::inventory_sha256(&files).unwrap();
         let preview = RetentionCleanupPlan::new(identity, files).unwrap();
         assert!(

@@ -2116,11 +2116,17 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
                     PackageExtractionLimits::default(),
                 )
                 .await?;
-                let audited = deployment.audit_inactive_signed_pinned(key, &stage)?;
+                let mut audited = deployment.audit_inactive_signed_pinned(key, &stage)?;
                 let count = audited.files.len();
                 if preview_cleanup {
                     use turkuaz_installer_operation_journal::{
                         RetentionCleanupPlan, RetentionFile, RetentionIdentity,
+                    };
+                    let windows_active_identity =
+                        audited.pin_protected_directory(report.active().directory())?;
+                    let windows_rollback_identity = match report.active().previous_directory() {
+                        Some(directory) => audited.pin_protected_directory(directory)?,
+                        None => None,
                     };
                     let current = deployment.current(&package_id)?;
                     if current.as_ref() != Some(report.active()) {
@@ -2163,7 +2169,9 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
                             directory_key: key.clone(),
                             windows_root_identity: audited.windows_root_identity.clone(),
                             active_key,
+                            windows_active_identity,
                             rollback_key,
+                            windows_rollback_identity,
                             artifact_sha256: release.artifact().digest().to_string(),
                             trust_policy_sha256: format!("{:x}", Sha256::digest(&policy_bytes)),
                             inventory_sha256,
