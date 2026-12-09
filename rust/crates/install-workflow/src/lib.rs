@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/lib.rs
 // Amac: Verified full package'i stage edip versioned deployment ve installed state akisina baglamak
 // Modul - Rust Library
-// Version: 0.3.0
+// Version: 0.3.1
 // Aciklama: Package-scoped lock altinda install/update state gecislerini orkestre eder
 // Bagimli Oldugu Katman: Service
 
@@ -21,7 +21,7 @@ use turkuaz_installer_domain::{
     state::InstalledPackageState,
 };
 use turkuaz_installer_install_state_store::{InstallStateStoreError, JsonInstallStateRepository};
-use turkuaz_installer_operation_context::InstallerOperationContext;
+use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJournalError};
 use turkuaz_installer_operation_journal::JsonOperationJournalRepository;
 use turkuaz_installer_operation_lock::{
     FileOperationLockOptions, OperationLockError, acquire_package_lock,
@@ -35,6 +35,8 @@ use uuid::Uuid;
 pub enum InstallWorkflowError {
     Io(io::Error),
     Lock(OperationLockError),
+    Journal(RequiredJournalError),
+    CommittedJournalCleanup(RequiredJournalError),
     State(InstallStateStoreError),
     Package(PackageEngineError),
     Activation(DeploymentActivationError),
@@ -60,6 +62,14 @@ impl fmt::Display for InstallWorkflowError {
         match self {
             Self::Io(error) => write!(formatter, "Install workflow I/O failed: {error}"),
             Self::Lock(error) => write!(formatter, "{error}"),
+            Self::Journal(error) => write!(
+                formatter,
+                "Operation blocked before deployment mutation: {error}"
+            ),
+            Self::CommittedJournalCleanup(error) => write!(
+                formatter,
+                "Operation committed; journal completion failed, recovery required: {error}"
+            ),
             Self::State(error) => write!(formatter, "{error}"),
             Self::Package(error) => write!(formatter, "{error}"),
             Self::Activation(error) => write!(formatter, "{error}"),
@@ -118,6 +128,7 @@ impl Error for InstallWorkflowError {
         match self {
             Self::Io(error) => Some(error),
             Self::Lock(error) => Some(error),
+            Self::Journal(error) | Self::CommittedJournalCleanup(error) => Some(error),
             Self::State(error) => Some(error),
             Self::Package(error) => Some(error),
             Self::Activation(error) => Some(error),
@@ -280,16 +291,23 @@ impl InstallWorkflow {
             _ => return Err(InstallWorkflowError::UnsupportedOperation),
         }
 
-        let mut context = InstallerOperationContext::start(
+        let mut context = InstallerOperationContext::start_required(
             package_id.clone(),
             operation,
             Some(release.version().to_string()),
             target_path.to_owned(),
             self.options.journal.clone(),
         )
-        .await;
-        context.set_phase(InstallerOperationPhase::Verifying).await;
-        context.set_phase(InstallerOperationPhase::Staging).await;
+        .await
+        .map_err(InstallWorkflowError::Journal)?;
+        context
+            .checkpoint_required(InstallerOperationPhase::Verifying)
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
+        context
+            .checkpoint_required(InstallerOperationPhase::Staging)
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
 
         let stage_directory =
             self.options
@@ -304,7 +322,13 @@ impl InstallWorkflow {
                 }
             };
 
-        context.set_phase(InstallerOperationPhase::Applying).await;
+        if let Err(error) = context
+            .checkpoint_required(InstallerOperationPhase::Applying)
+            .await
+        {
+            let _ = fs::remove_dir_all(&stage_directory);
+            return Err(InstallWorkflowError::Journal(error));
+        }
         let active = match self.options.deployment.publish_and_activate(stage) {
             Ok(active) => active,
             Err(error) => {
@@ -347,7 +371,10 @@ impl InstallWorkflow {
         }
 
         let _ = fs::remove_dir_all(&stage_directory);
-        context.complete().await;
+        context
+            .complete_required()
+            .await
+            .map_err(InstallWorkflowError::CommittedJournalCleanup)?;
         Ok(active)
     }
 
@@ -424,16 +451,23 @@ impl InstallWorkflow {
             }
         }
 
-        let mut context = InstallerOperationContext::start(
+        let mut context = InstallerOperationContext::start_required(
             package_id.clone(),
             InstallerOperationType::Repair,
             Some(release.version().to_string()),
             target_path.to_owned(),
             self.options.journal.clone(),
         )
-        .await;
-        context.set_phase(InstallerOperationPhase::Verifying).await;
-        context.set_phase(InstallerOperationPhase::Staging).await;
+        .await
+        .map_err(InstallWorkflowError::Journal)?;
+        context
+            .checkpoint_required(InstallerOperationPhase::Verifying)
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
+        context
+            .checkpoint_required(InstallerOperationPhase::Staging)
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
         let stage_directory = self.options.staging_root.join(format!(
             "{}-repair-{}",
             package_id.as_str(),
@@ -448,7 +482,13 @@ impl InstallWorkflow {
                 }
             };
 
-        context.set_phase(InstallerOperationPhase::Applying).await;
+        if let Err(error) = context
+            .checkpoint_required(InstallerOperationPhase::Applying)
+            .await
+        {
+            let _ = fs::remove_dir_all(&stage_directory);
+            return Err(InstallWorkflowError::Journal(error));
+        }
         let repaired = match self.options.deployment.repair_current(stage) {
             Ok(active) => active,
             Err(error) => {
@@ -458,7 +498,10 @@ impl InstallWorkflow {
             }
         };
         let _ = fs::remove_dir_all(&stage_directory);
-        context.complete().await;
+        context
+            .complete_required()
+            .await
+            .map_err(InstallWorkflowError::CommittedJournalCleanup)?;
         Ok(repaired)
     }
 
@@ -511,15 +554,19 @@ impl InstallWorkflow {
             }
         }
 
-        let mut context = InstallerOperationContext::start(
+        let mut context = InstallerOperationContext::start_required(
             package_id.clone(),
             InstallerOperationType::Uninstall,
             None,
             target_path.to_owned(),
             self.options.journal.clone(),
         )
-        .await;
-        context.set_phase(InstallerOperationPhase::Applying).await;
+        .await
+        .map_err(InstallWorkflowError::Journal)?;
+        context
+            .checkpoint_required(InstallerOperationPhase::Applying)
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
         if let Err(error) = self
             .options
             .deployment
@@ -548,7 +595,10 @@ impl InstallWorkflow {
             context.fail(&error.to_string()).await;
             return Err(InstallWorkflowError::Activation(error));
         }
-        context.complete().await;
+        context
+            .complete_required()
+            .await
+            .map_err(InstallWorkflowError::CommittedJournalCleanup)?;
         Ok(())
     }
 
@@ -592,15 +642,19 @@ impl InstallWorkflow {
             .cloned()
             .ok_or(InstallWorkflowError::PreviousVersionUnavailable)?;
 
-        let mut context = InstallerOperationContext::start(
+        let mut context = InstallerOperationContext::start_required(
             package_id.clone(),
             InstallerOperationType::Rollback,
             Some(previous_version.to_string()),
             current_state.target_path().to_owned(),
             self.options.journal.clone(),
         )
-        .await;
-        context.set_phase(InstallerOperationPhase::Applying).await;
+        .await
+        .map_err(InstallWorkflowError::Journal)?;
+        context
+            .checkpoint_required(InstallerOperationPhase::Applying)
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
         let active = match self
             .options
             .deployment
@@ -637,7 +691,10 @@ impl InstallWorkflow {
             return Err(InstallWorkflowError::State(state_error));
         }
 
-        context.complete().await;
+        context
+            .complete_required()
+            .await
+            .map_err(InstallWorkflowError::CommittedJournalCleanup)?;
         Ok(active)
     }
 }
