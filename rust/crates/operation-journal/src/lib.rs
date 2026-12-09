@@ -26,7 +26,9 @@ use uuid::Uuid;
 mod retention;
 mod shortcut_plan;
 pub use retention::{RetentionCleanupPlan, RetentionFile, RetentionIdentity};
-pub use shortcut_plan::{ShortcutCreationPlan, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity};
+pub use shortcut_plan::{
+    ShortcutCreationPlan, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
+};
 
 const MAX_JOURNAL_BYTES: u64 = 1024 * 1024;
 const JOURNAL_EXTENSION: &str = "json";

@@ -232,7 +232,7 @@ pub(super) mod tests {
         format!("{}:{}", "1".repeat(16), byte.repeat(32))
     }
 
-    pub(super) fn fixture() -> ShortcutCreationPlan {
+    pub(crate) fn fixture() -> ShortcutCreationPlan {
         ShortcutCreationPlan::new(
             ShortcutPlanIdentity {
                 artifact_sha256: "a".repeat(64),

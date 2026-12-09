@@ -5,11 +5,7 @@
 // Aciklama: Bounded JSON ve salt okunur mevcut durum siniflandirmasi
 // Bagimli Oldugu Katman: Service | Security
 
-use std::{
-    collections::HashSet,
-    error::Error,
-    fmt, io,
-};
+use std::{collections::HashSet, error::Error, fmt, io};
 
 #[cfg(any(windows, test))]
 use std::{
@@ -309,9 +305,7 @@ fn publish_initial_document(
     package: &PackageId,
     bytes: &[u8],
 ) -> Result<PathBuf, ShortcutReceiptError> {
-    if bytes.len() > MAX_RECEIPT_BYTES
-        || !repository.is_absolute()
-        || repository.parent().is_none()
+    if bytes.len() > MAX_RECEIPT_BYTES || !repository.is_absolute() || repository.parent().is_none()
     {
         return Err(ShortcutReceiptError::Invalid(
             "invalid receipt repository or document size",
@@ -368,8 +362,13 @@ fn publish_without_replacement(source: &Path, destination: &Path) -> io::Result<
         let destination: Vec<u16> = destination.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: both path buffers are NUL-terminated and live for the call.
         // No REPLACE_EXISTING or COPY_ALLOWED flag is supplied.
-        if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), MOVEFILE_WRITE_THROUGH) }
-            == 0
+        if unsafe {
+            MoveFileExW(
+                source.as_ptr(),
+                destination.as_ptr(),
+                MOVEFILE_WRITE_THROUGH,
+            )
+        } == 0
         {
             return Err(io::Error::last_os_error());
         }
