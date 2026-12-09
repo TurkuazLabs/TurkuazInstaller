@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -84,7 +84,23 @@ impl VersionedDeploymentStore {
         let Some(active) = self.current(package_id)? else {
             return Ok(None);
         };
-        let inventory = read_inventory(self, &active)?;
+        let verified_file_count =
+            self.verify_directory_inventory(package_id, active.version(), active.directory())?;
+        Ok(Some(DeploymentIntegrityReport {
+            active,
+            verified_file_count,
+        }))
+    }
+
+    /// Verify a selected publication against its own local integrity inventory.
+    /// The caller must resolve the directory inside the trusted package root.
+    pub(super) fn verify_directory_inventory(
+        &self,
+        package_id: &PackageId,
+        version: &SemanticVersion,
+        directory: &Path,
+    ) -> Result<usize, DeploymentActivationError> {
+        let inventory = read_inventory(self, package_id, version, directory)?;
         let mut expected_files = inventory.files;
         expected_files.sort();
 
@@ -97,15 +113,12 @@ impl VersionedDeploymentStore {
             ));
         }
 
-        let actual_files = collect_inventory(&active.directory)?;
+        let actual_files = collect_inventory(directory)?;
         if actual_files != expected_files {
             return Err(DeploymentActivationError::IntegrityMismatch);
         }
 
-        Ok(Some(DeploymentIntegrityReport {
-            active,
-            verified_file_count: actual_files.len(),
-        }))
+        Ok(actual_files.len())
     }
 }
 
@@ -154,13 +167,14 @@ pub(super) fn write_inventory(
 
 fn read_inventory(
     store: &VersionedDeploymentStore,
-    active: &ActiveDeployment,
+    package_id: &PackageId,
+    version: &SemanticVersion,
+    directory: &Path,
 ) -> Result<DeploymentInventory, DeploymentActivationError> {
-    let package_root = store.package_root(&active.package_id);
+    let package_root = store.package_root(package_id);
     let inventory_root = package_root.join(INVENTORY_DIRECTORY);
     ensure_existing_real_directory(&inventory_root)?;
-    let directory_key = active
-        .directory
+    let directory_key = directory
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or(DeploymentActivationError::InvalidInventory(
@@ -168,7 +182,10 @@ fn read_inventory(
         ))?;
     let path = inventory_path(&package_root, directory_key);
     let metadata = fs::symlink_metadata(&path).map_err(DeploymentActivationError::Io)?;
-    if !metadata.file_type().is_file() || metadata.len() > MAXIMUM_INVENTORY_BYTES {
+    if is_reparse_point(&metadata)
+        || !metadata.file_type().is_file()
+        || metadata.len() > MAXIMUM_INVENTORY_BYTES
+    {
         return Err(DeploymentActivationError::InvalidInventory(
             "inventory is not a bounded regular file",
         ));
@@ -198,11 +215,16 @@ fn read_inventory(
     let recorded_version = SemanticVersion::parse(&inventory.version)
         .map_err(|_| DeploymentActivationError::InvalidInventory("version is invalid"))?;
     if inventory.format_version != INVENTORY_FORMAT_VERSION
-        || recorded_package != active.package_id
-        || recorded_version != active.version
+        || &recorded_package != package_id
+        || &recorded_version != version
     {
         return Err(DeploymentActivationError::InvalidInventory(
             "inventory identity does not match the active deployment",
+        ));
+    }
+    if inventory.files.len() > MAXIMUM_INVENTORY_ENTRIES {
+        return Err(DeploymentActivationError::InvalidInventory(
+            "inventory exceeds the configured entry limit",
         ));
     }
     for entry in &inventory.files {
@@ -277,6 +299,11 @@ fn collect_directory(
         if *total_entries > MAXIMUM_INVENTORY_ENTRIES {
             return Err(DeploymentActivationError::InvalidInventory(
                 "deployment exceeds the inventory entry limit",
+            ));
+        }
+        if is_reparse_point(&metadata) {
+            return Err(DeploymentActivationError::InvalidInventory(
+                "deployment contains a reparse point",
             ));
         }
         if metadata.file_type().is_dir() {
@@ -421,9 +448,22 @@ fn validate_inventory_path(path: &str) -> Result<(), DeploymentActivationError> 
     Ok(())
 }
 
+fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
 fn ensure_existing_real_directory(path: &Path) -> Result<(), DeploymentActivationError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_dir() => Ok(()),
+        Ok(metadata) if metadata.file_type().is_dir() && !is_reparse_point(&metadata) => Ok(()),
         Ok(_) => Err(DeploymentActivationError::InvalidInventory(
             "deployment path is not a real directory",
         )),
@@ -433,7 +473,7 @@ fn ensure_existing_real_directory(path: &Path) -> Result<(), DeploymentActivatio
 
 fn ensure_real_directory(path: &Path) -> Result<(), DeploymentActivationError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_dir() => Ok(()),
+        Ok(metadata) if metadata.file_type().is_dir() && !is_reparse_point(&metadata) => Ok(()),
         Ok(_) => Err(DeploymentActivationError::InvalidInventory(
             "inventory path is not a real directory",
         )),

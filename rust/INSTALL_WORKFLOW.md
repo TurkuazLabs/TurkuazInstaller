@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.12
+Version: 0.2.13
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -68,3 +68,7 @@ When the canonical version directory already exists but that version is not acti
 ## Read-only retention plan
 
 Run `turkuaz-installer retention-plan --package-id ID --target DIR --data-root DIR` to classify direct version-root entries as active, rollback, inactive-unverified or unknown. The command requires the package lock, consistent verified active state and no pending journal or uninstall quarantine. It does not automatically recover a journal, traverse inactive payloads, estimate reclaimable space or delete anything. Inactive entries are not proven disposable; this is a bounded 1024-entry diagnostic, not an automatic garbage collector. Windows signed smoke checks all four roles, byte preservation and refusal to clear a pending journal. Explicit ownership proof, running-process detection, deletion policy and retention limits remain future gates.
+
+## Inactive publication audit and rollback preflight
+
+Retention planning accepts optional paired `--audit-key KEY --audit-version SEMVER` arguments. It audits one inactive direct entry against its bounded local inventory, checks package and version identity, rejects unsafe paths and reparse points, and compares file names, sizes and SHA-256. Active and rollback entries are not accepted by this audit. Rollback activation separately verifies its selected publication before replacing active.json. Windows smoke checks intact and tampered inactive audits plus tampered rollback rejection. These checks are not cryptographic publisher ownership proof: local inventories are not signed, empty directories and runtime file use are not established, and a trusted root and package lock remain assumptions. No deletion is performed.

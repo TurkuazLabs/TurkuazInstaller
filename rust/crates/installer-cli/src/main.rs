@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.36
+// Version: 0.2.37
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -1901,6 +1901,9 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
             "verify"
         };
         println!("Usage: turkuaz-installer {command} --package-id ID --target DIR --data-root DIR");
+        if retention_only {
+            println!("Optional: --audit-key DIRECTORY_KEY --audit-version SEMVER");
+        }
         return Ok(());
     }
 
@@ -1924,7 +1927,11 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
             .into());
         }
     }
-    let allowed = ["package-id", "target", "data-root"];
+    let allowed: &[&str] = if retention_only {
+        &["package-id", "target", "data-root", "audit-key", "audit-version"]
+    } else {
+        &["package-id", "target", "data-root"]
+    };
     if values.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1933,6 +1940,17 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
         .into());
     }
 
+    let audit = match (values.get("audit-key"), values.get("audit-version")) {
+        (Some(key), Some(version)) => Some((key, SemanticVersion::parse(version)?)),
+        (None, None) => None,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Retention audit requires both --audit-key and --audit-version.",
+            )
+            .into());
+        }
+    };
     let package_id = PackageId::parse(required(&values, "package-id")?)?;
     let target_directory = absolute_path(Path::new(required(&values, "target")?.trim()))?;
     let target_argument = target_directory.to_string_lossy().into_owned();
@@ -2007,6 +2025,12 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
     }
 
     if retention_only {
+        if let Some((key, version)) = audit {
+            let count = deployment.audit_inactive_publication(&package_id, key, &version)?;
+            println!("Inactive publication matches local inventory: key={key} version={version} files={count}");
+            println!("Read-only audit; no deletion authority granted.");
+            return Ok(());
+        }
         for entry in deployment.retention_plan(&package_id)? {
             println!(
                 "role={} directory={:?}",
@@ -2037,7 +2061,7 @@ fn parse_arguments() -> Result<(InstallerOperationType, HashMap<String, String>)
         Some("rollback") => InstallerOperationType::Rollback,
         Some("--help" | "-h") => {
             println!(
-                "Usage:\n  turkuaz-installer <install|update|repair|rollback> --package-id ID --manifest-url HTTPS_URL --signature-url HTTPS_URL --trust-store FILE --target DIR --data-root DIR\n  turkuaz-installer verify --package-id ID --target DIR --data-root DIR\n  turkuaz-installer retention-plan --package-id ID --target DIR --data-root DIR\n  turkuaz-installer list --data-root DIR\n  turkuaz-installer launch --package-id ID --target DIR --data-root DIR --executable RELATIVE_PATH [-- APP_ARGS...]\n  turkuaz-installer recover --package-id ID --target DIR --data-root DIR\n  turkuaz-installer uninstall --package-id ID --target DIR --data-root DIR --confirm-uninstall YES\n  turkuaz-installer build-package --package-id ID --version SEMVER --source DIR --output FILE.tzpkg\n  turkuaz-installer build-setup-bundle --package-id ID --manifest FILE --signature FILE --trust-store FILE --package FILE.tzpkg --output FILE.tzsetup [--theme PRESET | --theme-config FILE.json]\n  turkuaz-installer build-self-extracting-setup --stub FILE.exe --bundle FILE.tzsetup --output FILE.exe\n  turkuaz-installer build-web-setup --stub GUI.exe --package-id ID --manifest-url HTTPS_URL --signature-url HTTPS_URL --trust-store FILE --target DIR --output WebSetup.exe [--theme-config FILE.json]\n  turkuaz-installer web-setup-info --file WebSetup.exe\n  TurkuazSetup.exe install-self --package-id ID --trust-store FILE --target DIR --data-root DIR --operation install|update|repair|rollback\n  turkuaz-installer install-bundle --package-id ID --bundle FILE.tzsetup --trust-store FILE --target DIR --data-root DIR --operation install|update|repair|rollback\n  turkuaz-installer describe-package --package-id ID --version SEMVER --channel stable|beta --package FILE.tzpkg --uri HTTPS_URL --target TARGET --output MANIFEST.yaml\n  turkuaz-installer check-release-source --package-id ID --manifest-url HTTPS_URL --signature-url HTTPS_URL --trust-store POLICY.yaml\n  turkuaz-installer build-native-setup --stub STUDIO.exe --package FILE.tzpkg --output SETUP.exe\n  TurkuazSetup.exe install-local-self --target NEW_DIRECTORY\n  turkuaz-installer uninstall-local --package-id ID --target DIR --confirm-uninstall YES\n  turkuaz-installer --version"
+                "Usage:\n  turkuaz-installer <install|update|repair|rollback> --package-id ID --manifest-url HTTPS_URL --signature-url HTTPS_URL --trust-store FILE --target DIR --data-root DIR\n  turkuaz-installer verify --package-id ID --target DIR --data-root DIR\n  turkuaz-installer retention-plan --package-id ID --target DIR --data-root DIR [--audit-key KEY --audit-version SEMVER]\n  turkuaz-installer list --data-root DIR\n  turkuaz-installer launch --package-id ID --target DIR --data-root DIR --executable RELATIVE_PATH [-- APP_ARGS...]\n  turkuaz-installer recover --package-id ID --target DIR --data-root DIR\n  turkuaz-installer uninstall --package-id ID --target DIR --data-root DIR --confirm-uninstall YES\n  turkuaz-installer build-package --package-id ID --version SEMVER --source DIR --output FILE.tzpkg\n  turkuaz-installer build-setup-bundle --package-id ID --manifest FILE --signature FILE --trust-store FILE --package FILE.tzpkg --output FILE.tzsetup [--theme PRESET | --theme-config FILE.json]\n  turkuaz-installer build-self-extracting-setup --stub FILE.exe --bundle FILE.tzsetup --output FILE.exe\n  turkuaz-installer build-web-setup --stub GUI.exe --package-id ID --manifest-url HTTPS_URL --signature-url HTTPS_URL --trust-store FILE --target DIR --output WebSetup.exe [--theme-config FILE.json]\n  turkuaz-installer web-setup-info --file WebSetup.exe\n  TurkuazSetup.exe install-self --package-id ID --trust-store FILE --target DIR --data-root DIR --operation install|update|repair|rollback\n  turkuaz-installer install-bundle --package-id ID --bundle FILE.tzsetup --trust-store FILE --target DIR --data-root DIR --operation install|update|repair|rollback\n  turkuaz-installer describe-package --package-id ID --version SEMVER --channel stable|beta --package FILE.tzpkg --uri HTTPS_URL --target TARGET --output MANIFEST.yaml\n  turkuaz-installer check-release-source --package-id ID --manifest-url HTTPS_URL --signature-url HTTPS_URL --trust-store POLICY.yaml\n  turkuaz-installer build-native-setup --stub STUDIO.exe --package FILE.tzpkg --output SETUP.exe\n  TurkuazSetup.exe install-local-self --target NEW_DIRECTORY\n  turkuaz-installer uninstall-local --package-id ID --target DIR --confirm-uninstall YES\n  turkuaz-installer --version"
             );
             process::exit(0);
         }

@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.6
+# Version: 0.3.7
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -561,7 +561,24 @@ fn main() {
     if (!(Test-Path -LiteralPath $orphanRelease -PathType Leaf)) {
         throw 'Failed update did not leave the expected inactive publication.'
     }
+    $auditArgs = @(
+        'retention-plan', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--audit-key', '1.1.0', '--audit-version', '1.1.0'
+    )
+    $beforeAudit = Get-ManagedStateFingerprint
+    $audit = Invoke-Installer -Step 'audit intact inactive publication' -Arguments $auditArgs
+    if (!$audit.Contains('Inactive publication matches local inventory') -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Inactive audit did not preserve intact publication.'
+    }
     [IO.File]::WriteAllText($orphanRelease, 'untrusted-old-publication', [Text.UTF8Encoding]::new($false))
+    $beforeAudit = Get-ManagedStateFingerprint
+    $audit = Invoke-InstallerExpectFailure -Step 'audit rejects changed inactive publication' -Arguments $auditArgs
+    if (!$audit.Contains('Deployment files do not match') -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Inactive audit did not reject changed bytes without mutation.'
+    }
     $orphanHash = (Get-FileHash -LiteralPath $orphanRelease -Algorithm SHA256).Hash
 
     Assert-JournalStorageRejection -Label 'update' -Arguments @(
@@ -664,6 +681,26 @@ fn main() {
         throw 'Repair did not restore version 1.1.0.'
     }
 
+    $rollbackRelease = Join-Path (Join-Path $orphanRoot '1.0.0') 'release.txt'
+    $rollbackBytes = [IO.File]::ReadAllBytes($rollbackRelease)
+    try {
+        [IO.File]::WriteAllText($rollbackRelease, 'tampered-rollback')
+        $beforeRollback = Get-ManagedStateFingerprint
+        $failure = Invoke-InstallerExpectFailure -Step 'reject tampered rollback publication' -Arguments @(
+            'install-bundle', '--package-id', $script:PackageId,
+            '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
+            '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+            '--operation', 'rollback'
+        )
+        if (!$failure.Contains('Deployment files do not match') -or
+            $beforeRollback -cne (Get-ManagedStateFingerprint)) {
+            throw 'Tampered rollback did not fail closed.'
+        }
+    }
+    finally {
+        [IO.File]::WriteAllBytes($rollbackRelease, $rollbackBytes)
+    }
+    Invoke-RecoveryCheck -Label 'clear rejected rollback record'
     Assert-StateWriteCompensation -Label 'rollback' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,
         '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,

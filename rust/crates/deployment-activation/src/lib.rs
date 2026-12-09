@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/lib.rs
 // Amac: Kurulum payload'ini immutable surum dizinine yayinlayip etkin surumu atomik secmek
 // Modul - Rust Library
-// Version: 0.3.3
+// Version: 0.3.4
 // Aciklama: Yeni deployment hazirlanirken etkin surum isaretcisini korur
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -360,6 +360,7 @@ impl VersionedDeploymentStore {
                 .then(|| active.previous_entry_point.clone())
                 .flatten()
         });
+        self.verify_directory_inventory(package_id, version, &directory)?;
         self.activate_published(package_id, version, &directory, entry_point)
     }
 

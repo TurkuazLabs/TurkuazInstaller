@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/retention.rs
 // Amac: Surum dizinlerini silmeden saklama rolleriyle siniflandirmak
 // Modul - Rust Library
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Aktif ve rollback dizinleri korunur; diger girdiler dogrulanmamis sayilir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -10,9 +10,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use turkuaz_installer_domain::package_id::PackageId;
+use turkuaz_installer_domain::{package_id::PackageId, semantic_version::SemanticVersion};
 
-use super::{DeploymentActivationError, VersionedDeploymentStore, ensure_existing_directory};
+use super::{
+    DeploymentActivationError, VersionedDeploymentStore, ensure_existing_directory,
+    validate_deployment_key,
+};
 
 const MAX_RETENTION_ENTRIES: usize = 1024;
 
@@ -68,6 +71,35 @@ fn real_directory(metadata: &fs::Metadata) -> bool {
 }
 
 impl VersionedDeploymentStore {
+    /// @dev-id TIZ-DEPLOY-RETENTION-011
+    /// @contract Audit exactly one inactive direct entry; never authorizes deletion.
+    pub fn audit_inactive_publication(
+        &self,
+        package_id: &PackageId,
+        directory_key: &str,
+        version: &SemanticVersion,
+    ) -> Result<usize, DeploymentActivationError> {
+        let key = validate_deployment_key(directory_key.to_owned())?;
+        let entry = self
+            .retention_plan(package_id)?
+            .into_iter()
+            .find(|entry| {
+                entry
+                    .directory
+                    .file_name()
+                    .is_some_and(|name| name == key.as_str())
+            })
+            .ok_or(DeploymentActivationError::InvalidLayout(
+                "retention audit entry is missing",
+            ))?;
+        if entry.role != RetentionRole::InactiveUnverified {
+            return Err(DeploymentActivationError::InvalidLayout(
+                "retention audit requires an inactive unverified directory",
+            ));
+        }
+        self.verify_directory_inventory(package_id, version, &entry.directory)
+    }
+
     /// @dev-id TIZ-DEPLOY-RETENTION-010
     /// @contract Caller holds package lock. Read-only classification; never authorizes deletion.
     pub fn retention_plan(
