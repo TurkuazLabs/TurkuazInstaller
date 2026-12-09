@@ -149,3 +149,21 @@ The live Windows retention guard can also pin protected sibling publication root
 ## UAC process smoke diagnostic boundary
 
 CI #48362883969 failed the existing first consent-smuggling process scenario because the test process had not exited after 15 seconds; four UAC parser/argument tests passed. The cause of the process timeout was not established, and later retention Windows tests were skipped. The negative process smoke now records the executable hash, scenario start, elapsed time and exit code, permits a bounded 45-second process exit window and bounds stderr collection. On timeout it attempts to stop only the isolated test process tree, collects available diagnostics and still fails unconditionally. Nonzero exit and the exact expected rejection substring remain mandatory. No runtime UAC policy, consent handling or parser behavior is changed. This diagnostic adjustment requires new CI; no passing result is claimed.
+
+## Retention acceptance boundary and next release gates
+
+The successful prior reference is c7f6d06 (CI #48360711479). In CI #48365481716 for 89ee017, the UAC process rejection, journal, operation-context and Windows local receipt test steps completed successfully. The signed lifecycle and artifact roundtrip were still pending at observation; Linux stopped at rustfmt. Commit 360bba2 applies all five reported formatting hunks, with no behavior change. Require a new exact-head full CI result before promotion.
+
+The release candidate retention feature is read-only. A matching signed package, local inventory, observed file ID and live directory guard do not independently establish historical ownership. Do not treat the preview digest as consent or as a deletion authorization. Automatic destructive cleanup remains an independent acceptance gate, not a prerequisite for testing the read-only candidate.
+
+Before enabling cleanup, require all of the following:
+
+- Independently validated publication ownership, bound to package, release, canonical target and original publication object identities; reject unproven legacy publications.
+- Fresh signed evidence, protected root identities and live same-object verification under the package lock; reject ambiguous paths, changed state, unexpected entries, unsupported filesystems and concurrent use.
+- Explicit operation-specific approval bound to exact immutable plan identity; no approval inherited from an audit or previous operation.
+- Durable intent before each exact-handle disposition and independently checked outcome before advancing; never infer completion merely from a missing path.
+- Fault injection at every checkpoint and disposition boundary, including process interruption, ambiguous outcomes, replacements and storage failures; preserve unknown files, active and rollback publications.
+- Recovery must refuse ambiguous evidence and must never fall back to recursive deletion. A persistent retention record cannot be cleared by ordinary recovery.
+- Real Windows 10/11 acceptance with supported storage and running applications, followed by separate approval for any production release.
+
+In parallel with retention acceptance, the non-destructive release candidate can be evaluated for signed Windows integrations, publisher Authenticode/timestamp verification, manual setup/uninstall UI acceptance and the TurkuazOffice pilot. No merge, release or destructive implementation is authorized by this checklist.
