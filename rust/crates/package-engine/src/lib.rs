@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/lib.rs
 // Amac: Verified Turkuaz package archive'larini uygulamadan once guvenli staging alanina cikarmak
 // Modul - Rust Library
-// Version: 1.0.17
+// Version: 1.0.18
 // Aciklama: ZIP-slip, Windows path collision, symlink, duplicate entry ve archive bomb sinirlarini uygular
 // Bagimli Oldugu Katman: Service | Tool
 
@@ -19,6 +19,8 @@ mod setup_theme;
 mod shortcut_receipt;
 mod turkuaz_av_adapter;
 mod unsigned_setup;
+#[cfg(windows)]
+mod windows_shortcut_folders;
 mod wizard_config;
 
 pub use builder::{PackageBuildError, build_full_package, build_full_package_with_entry_point};
@@ -66,6 +68,10 @@ pub use unsigned_setup::{
     has_unsigned_local_setup, install_unsigned_local_setup, install_unsigned_local_setup_scanned,
     install_unsigned_local_setup_with_progress, install_unsigned_local_setup_with_replacement,
     read_unsigned_local_wizard_config, unsigned_local_identity,
+};
+#[cfg(windows)]
+pub use windows_shortcut_folders::{
+    pin_current_user_shortcut, resolve_current_user_shortcut_folder,
 };
 pub use wizard_config::{MAX_WIZARD_CONFIG_BYTES, WizardConfig, WizardPageId, WizardPageSettings};
 
