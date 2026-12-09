@@ -2153,6 +2153,7 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
                             path: file.path,
                             size_bytes: file.size_bytes,
                             sha256: file.sha256,
+                            windows_file_identity: file.windows_file_identity,
                         })
                         .collect();
                     let inventory_sha256 = RetentionCleanupPlan::inventory_sha256(&files)?;

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/retention.rs
 // Amac: Surum dizinlerini silmeden saklama rolleriyle siniflandirmak
 // Modul - Rust Library
-// Version: 0.1.4
+// Version: 0.1.5
 // Aciklama: Aktif ve rollback dizinleri korunur; diger girdiler dogrulanmamis sayilir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -14,7 +14,7 @@ use turkuaz_installer_domain::{package_id::PackageId, semantic_version::Semantic
 
 use super::{
     DeploymentActivationError, VersionedDeploymentStore, ensure_existing_directory,
-    integrity::InventoryEntry, validate_deployment_key,
+    integrity::AuditedRetentionFile, validate_deployment_key,
 };
 
 const MAX_RETENTION_ENTRIES: usize = 1024;
@@ -102,7 +102,7 @@ impl VersionedDeploymentStore {
         &self,
         directory_key: &str,
         stage: &turkuaz_installer_package_engine::PackageStage,
-    ) -> Result<Vec<InventoryEntry>, DeploymentActivationError> {
+    ) -> Result<Vec<AuditedRetentionFile>, DeploymentActivationError> {
         self.audit_inactive(
             stage.package_id(),
             directory_key,
@@ -117,7 +117,7 @@ impl VersionedDeploymentStore {
         directory_key: &str,
         version: &SemanticVersion,
         signed_payload: Option<&Path>,
-    ) -> Result<Vec<InventoryEntry>, DeploymentActivationError> {
+    ) -> Result<Vec<AuditedRetentionFile>, DeploymentActivationError> {
         let key = validate_deployment_key(directory_key.to_owned())?;
         let entry = self
             .retention_plan(package_id)?

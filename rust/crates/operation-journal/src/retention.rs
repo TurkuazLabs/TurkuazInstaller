@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/retention.rs
 // Amac: Eski surum temizligi icin kalici niyet ve monoton dosya ilerlemesi
 // Modul - Rust Repository Contract
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Imzali kaynak kimligi ve korunan surumleri tek journal kaydina baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -36,6 +36,8 @@ pub struct RetentionFile {
     pub path: String,
     pub size_bytes: u64,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_file_identity: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +55,21 @@ fn invalid(message: &'static str) -> JournalError {
 
 fn valid_digest(value: &str) -> bool {
     ArtifactDigest::parse_sha256(value).is_ok_and(|digest| digest.as_str() == value)
+}
+
+fn valid_windows_identity(value: &str) -> bool {
+    let Some((volume, file)) = value.split_once(':') else {
+        return false;
+    };
+    let canonical_hex = |part: &str, length| {
+        part.len() == length
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    };
+    canonical_hex(volume, 16)
+        && canonical_hex(file, 32)
+        && file.bytes().any(|byte| byte != b'0')
 }
 
 fn safe_segment(value: &str) -> bool {
@@ -171,6 +188,8 @@ impl RetentionCleanupPlan {
             return Err(invalid("retention file count or progress is invalid"));
         }
         let mut seen = HashSet::new();
+        let mut identities = HashSet::new();
+        let has_identity = self.files[0].windows_file_identity.is_some();
         let mut total = 0_u64;
         for file in &self.files {
             if file.path.len() > MAX_PATH_BYTES
@@ -179,6 +198,18 @@ impl RetentionCleanupPlan {
                 || !seen.insert(file.path.to_ascii_lowercase())
             {
                 return Err(invalid("retention file path or digest is invalid"));
+            }
+            if file.windows_file_identity.is_some() != has_identity
+                || file
+                    .windows_file_identity
+                    .as_deref()
+                    .is_some_and(|identity| {
+                        !valid_windows_identity(identity) || !identities.insert(identity)
+                    })
+            {
+                return Err(invalid(
+                    "retention Windows file identity is invalid or duplicate",
+                ));
             }
             total = total
                 .checked_add(file.size_bytes)
@@ -207,6 +238,15 @@ impl RetentionCleanupPlan {
         phase: InstallerOperationPhase,
     ) -> Result<(), JournalError> {
         self.validate()?;
+        if self
+            .files
+            .iter()
+            .any(|file| file.windows_file_identity.is_none())
+        {
+            return Err(invalid(
+                "durable retention checkpoints require Windows file identities",
+            ));
+        }
         match phase {
             InstallerOperationPhase::Started
                 if self.confirmed_prefix == 0 && !self.disposition_pending =>

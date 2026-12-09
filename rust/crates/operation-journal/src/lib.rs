@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.1
+// Version: 0.4.2
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -606,6 +606,7 @@ mod tests {
                 path: "bin/app.exe".to_owned(),
                 size_bytes: 42,
                 sha256: "d".repeat(64),
+                windows_file_identity: Some(format!("{}:{}", "1".repeat(16), "2".repeat(32))),
             }];
             let inventory_sha256 = RetentionCleanupPlan::inventory_sha256(&files).unwrap();
             entry.retention_plan = Some(

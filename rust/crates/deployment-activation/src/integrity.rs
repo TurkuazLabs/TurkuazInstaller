@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.6
+// Version: 0.1.7
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -58,6 +58,16 @@ pub struct InventoryEntry {
     pub path: String,
     pub size_bytes: u64,
     pub sha256: String,
+}
+
+/// Audited content and observed Windows file identity, separate from the
+/// existing persistent content-only deployment inventory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditedRetentionFile {
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub windows_file_identity: Option<String>,
 }
 
 impl DeploymentInventory {
@@ -138,7 +148,7 @@ impl VersionedDeploymentStore {
         version: &SemanticVersion,
         directory: &Path,
         signed_payload: Option<&Path>,
-    ) -> Result<Vec<InventoryEntry>, DeploymentActivationError> {
+    ) -> Result<Vec<AuditedRetentionFile>, DeploymentActivationError> {
         let files = self.verified_directory_files(package_id, version, directory)?;
         if let Some(payload) = signed_payload {
             if collect_inventory(payload)? != files {
@@ -148,7 +158,7 @@ impl VersionedDeploymentStore {
             }
         }
         #[cfg(windows)]
-        {
+        let identities = {
             use turkuaz_installer_package_engine::{
                 refuse_running_binary_resources, running_resource,
             };
@@ -169,7 +179,7 @@ impl VersionedDeploymentStore {
             refuse_running_binary_resources(&resources)
                 .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))?;
             if signed_payload.is_some() {
-                turkuaz_installer_package_engine::preflight_verified_windows_files(
+                turkuaz_installer_package_engine::capture_verified_windows_file_identities(
                     directory,
                     files
                         .iter()
@@ -179,10 +189,23 @@ impl VersionedDeploymentStore {
                     DeploymentActivationError::Io(io::Error::other(format!(
                         "Retention handle preflight failed: {error}"
                     )))
-                })?;
+                })?
+            } else {
+                Vec::new()
             }
-        }
-        Ok(files)
+        };
+        #[cfg(not(windows))]
+        let identities: Vec<String> = Vec::new();
+        Ok(files
+            .into_iter()
+            .enumerate()
+            .map(|(index, file)| AuditedRetentionFile {
+                path: file.path,
+                size_bytes: file.size_bytes,
+                sha256: file.sha256,
+                windows_file_identity: identities.get(index).cloned(),
+            })
+            .collect())
     }
 }
 

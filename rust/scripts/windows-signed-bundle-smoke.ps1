@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.13
+# Version: 0.3.14
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -593,6 +593,32 @@ fn main() {
         [int]$one.Groups[1].Value -lt 1 -or
         $beforeAudit -cne (Get-ManagedStateFingerprint)) {
         throw 'Cleanup preview is not deterministic or changed installed files.'
+    }
+    # Keep the original file object alive so its ID cannot be recycled.
+    # Copy identical bytes to the original name and require a different plan.
+    $originalIdentityFixture = Join-Path $script:WorkDirectory ('retention-original-' + [Guid]::NewGuid().ToString('N') + '.txt')
+    Move-Item -LiteralPath $orphanRelease -Destination $originalIdentityFixture -ErrorAction Stop
+    try {
+        Copy-Item -LiteralPath $originalIdentityFixture -Destination $orphanRelease -ErrorAction Stop
+        if ($beforeAudit -cne (Get-ManagedStateFingerprint)) {
+            throw 'Replacement fixture did not preserve managed content bytes.'
+        }
+        $replacementPreview = Invoke-Installer -Step 'preview byte-identical replacement identity' -Arguments $previewArgs
+        $replacement = [regex]::Match($replacementPreview, $previewPattern)
+        if (!$replacement.Success -or $replacement.Value -ceq $one.Value) {
+            throw 'Cleanup preview did not distinguish a byte-identical replacement.'
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $orphanRelease) {
+            Remove-Item -LiteralPath $orphanRelease -ErrorAction Stop
+        }
+        Move-Item -LiteralPath $originalIdentityFixture -Destination $orphanRelease -ErrorAction Stop
+    }
+    $restoredPreview = Invoke-Installer -Step 'preview restored original identity' -Arguments $previewArgs
+    if ([regex]::Match($restoredPreview, $previewPattern).Value -cne $one.Value -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Original object restoration did not restore the preview.'
     }
     $previewJournal = Join-Path (Join-Path $script:DataRoot 'journal') ($script:PackageId + '.json')
     if (Test-Path -LiteralPath $previewJournal) {
