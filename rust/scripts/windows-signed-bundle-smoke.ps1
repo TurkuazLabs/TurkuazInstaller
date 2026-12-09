@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.11
+# Version: 0.3.12
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -750,6 +750,25 @@ fn main() {
         throw 'Retention planning changed pending recovery evidence.'
     }
     Invoke-RecoveryCheck -Label 'clear retention test journal'
+
+    # Reserved retention operation records must not be silently cleared even
+    # when active.json and installed state agree. These are synthetic records;
+    # only the test harness removes them after validating refusal.
+    foreach ($phase in @(0, 5, 8, 10)) {
+        Write-RecoveryJournal -Operation 5 -Phase $phase -Version '1.1.0'
+        Assert-RecoveryRejection -Label "retain cleanup evidence phase $phase" -Expected 'Retention cleanup journal requires dedicated recovery'
+        $cleanupJournalHash = (Get-FileHash -LiteralPath $journalPath -Algorithm SHA256).Hash
+        $blocked = Invoke-InstallerExpectFailure -Step "verify blocks pending cleanup phase $phase" -Arguments @(
+            'verify', '--package-id', $script:PackageId,
+            '--target', $script:TargetPath, '--data-root', $script:DataRoot
+        )
+        if (!$blocked.Contains('Retention cleanup journal requires dedicated recovery') -or
+            (Get-FileHash -LiteralPath $journalPath -Algorithm SHA256).Hash -cne $cleanupJournalHash -or
+            $beforePlan -cne (Get-ManagedStateFingerprint)) {
+            throw 'Legacy recovery cleared or changed a retention cleanup record.'
+        }
+        Remove-Item -LiteralPath $journalPath -ErrorAction Stop
+    }
 
     $releasePath = Join-Path $activeDirectory 'release.txt'
     if (!(Test-Path -LiteralPath $releasePath -PathType Leaf)) {

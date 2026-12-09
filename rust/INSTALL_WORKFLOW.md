@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.17
+Version: 0.2.18
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -88,3 +88,18 @@ After independent signed content and Restart Manager checks, the Windows signed 
 ## Retention directory pinning and hard-link rejection
 
 Windows signed preflight pins ancestors from volume root to each payload parent using directory handles without delete sharing; reparse points are rejected on opened directory objects. A separate 4096-directory limit bounds the handles. Every verified file is checked through GetFileInformationByHandle for exactly one hard link. Windows package-engine regression checks directory rename refusal until pins are released, and signed smoke checks an external hard link is rejected with both names intact. These are preflight restrictions, not a deletion transaction; directory metadata write sharing remains permitted, and all handles are released on return. No ownership receipt is created and automatic cleanup is disabled. The three rustfmt diagnostics from CI #48278640393 were also applied to this branch.
+
+## Retention cleanup recovery boundary (reserved, no mutating command)
+
+Operation number 5 is reserved for RetentionCleanup; existing numeric operation values 0 through 4 remain unchanged. Current recovery deliberately refuses all phases of this operation, including Completed, and preserves the record. The generic recovery code must not treat matching active and installed versions as evidence of cleanup completion. Older readers reject the unknown operation number. Windows smoke creates synthetic records for Started, Applying, Completed and Failed, checks explicit recovery and automatic verify recovery refusal, and compares journal and managed-state hashes. Only the isolated test harness removes these records. No production writer or deletion path is enabled.
+
+### Required contract before enabling cleanup
+
+- Acquire the existing package lock, reject pending journals and quarantine, validate installed target and protected active/rollback identities; do not accept arbitrary filesystem paths.
+- Bind the cleanup intent to an exact inactive directory key, package/version, signed artifact digest and trusted publisher policy, canonical target, expected file inventory digest and unique operation ID. Do not reuse the generic version field as a directory identifier.
+- Persist a durable complete intent before mutation. Keep directory and verified file handles live through the mutation; use exact-handle disposition only, never recursive directory deletion. Unknown content and nonempty directories must survive. Recheck protected identities and link counts immediately before disposition.
+- Persist per-file progress or a recoverable monotonic transaction boundary; interrupted cleanup must revalidate remaining objects against signed evidence. Missing or ambiguous evidence blocks replay. Do not infer success solely from absence of a path, and never reconstruct or activate a partially removed publication.
+- Preserve the journal on any ambiguous I/O outcome. Complete only after verifiable final state and inventory handling, then remove the journal with existing required completion semantics. No automatic process termination, reboot or silent cleanup.
+- Acceptance requires actual locked-file, late replacement, hard-link, unknown-content, partial disposition and process termination scenarios, including idempotent recovery and unchanged active/rollback/user bytes. Physical power-loss and Windows filesystem semantics require separate acceptance.
+
+These are planned transaction requirements; the operation reservation and recovery refusal are implemented, but intent storage, per-file progress and disposal/recovery are not yet implemented.

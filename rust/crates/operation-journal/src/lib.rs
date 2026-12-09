@@ -492,6 +492,35 @@ mod tests {
     }
 
     #[test]
+    fn retention_cleanup_round_trips_without_changing_legacy_operation_values() {
+        let root = temporary_directory();
+        let repository = JsonOperationJournalRepository::new(
+            JsonOperationJournalRepositoryOptions::new(&root)
+                .expect("journal options should be valid"),
+        );
+        block_on(async {
+            let mut entry = sample_entry("ci.retention");
+            entry.operation = InstallerOperationType::RetentionCleanup;
+            entry.phase = InstallerOperationPhase::Applying;
+            repository.save(&entry).await.unwrap();
+            let stored = repository.get(&entry.package_id).await.unwrap().unwrap();
+            assert_eq!(stored.operation, InstallerOperationType::RetentionCleanup);
+            assert_eq!(stored.phase, InstallerOperationPhase::Applying);
+            assert_eq!(repository.list().await.unwrap().len(), 1);
+            let bytes = std::fs::read(root.join("ci.retention.json")).unwrap();
+            let document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(document["Operation"].as_i64(), Some(5));
+            assert_eq!(InstallerOperationType::Install as i32, 0);
+            assert_eq!(InstallerOperationType::Update as i32, 1);
+            assert_eq!(InstallerOperationType::Repair as i32, 2);
+            assert_eq!(InstallerOperationType::Rollback as i32, 3);
+            assert_eq!(InstallerOperationType::Uninstall as i32, 4);
+            assert!(operation_from_number(6).is_err());
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn list_returns_empty_when_the_journal_directory_does_not_exist() {
         let parent = temporary_directory();
         let root = parent.join("journal");
