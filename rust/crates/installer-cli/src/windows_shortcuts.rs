@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.11
+// Version: 0.1.12
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -561,6 +561,62 @@ mod tests {
         assert!(create_link_file(&exe, &link, "Test", None, None).is_err());
         assert_eq!(fs::read(&link).expect("unchanged"), bytes);
         fs::remove_dir_all(&root).expect("fixture cleanup");
+    }
+
+    #[test]
+    fn real_shell_link_roundtrips_signed_action_evidence_without_overwrite() {
+        use sha2::{Digest, Sha256};
+        use turkuaz_installer_domain::{
+            artifact_digest::ArtifactDigest,
+            integrations::{WindowsShortcutIntegration, WindowsShortcutLocation},
+        };
+        use turkuaz_installer_package_engine::{ShortcutStatus, pin_shortcut_observation};
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("turkuaz-signed-link-{nonce}"));
+        fs::create_dir(&root).unwrap();
+        let target = root.join("App.exe");
+        let exe = std::env::current_exe().unwrap();
+        fs::copy(exe, &target).unwrap();
+        let target_hash = format!("{:x}", Sha256::digest(fs::read(&target).unwrap()));
+        let digest = ArtifactDigest::parse_sha256(&target_hash).unwrap();
+        let action = WindowsShortcutIntegration::new(
+            "launch",
+            "Turkuaz QA",
+            WindowsShortcutLocation::Desktop,
+            "App.exe",
+        )
+        .unwrap();
+        let path = root.join("Turkuaz QA.lnk");
+        let _com = ComApartment::enter().unwrap();
+
+        // Existing unrelated file is never overwritten.
+        fs::write(&path, b"foreign link").unwrap();
+        let foreign = pin_shortcut_observation(&root, &action).unwrap().unwrap();
+        assert_eq!(foreign.classify(None), ShortcutStatus::Foreign);
+        drop(foreign);
+        assert!(create_link_file(&target, &path, action.name(), None, None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"foreign link");
+        fs::remove_file(&path).unwrap();
+
+        // Exercise actual Windows COM ShellLink creation in an isolated fixture.
+        create_link_file(&target, &path, action.name(), None, None).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert!(bytes.len() > 76);
+        assert_eq!(&bytes[..4], &[0x4c, 0x00, 0x00, 0x00]);
+        let pinned = pin_shortcut_observation(&root, &action).unwrap().unwrap();
+        let recorded = pinned.record(&action, &digest).unwrap();
+        assert_eq!(
+            pinned.classify(Some(&recorded)),
+            ShortcutStatus::RecordedObjectMatch
+        );
+        assert!(create_link_file(&target, &path, action.name(), None, None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        drop(pinned);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

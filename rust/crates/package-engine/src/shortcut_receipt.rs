@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/shortcut_receipt.rs
 // Amac: Signed Windows kisayol kayitlarini release ve manifest action ile baglamak
 // Modul - Rust Package Evidence
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Bounded JSON ve salt okunur mevcut durum siniflandirmasi
 // Bagimli Oldugu Katman: Service | Security
 
@@ -191,6 +191,33 @@ impl ShortcutReceipt {
             .find(|item| item.action_id == action_id)
     }
 
+    /// Check independently measured executable evidence before using a receipt.
+    /// Matching bytes alone still do not establish ownership or consent.
+    pub fn verify_target_evidence(
+        &self,
+        targets: &[crate::IntegrationTargetEvidence],
+    ) -> Result<(), ShortcutReceiptError> {
+        let mut paths = HashSet::new();
+        for target in targets {
+            if !paths.insert(target.relative_path.as_str()) || !canonical_digest(&target.sha256) {
+                return Err(ShortcutReceiptError::Invalid(
+                    "invalid or duplicate target evidence",
+                ));
+            }
+        }
+        for entry in &self.shortcuts {
+            if !targets.iter().any(|target| {
+                target.relative_path == entry.executable_relative_path
+                    && target.sha256 == entry.target_sha256
+            }) {
+                return Err(ShortcutReceiptError::Invalid(
+                    "shortcut target evidence mismatch",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn validate_for(
         &self,
         package: &PackageId,
@@ -209,8 +236,13 @@ impl ShortcutReceipt {
             ));
         }
         let mut seen = HashSet::new();
+        let mut object_ids = HashSet::new();
         for entry in &self.shortcuts {
             if !seen.insert(entry.action_id.as_str())
+                || entry
+                    .windows_object_id
+                    .as_deref()
+                    .is_some_and(|id| !object_ids.insert(id))
                 || !policy
                     .shortcuts()
                     .iter()
@@ -273,6 +305,7 @@ pub fn classify_shortcut(
 /// is requested. Parent directory pins and the file handle remain private.
 #[cfg(windows)]
 pub struct PinnedShortcutObservation {
+    action: WindowsShortcutIntegration,
     observation: ShortcutObservation,
     object_id: String,
     _file: std::fs::File,
@@ -296,12 +329,20 @@ impl PinnedShortcutObservation {
         action: &WindowsShortcutIntegration,
         target_digest: &ArtifactDigest,
     ) -> Result<RecordedShortcut, ShortcutReceiptError> {
+        if action != &self.action {
+            return Err(ShortcutReceiptError::Invalid(
+                "shortcut observation action mismatch",
+            ));
+        }
         let mut record = RecordedShortcut::new(action, target_digest, &self.observation)?;
         record.windows_object_id = Some(self.object_id.clone());
         Ok(record)
     }
 
     pub fn classify(&self, recorded: Option<&RecordedShortcut>) -> ShortcutStatus {
+        if recorded.is_some_and(|entry| !entry.matches_action(&self.action)) {
+            return ShortcutStatus::InvalidObservation;
+        }
         let status = classify_shortcut(recorded, Some(&self.observation));
         if status != ShortcutStatus::RecordedBytesMatch {
             return status;
@@ -380,6 +421,7 @@ pub fn pin_shortcut_observation(
         ));
     }
     Ok(Some(PinnedShortcutObservation {
+        action: action.clone(),
         observation: ShortcutObservation {
             size_bytes: observed,
             sha256: format!("{:x}", digest.finalize()),
@@ -451,6 +493,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn receipt_rejects_missing_duplicate_or_changed_target_evidence() {
+        let package = PackageId::parse("qa.shortcuts").unwrap();
+        let version = SemanticVersion::parse("1.0.0").unwrap();
+        let artifact = ArtifactDigest::parse_sha256(&"a".repeat(64)).unwrap();
+        let target = ArtifactDigest::parse_sha256(&"c".repeat(64)).unwrap();
+        let action = WindowsShortcutIntegration::new(
+            "launch",
+            "Turkuaz",
+            WindowsShortcutLocation::Desktop,
+            "bin/app.exe",
+        )
+        .unwrap();
+        let policy = WindowsIntegrationPolicy::new(vec![action.clone()], vec![]).unwrap();
+        let entry = RecordedShortcut::new(&action, &target, &observation('b')).unwrap();
+        let receipt =
+            ShortcutReceipt::new(&package, &version, &artifact, &policy, vec![entry]).unwrap();
+        let evidence = crate::IntegrationTargetEvidence {
+            relative_path: "bin/app.exe".to_owned(),
+            size_bytes: 42,
+            sha256: target.to_string(),
+        };
+        assert!(receipt.verify_target_evidence(&[]).is_err());
+        assert!(
+            receipt
+                .verify_target_evidence(std::slice::from_ref(&evidence))
+                .is_ok()
+        );
+        assert!(
+            receipt
+                .verify_target_evidence(&[evidence.clone(), evidence.clone()])
+                .is_err()
+        );
+        let changed = crate::IntegrationTargetEvidence {
+            sha256: "d".repeat(64),
+            ..evidence
+        };
+        assert!(receipt.verify_target_evidence(&[changed]).is_err());
+    }
+
     #[cfg(windows)]
     #[test]
     fn shortcut_object_observation_rejects_identical_replacement_and_hardlink() {
@@ -472,6 +554,19 @@ mod tests {
         fs::write(&path, b"fixture link bytes").unwrap();
         let original = pin_shortcut_observation(&root, &action).unwrap().unwrap();
         let receipt = original.record(&action, &digest).unwrap();
+        let other = WindowsShortcutIntegration::new(
+            "other",
+            "Other",
+            WindowsShortcutLocation::Desktop,
+            "app.exe",
+        )
+        .unwrap();
+        assert!(original.record(&other, &digest).is_err());
+        let wrong = RecordedShortcut::new(&other, &digest, original.observation()).unwrap();
+        assert_eq!(
+            original.classify(Some(&wrong)),
+            ShortcutStatus::InvalidObservation
+        );
         assert_eq!(
             original.classify(Some(&receipt)),
             ShortcutStatus::RecordedObjectMatch
