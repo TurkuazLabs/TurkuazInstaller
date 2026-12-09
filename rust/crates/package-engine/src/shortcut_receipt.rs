@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/shortcut_receipt.rs
 // Amac: Signed Windows kisayol kayitlarini release ve manifest action ile baglamak
 // Modul - Rust Package Evidence
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Bounded JSON ve salt okunur mevcut durum siniflandirmasi
 // Bagimli Oldugu Katman: Service | Security
 
@@ -199,6 +199,32 @@ impl ShortcutReceipt {
         self.shortcuts
             .iter()
             .find(|item| item.action_id == action_id)
+    }
+
+    /// Compare a confirmed journal outcome with its exact receipt entry.
+    /// A byte-only legacy entry cannot satisfy this completion contract.
+    pub fn verify_confirmed_outcome(
+        &self,
+        action: &WindowsShortcutIntegration,
+        target_sha256: &str,
+        object_id: &str,
+        link: &ShortcutObservation,
+    ) -> Result<(), ShortcutReceiptError> {
+        if !link.valid()
+            || !valid_object_id(object_id)
+            || !self.entry(action.id()).is_some_and(|entry| {
+                entry.matches_action(action)
+                    && entry.target_sha256 == target_sha256
+                    && entry.link_sha256 == link.sha256
+                    && entry.link_size_bytes == link.size_bytes
+                    && entry.windows_object_id.as_deref() == Some(object_id)
+            })
+        {
+            return Err(ShortcutReceiptError::Invalid(
+                "shortcut confirmed outcome mismatch",
+            ));
+        }
+        Ok(())
     }
 
     /// Check independently measured executable evidence before using a receipt.

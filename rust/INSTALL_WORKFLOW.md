@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.19
+Version: 0.2.20
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -207,3 +207,7 @@ A typed optional ShortcutCreationPlan is embedded in the existing package journa
 ## Artifact transfer failure retry boundary
 
 CI #48395399667 (de902c8) passed Linux and all Windows functional test steps, including the current-user Known Folder test and signed offline lifecycle, but the first artifact download failed for ID 16330837334. The run artifact API subsequently listed all six IDs, including the failed one; the transfer failure cause is not established. The existing retry only handled successful but incomplete download listings. The first download is now allowed to report a failed outcome so the completeness step can isolate partial files and attempt a single fresh download. The retry is mandatory if the first outcome was not success or any expected directory is missing. The retry has no continue-on-error, and all six directories, source-script hashes, byte integrity, inventory and tamper gates remain mandatory. No fallback to checkout artifacts is permitted. New CI required.
+
+## Initial shortcut completion consistency (issue #64)
+
+The install-workflow service compares a completed initial-install journal against the independently re-established identity, verified release policy, decoded receipt, target evidence and every confirmed link object ID, digest and size. Pending plans, different user identity, missing executable evidence and legacy byte-only receipts are rejected. This remains read-only: the signed runtime gate, recovery refusal and journal retention remain unchanged. The caller must establish live guards and signed provenance; this is not Windows mutation or lifecycle acceptance. New regression tests await CI.

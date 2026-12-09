@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_plan.rs
 // Amac: Ilk signed kisayol yayimlamasi icin kalici niyet ve sonuc kaniti
 // Modul - Rust Repository Contract
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Monoton action ilerlemesi, belirsiz kesinti ve receipt siniri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -113,6 +113,19 @@ impl ShortcutCreationPlan {
 
     pub fn is_complete(&self) -> bool {
         !self.pending && self.outcomes.len() == self.actions.len()
+    }
+
+    /// Check a complete plan against independently re-established identity.
+    /// This does not authenticate the journal or authorize mutation.
+    pub fn verify_completion_identity(
+        &self,
+        expected: &ShortcutPlanIdentity,
+    ) -> Result<(), JournalError> {
+        self.validate()?;
+        if !self.is_complete() || &self.identity != expected {
+            return Err(invalid("shortcut completion identity or progress mismatch"));
+        }
+        Ok(())
     }
 
     pub fn plan_sha256(&self) -> &str {
@@ -276,5 +289,10 @@ pub(super) mod tests {
         assert!(plan.follows(&pending));
         assert!(!plan.follows(&original));
         assert!(!pending.follows(&plan));
+        assert!(pending.verify_completion_identity(&plan.identity).is_err());
+        assert!(plan.verify_completion_identity(&plan.identity).is_ok());
+        let mut changed_identity = plan.identity.clone();
+        changed_identity.user_sid_sha256 = "a".repeat(64);
+        assert!(plan.verify_completion_identity(&changed_identity).is_err());
     }
 }
