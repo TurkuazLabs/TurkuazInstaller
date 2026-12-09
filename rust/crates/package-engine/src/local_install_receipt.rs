@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.8
+// Version: 0.1.9
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -110,7 +110,7 @@ impl Drop for RestartManagerSession {
 }
 
 #[cfg(windows)]
-fn running_resource(path: &Path) -> bool {
+pub fn running_resource(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {
@@ -152,8 +152,6 @@ fn refuse_running_application(
     target: &Path,
     record: &InstallRecord,
 ) -> Result<(), PackageEngineError> {
-    use std::os::windows::ffi::OsStrExt;
-
     let mut paths = Vec::new();
     for item in &record.files {
         if !running_resource(Path::new(&item.path)) {
@@ -167,6 +165,16 @@ fn refuse_running_application(
             Err(error) => return Err(PackageEngineError::Io(error)),
         }
     }
+    refuse_running_binary_resources(&paths)
+}
+
+/// @dev-id TI-WIN-RUNNING-RESOURCES-001
+/// @contract Caller supplies validated, existing binary paths under a trusted root.
+/// Query only; never terminates or restarts applications.
+#[cfg(windows)]
+pub fn refuse_running_binary_resources(paths: &[PathBuf]) -> Result<(), PackageEngineError> {
+    use std::os::windows::ffi::OsStrExt;
+
     if paths.is_empty() {
         return Ok(());
     }

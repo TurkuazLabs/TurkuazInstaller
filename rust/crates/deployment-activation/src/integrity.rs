@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -100,6 +100,17 @@ impl VersionedDeploymentStore {
         version: &SemanticVersion,
         directory: &Path,
     ) -> Result<usize, DeploymentActivationError> {
+        Ok(self
+            .verified_directory_files(package_id, version, directory)?
+            .len())
+    }
+
+    fn verified_directory_files(
+        &self,
+        package_id: &PackageId,
+        version: &SemanticVersion,
+        directory: &Path,
+    ) -> Result<Vec<InventoryEntry>, DeploymentActivationError> {
         let inventory = read_inventory(self, package_id, version, directory)?;
         let mut expected_files = inventory.files;
         expected_files.sort();
@@ -118,7 +129,39 @@ impl VersionedDeploymentStore {
             return Err(DeploymentActivationError::IntegrityMismatch);
         }
 
-        Ok(actual_files.len())
+        Ok(actual_files)
+    }
+
+    pub(super) fn audit_directory_usage(
+        &self,
+        package_id: &PackageId,
+        version: &SemanticVersion,
+        directory: &Path,
+    ) -> Result<usize, DeploymentActivationError> {
+        let files = self.verified_directory_files(package_id, version, directory)?;
+        #[cfg(windows)]
+        {
+            use turkuaz_installer_package_engine::{
+                refuse_running_binary_resources, running_resource,
+            };
+            // Bounded Restart Manager query for the selected publication only.
+            const MAX_RUNNING_RESOURCES: usize = 4096;
+            let mut resources = Vec::new();
+            for file in &files {
+                let relative = Path::new(&file.path);
+                if running_resource(relative) {
+                    if resources.len() >= MAX_RUNNING_RESOURCES {
+                        return Err(DeploymentActivationError::InvalidInventory(
+                            "running resource audit exceeds the 4096-file limit",
+                        ));
+                    }
+                    resources.push(directory.join(relative));
+                }
+            }
+            refuse_running_binary_resources(&resources)
+                .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))?;
+        }
+        Ok(files.len())
     }
 }
 

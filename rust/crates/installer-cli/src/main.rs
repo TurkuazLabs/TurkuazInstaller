@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.37
+// Version: 0.2.38
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -2028,6 +2028,11 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
         if let Some((key, version)) = audit {
             let count = deployment.audit_inactive_publication(&package_id, key, &version)?;
             println!("Inactive publication matches local inventory: key={key} version={version} files={count}");
+            if cfg!(windows) {
+                println!("Running binary check: no use reported at query time.");
+            } else {
+                println!("Running binary check: unavailable on this platform.");
+            }
             println!("Read-only audit; no deletion authority granted.");
             return Ok(());
         }

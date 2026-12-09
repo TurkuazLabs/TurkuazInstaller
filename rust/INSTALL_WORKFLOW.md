@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.13
+Version: 0.2.14
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -72,3 +72,7 @@ Run `turkuaz-installer retention-plan --package-id ID --target DIR --data-root D
 ## Inactive publication audit and rollback preflight
 
 Retention planning accepts optional paired `--audit-key KEY --audit-version SEMVER` arguments. It audits one inactive direct entry against its bounded local inventory, checks package and version identity, rejects unsafe paths and reparse points, and compares file names, sizes and SHA-256. Active and rollback entries are not accepted by this audit. Rollback activation separately verifies its selected publication before replacing active.json. Windows smoke checks intact and tampered inactive audits plus tampered rollback rejection. These checks are not cryptographic publisher ownership proof: local inventories are not signed, empty directories and runtime file use are not established, and a trusted root and package lock remain assumptions. No deletion is performed.
+
+## Inactive binary usage audit (Windows)
+
+The selected inactive publication audit reuses the package engine Restart Manager query after verifying its full inventory. It checks verified executable/module extensions (EXE, DLL, COM, OCX), with a 4096-resource bound; a reported running resource or query failure rejects the audit. It never stops an application or authorizes deletion. Linux and other platforms report usage detection as unavailable. The signed Windows smoke starts only an isolated inactive fixture, checks rejection and unchanged files while it runs, then closes that test fixture and retries. This is a point-in-time binary usage query, not a guarantee that all open files or later process launches are excluded. Local ownership proof, handle-pinned removal and deletion policy remain separate.

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/retention.rs
 // Amac: Surum dizinlerini silmeden saklama rolleriyle siniflandirmak
 // Modul - Rust Library
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Aktif ve rollback dizinleri korunur; diger girdiler dogrulanmamis sayilir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -97,7 +97,7 @@ impl VersionedDeploymentStore {
                 "retention audit requires an inactive unverified directory",
             ));
         }
-        self.verify_directory_inventory(package_id, version, &entry.directory)
+        self.audit_directory_usage(package_id, version, &entry.directory)
     }
 
     /// @dev-id TIZ-DEPLOY-RETENTION-010

@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.7
+# Version: 0.3.8
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -504,6 +504,9 @@ extern "system" {
 fn main() {
     if let Some(marker) = env::var_os("TURKUAZ_CI_SMOKE_MARKER") {
         fs::write(marker, "launched").expect("could not write the launch marker");
+        if env::var_os("TURKUAZ_CI_SMOKE_HOLD").is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(120));
+        }
         return;
     }
 
@@ -572,6 +575,38 @@ fn main() {
         $beforeAudit -cne (Get-ManagedStateFingerprint)) {
         throw 'Inactive audit did not preserve intact publication.'
     }
+    # Start only the disposable fixture from the inactive publication.
+    $runningMarker = Join-Path $script:WorkDirectory ('retention-running-' + [Guid]::NewGuid().ToString('N') + '.txt')
+    $runningFixture = $null
+    try {
+        $env:TURKUAZ_CI_SMOKE_MARKER = $runningMarker
+        $env:TURKUAZ_CI_SMOKE_HOLD = '1'
+        $runningFixture = Start-Process -FilePath (Join-Path $orphanPath 'smoke-app.exe') -PassThru
+        for ($attempt = 0; $attempt -lt 100 -and !(Test-Path -LiteralPath $runningMarker -PathType Leaf); $attempt++) {
+            Start-Sleep -Milliseconds 100
+        }
+        if (!(Test-Path -LiteralPath $runningMarker -PathType Leaf) -or $runningFixture.HasExited) {
+            throw 'Inactive running fixture did not start.'
+        }
+        $beforeRunningAudit = Get-ManagedStateFingerprint
+        $runningAudit = Invoke-InstallerExpectFailure -Step 'inactive audit rejects running application' -Arguments $auditArgs
+        if ($runningAudit -notmatch '(?i)running|in use|close' -or $runningFixture.HasExited -or
+            $beforeRunningAudit -cne (Get-ManagedStateFingerprint)) {
+            throw 'Running inactive audit did not reject safely.'
+        }
+    }
+    finally {
+        Remove-Item Env:TURKUAZ_CI_SMOKE_MARKER -ErrorAction SilentlyContinue
+        Remove-Item Env:TURKUAZ_CI_SMOKE_HOLD -ErrorAction SilentlyContinue
+        if ($null -ne $runningFixture) {
+            if (!$runningFixture.HasExited) {
+                $runningFixture.Kill()
+                $runningFixture.WaitForExit()
+            }
+            $runningFixture.Dispose()
+        }
+    }
+    Invoke-Installer -Step 'inactive audit succeeds after fixture exit' -Arguments $auditArgs | Out-Null
     [IO.File]::WriteAllText($orphanRelease, 'untrusted-old-publication', [Text.UTF8Encoding]::new($false))
     $beforeAudit = Get-ManagedStateFingerprint
     $audit = Invoke-InstallerExpectFailure -Step 'audit rejects changed inactive publication' -Arguments $auditArgs
