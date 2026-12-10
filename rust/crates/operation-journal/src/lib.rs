@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.7
+// Version: 0.4.8
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -24,9 +24,13 @@ use turkuaz_installer_domain::{
 use uuid::Uuid;
 
 mod retention;
+mod shortcut_maintenance;
 mod shortcut_plan;
 mod shortcut_removal;
 pub use retention::{RetentionCleanupPlan, RetentionFile, RetentionIdentity};
+pub use shortcut_maintenance::{
+    MaintenanceEvidence, MaintenanceStep, ShortcutMaintenancePlan, ShortcutMaintenanceRelease,
+};
 pub use shortcut_plan::{
     ShortcutCreationPlan, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
 };

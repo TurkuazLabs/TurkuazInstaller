@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.41
+Version: 0.2.42
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -299,3 +299,7 @@ Both fresh and late candidate removal paths now recheck receipt absence immediat
 ## Signed shortcut maintenance preflight
 
 The Windows workflow now has a read-only maintenance candidate that checks exact installed release, target, user, bound receipt, pending journal and removal-anchor exclusion. It accepts only forward updates on the same channel or identical-release repair, with unchanged shortcut declarations and no protocols/prerequisites/preserve paths. Independently verified old and desired archives are extracted to exclusive temporary staging directories and inspected; the old target hashes must match the receipt. Update also checks live inventory and pins old executable targets; repair may assess a damaged payload without trusting it. Existing links must match recorded object identity or be absent; changed or foreign objects fail closed. The result is advisory and grants no mutation authority. Actual replacement, activation, receipt/state transition and recovery still require a dedicated maintenance transaction. Windows acceptance fixture includes repair and forward update preflight and verifies no active/state/journal mutation. CI pending.
+
+## Draft shortcut maintenance transition contract
+
+A separate typed maintenance plan describes an inactive verified publication, alternating exact old-link disposition and new-link publication, replacement receipt, activation and installed-state commit. It binds the old removal evidence and release version, desired signed identity and unchanged action declarations to an immutable digest. Each step requires a separate pending intent and typed confirmation; object reuse, mismatched evidence, receipt digest reuse and malformed progress are rejected. The contract is not yet part of JournalEntry or the repository writer. Inactive publication and actual replacement still need implementation; the model does not authorize mutation. Draft commit is deliberately not attached to the active PR branch while the preflight CI is pending; tests are unexecuted.
