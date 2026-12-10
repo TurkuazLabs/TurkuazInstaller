@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.24
+Version: 0.2.25
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -227,3 +227,7 @@ The package engine now pins a published executable against independently supplie
 ## Initial shortcut publication transaction fixture
 
 The Windows workflow service preflights all prepared target/folder guards and destination collisions before creating a journal plan. Each adapter call follows a durable pending intent; the pinned result is bound to its exact action and saved before proceeding. The completed journal and receipt are checked before no-replacement receipt publication. The existing ShellLink CI test suite now includes a two-link COM fixture with an isolated journal, collision preservation, pending-before-write checks and receipt roundtrip. This is not production activation: effective-user binding, actual adapter publication provenance, state commit and recovery/finalization remain open. Failure preserves the checkpoint for diagnosis, not automatic retry or cleanup. CI pending.
+
+## Durable shortcut receipt confirmation
+
+The shortcut plan now retains an optional, monotonic receipt SHA-256 checkpoint after all link outcomes. Legacy records without the field still decode. The initial publication service reads back the exact bounded receipt from a read-only Windows handle that denies write/delete sharing, rejects changed bytes or a reparse object, and persists the receipt digest before returning the retained handle and link guards. Completion verification checks the digest when present. Regressions cover premature confirmation, stale progress, changed bytes and the real ShellLink fixture's durable receipt state. The digest is consistency evidence, not authentication or a license to clear the journal. Production integration, installed-state commit and interrupted-operation recovery are still disabled. CI pending.

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.14
+// Version: 0.1.15
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -797,8 +797,8 @@ mod tests {
             |action, item| {
                 let journal = fs::read(journal_dir.join("qa.shortcuts.json"))
                     .map_err(ShortcutReceiptError::Io)?;
-                let value: serde_json::Value = serde_json::from_slice(&journal)
-                    .map_err(ShortcutReceiptError::Json)?;
+                let value: serde_json::Value =
+                    serde_json::from_slice(&journal).map_err(ShortcutReceiptError::Json)?;
                 assert_eq!(value["ShortcutPlan"]["Pending"], true);
                 assert_eq!(
                     value["ShortcutPlan"]["Outcomes"].as_array().unwrap().len(),
@@ -823,7 +823,13 @@ mod tests {
         );
         assert!(context.complete_required().await.is_err());
         let durable = repository.get(&package).await.unwrap().unwrap();
-        assert!(durable.shortcut_plan.unwrap().is_complete());
+        let durable_plan = durable.shortcut_plan.unwrap();
+        assert!(durable_plan.is_complete());
+        assert!(durable_plan.receipt_sha256().is_some());
+        let bytes = fs::read(&published.receipt_path).unwrap();
+        assert!(durable_plan.verify_receipt_bytes(&bytes).is_ok());
+        assert!(durable_plan.verify_receipt_bytes(b"foreign").is_err());
+        assert!(fs::write(&published.receipt_path, b"foreign").is_err());
         for folder in [&desktop, &programs] {
             let path = folder.path().join("Turkuaz QA.lnk");
             assert_eq!(&fs::read(path).unwrap()[..4], &[0x4c, 0, 0, 0]);

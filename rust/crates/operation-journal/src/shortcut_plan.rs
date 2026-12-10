@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_plan.rs
 // Amac: Ilk signed kisayol yayimlamasi icin kalici niyet ve sonuc kaniti
 // Modul - Rust Repository Contract
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Monoton action ilerlemesi, belirsiz kesinti ve receipt siniri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -53,6 +53,8 @@ pub struct ShortcutCreationPlan {
     plan_sha256: String,
     outcomes: Vec<ShortcutOutcome>,
     pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt_sha256: Option<String>,
 }
 
 fn invalid(message: &'static str) -> JournalError {
@@ -87,6 +89,7 @@ impl ShortcutCreationPlan {
             plan_sha256: String::new(),
             outcomes: Vec::new(),
             pending: false,
+            receipt_sha256: None,
         };
         plan.plan_sha256 = plan.digest()?;
         plan.validate()?;
@@ -128,6 +131,38 @@ impl ShortcutCreationPlan {
         Ok(())
     }
 
+    /// A separate monotonic checkpoint after every link outcome is durable.
+    /// The caller must independently verify the published receipt bytes.
+    pub fn confirm_receipt(&mut self, bytes: &[u8]) -> Result<(), JournalError> {
+        if !self.is_complete() || self.receipt_sha256.is_some() {
+            return Err(invalid("shortcut receipt cannot be confirmed"));
+        }
+        if bytes.is_empty() || bytes.len() > 128 * 1024 {
+            return Err(invalid("shortcut receipt size is invalid"));
+        }
+        let mut candidate = self.clone();
+        candidate.receipt_sha256 = Some(format!("{:x}", Sha256::digest(bytes)));
+        candidate.validate()?;
+        *self = candidate;
+        Ok(())
+    }
+
+    pub fn receipt_sha256(&self) -> Option<&str> {
+        self.receipt_sha256.as_deref()
+    }
+
+    pub fn verify_receipt_bytes(&self, bytes: &[u8]) -> Result<(), JournalError> {
+        if bytes.is_empty() || bytes.len() > 128 * 1024 {
+            return Err(invalid("shortcut receipt size is invalid"));
+        }
+        if let Some(expected) = self.receipt_sha256.as_deref() {
+            if expected != format!("{:x}", Sha256::digest(bytes)) {
+                return Err(invalid("shortcut receipt digest mismatch"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn plan_sha256(&self) -> &str {
         &self.plan_sha256
     }
@@ -160,6 +195,9 @@ impl ShortcutCreationPlan {
             || self.actions.len() > 32
             || self.outcomes.len() > self.actions.len()
             || (self.pending && self.outcomes.len() == self.actions.len())
+            || self.receipt_sha256.as_deref().is_some_and(|digest| {
+                !self.is_complete() || !valid_digest(digest)
+            })
             || !valid_object(&self.identity.publication_root_id)
             || ![
                 &self.identity.artifact_sha256,
@@ -229,6 +267,14 @@ impl ShortcutCreationPlan {
         {
             return false;
         }
+        if previous.receipt_sha256.is_some() {
+            return self == previous;
+        }
+        if self.receipt_sha256.is_some() {
+            return previous.is_complete()
+                && self.is_complete()
+                && self.outcomes == previous.outcomes;
+        }
         self == previous
             || (!previous.pending && self.pending && self.outcomes == previous.outcomes)
             || (previous.pending
@@ -275,6 +321,7 @@ pub(super) mod tests {
             sha256: "f".repeat(64),
             size_bytes: 100,
         };
+        assert!(plan.confirm_receipt(b"receipt").is_err());
         assert!(plan.confirm_next(outcome.clone()).is_err());
         plan.begin_next().unwrap();
         let pending = plan.clone();
@@ -294,5 +341,18 @@ pub(super) mod tests {
         let mut changed_identity = plan.identity.clone();
         changed_identity.user_sid_sha256 = "a".repeat(64);
         assert!(plan.verify_completion_identity(&changed_identity).is_err());
+        let completed = plan.clone();
+        assert!(plan.confirm_receipt(&[]).is_err());
+        plan.confirm_receipt(b"receipt").unwrap();
+        assert!(plan.receipt_sha256().is_some());
+        assert!(plan.follows(&completed));
+        assert!(!completed.follows(&plan));
+        assert!(!plan.follows(&pending));
+        assert!(plan.confirm_receipt(b"replacement").is_err());
+        assert!(plan.verify_receipt_bytes(b"receipt").is_ok());
+        assert!(plan.verify_receipt_bytes(b"changed").is_err());
+        let restored: ShortcutCreationPlan =
+            serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+        assert_eq!(restored, plan);
     }
 }

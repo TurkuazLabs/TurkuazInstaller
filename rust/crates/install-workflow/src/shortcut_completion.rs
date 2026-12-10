@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_completion.rs
 // Amac: Signed kisayol journal sonucunu receipt ve release ile eslestirmek
 // Modul - Rust Service
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Salt okunur tamamlanma kaniti; mutation ve journal silme yetkisi vermez
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -154,6 +154,8 @@ fn verify_plan_receipt(
 ) -> Result<ShortcutReceipt, ShortcutReceiptError> {
     plan.verify_completion_identity(expected_identity)
         .map_err(|_| ShortcutReceiptError::Invalid("shortcut plan incomplete or changed"))?;
+    plan.verify_receipt_bytes(receipt_bytes)
+        .map_err(|_| ShortcutReceiptError::Invalid("shortcut receipt checkpoint mismatch"))?;
     let policy = release.install().windows_integration();
     if expected_identity.artifact_sha256 != release.artifact().digest().as_str()
         || !policy.protocols().is_empty()

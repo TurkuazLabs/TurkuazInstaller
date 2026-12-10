@@ -1,11 +1,11 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_publication.rs
 // Amac: Ilk signed kisayol olusturma islemini durable journal ile koordine etmek
 // Modul - Rust Windows Service
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Guard, intent, no-clobber adapter, outcome ve receipt akisi
 // Bagimli Oldugu Katman: Service | Repo | Adapter | Security
 
-use std::{fs, io, path::PathBuf};
+use std::{fs, io, io::Read, os::windows::fs::OpenOptionsExt, path::PathBuf};
 
 use turkuaz_installer_domain::{
     artifact_digest::ArtifactDigest,
@@ -34,6 +34,7 @@ pub struct InitialShortcutPublication {
     pub receipt: ShortcutReceipt,
     pub receipt_path: PathBuf,
     pub links: Vec<PinnedShortcutObservation>,
+    _receipt_file: fs::File,
 }
 
 fn invalid(message: &'static str) -> ShortcutReceiptError {
@@ -162,18 +163,52 @@ pub async fn publish_initial_shortcuts(
         policy,
         records,
     )?;
+    let expected_bytes = receipt.encode()?;
     verify_initial_shortcut_completion(
         context.entry(),
         release,
         &identity,
-        &receipt.encode()?,
+        &expected_bytes,
         &targets,
     )?;
     let receipt_path =
         publish_initial_shortcut_receipt(receipt_folder.path(), release, &receipt, &targets)?;
+    // Keep the exact read-back record stable while writing its checkpoint.
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let mut receipt_file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&receipt_path)
+        .map_err(ShortcutReceiptError::Io)?;
+    use std::os::windows::fs::MetadataExt;
+    let metadata = receipt_file.metadata().map_err(ShortcutReceiptError::Io)?;
+    if !metadata.is_file()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || metadata.len() != expected_bytes.len() as u64
+    {
+        return Err(invalid("published shortcut receipt is invalid"));
+    }
+    let mut actual_bytes = Vec::with_capacity(expected_bytes.len());
+    Read::by_ref(&mut receipt_file)
+        .take(expected_bytes.len() as u64 + 1)
+        .read_to_end(&mut actual_bytes)
+        .map_err(ShortcutReceiptError::Io)?;
+    if actual_bytes != expected_bytes {
+        return Err(invalid("published shortcut receipt changed"));
+    }
+    plan.confirm_receipt(&actual_bytes)
+        .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+    context
+        .checkpoint_shortcuts_required(plan)
+        .await
+        .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
     Ok(InitialShortcutPublication {
         receipt,
         receipt_path,
         links,
+        _receipt_file: receipt_file,
     })
 }
