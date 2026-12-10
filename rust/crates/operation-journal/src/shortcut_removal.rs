@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
 // Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
 // Modul - Rust Repository Contract
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -75,6 +75,24 @@ impl ShortcutRemovalPlan {
         ))
         .map_err(JournalError::Json)?;
         Ok(format!("{:x}", Sha256::digest(bytes)))
+    }
+
+    /// Compare independently reconstructed ownership evidence, ignoring only
+    /// the durable progress fields. Never use the stored plan as its own proof.
+    pub fn verify_initial_evidence(&self, initial: &Self) -> Result<(), JournalError> {
+        self.validate()?;
+        initial.validate()?;
+        if initial.confirmed_steps != 0
+            || initial.pending
+            || self.identity != initial.identity
+            || self.receipt_sha256 != initial.receipt_sha256
+            || self.receipt_folder_id != initial.receipt_folder_id
+            || self.items != initial.items
+            || self.plan_sha256 != initial.plan_sha256
+        {
+            return Err(invalid("shortcut removal evidence changed"));
+        }
+        Ok(())
     }
 
     pub fn items(&self) -> &[ShortcutRemovalItem] {
@@ -237,6 +255,8 @@ pub(super) mod tests {
             assert!(!pending.follows(&plan));
         }
         assert!(plan.is_complete());
+        assert!(plan.verify_initial_evidence(&fixture()).is_ok());
+        assert!(plan.verify_initial_evidence(&plan).is_err());
         assert!(plan.begin_next().is_err());
         let restored: ShortcutRemovalPlan =
             serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();

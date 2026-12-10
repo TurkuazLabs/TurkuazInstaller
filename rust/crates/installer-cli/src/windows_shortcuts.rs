@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.21
+// Version: 0.1.22
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -946,6 +946,16 @@ mod tests {
     #[tokio::test]
     #[ignore = "uses actual Windows current-user Known Folders"]
     async fn first_install_candidate_acceptance_uses_real_known_folders() {
+        first_install_acceptance_fixture(false).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_after_interruption() {
+        first_install_acceptance_fixture(true).await;
+    }
+
+    async fn first_install_acceptance_fixture(interrupted: bool) {
         use std::io::Write;
 
         use sha2::{Digest, Sha256};
@@ -1193,9 +1203,8 @@ mod tests {
             size_bytes: fs::metadata(&fixture_exe).unwrap().len(),
             sha256: format!("{:x}", Sha256::digest(fs::read(&fixture_exe).unwrap())),
         };
-        let guards = || {
-            vec![pin_published_integration_target(active.directory(), &evidence).unwrap()]
-        };
+        let guards =
+            || vec![pin_published_integration_target(active.directory(), &evidence).unwrap()];
         let foreign_path = target.join("unrelated.txt");
         fs::write(&foreign_path, b"preserve unrelated file").unwrap();
         // A tampered receipt must stop before any link or journal changes.
@@ -1218,16 +1227,144 @@ mod tests {
             assert!(pin_current_user_shortcut(action).unwrap().is_some());
         }
         fs::write(&receipt_path, &bytes).unwrap();
-        let removal = workflow
-            .uninstall_initial_shortcuts_candidate(
-                &release,
-                source(),
-                &target_text,
-                guards(),
-                &receipts,
-            )
-            .await
-            .unwrap();
+        let removal = if interrupted {
+            use turkuaz_installer_operation_context::InstallerOperationContext;
+            use turkuaz_installer_operation_journal::{
+                ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity, ShortcutRemovalItem,
+                ShortcutRemovalPlan,
+            };
+            use turkuaz_installer_operation_lock::acquire_package_lock;
+            use turkuaz_installer_package_engine::{
+                current_user_sid_sha256, pin_current_user_shortcut_folder,
+                prepare_recorded_shortcut_removal,
+            };
+
+            // Simulate a process interruption after the first real DELETE
+            // but before its result checkpoint. Retain the original journal.
+            let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+            {
+                let _lease = acquire_package_lock(&lock, &package).unwrap();
+                let root_guard = pin_shortcut_folder(active.directory()).unwrap();
+                let mut items = Vec::new();
+                for action in &actions {
+                    let folder = pin_current_user_shortcut_folder(action.location()).unwrap();
+                    let record = receipt.entry(action.id()).unwrap();
+                    let link = record.link_observation();
+                    items.push(ShortcutRemovalItem {
+                        intent: ShortcutIntent {
+                            action_id: action.id().to_owned(),
+                            name: action.name().to_owned(),
+                            desktop: action.location() == WindowsShortcutLocation::Desktop,
+                            executable_relative_path: action.executable_relative_path().to_owned(),
+                            target_sha256: record.target_sha256().to_owned(),
+                            folder_object_id: folder.object_id().to_owned(),
+                        },
+                        recorded: ShortcutOutcome {
+                            object_id: record.windows_object_id().unwrap().to_owned(),
+                            sha256: link.sha256,
+                            size_bytes: link.size_bytes,
+                        },
+                    });
+                }
+                let mut plan = ShortcutRemovalPlan::new(
+                    ShortcutPlanIdentity {
+                        artifact_sha256: descriptor.digest().to_string(),
+                        manifest_sha256: source().manifest_sha256.to_string(),
+                        trust_policy_sha256: source().trust_policy_sha256.to_string(),
+                        user_sid_sha256: current_user_sid_sha256().unwrap(),
+                        publication_root_id: root_guard.object_id().to_owned(),
+                    },
+                    binding.receipt_sha256().to_string(),
+                    receipts.object_id().to_owned(),
+                    items,
+                )
+                .unwrap();
+                let mut context = InstallerOperationContext::start_shortcut_removal_required(
+                    package.clone(),
+                    version.to_string(),
+                    target_text.to_string(),
+                    Some(journal.clone()),
+                    plan.clone(),
+                )
+                .await
+                .unwrap();
+                plan.begin_next().unwrap();
+                context
+                    .checkpoint_shortcut_removal_required(plan)
+                    .await
+                    .unwrap();
+                let folder = pin_current_user_shortcut_folder(actions[0].location()).unwrap();
+                prepare_recorded_shortcut_removal(
+                    &folder,
+                    &actions[0],
+                    receipt.entry(actions[0].id()).unwrap(),
+                )
+                .unwrap()
+                .unwrap()
+                .remove()
+                .unwrap();
+            }
+            assert!(pin_current_user_shortcut(&actions[0]).unwrap().is_none());
+            assert!(pin_current_user_shortcut(&actions[1]).unwrap().is_some());
+            assert!(
+                workflow
+                    .uninstall_initial_shortcuts_candidate(
+                        &release,
+                        source(),
+                        &target_text,
+                        guards(),
+                        &receipts,
+                    )
+                    .await
+                    .is_err()
+            );
+            let mut wrong_source = source();
+            wrong_source.manifest_sha256 = ArtifactDigest::parse_sha256(&"d".repeat(64)).unwrap();
+            assert!(
+                workflow
+                    .resume_initial_shortcuts_uninstall_candidate(
+                        &release,
+                        wrong_source,
+                        &target_text,
+                        guards(),
+                        &receipts,
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(pin_current_user_shortcut(&actions[1]).unwrap().is_some());
+            assert!(
+                journal
+                    .get(&package)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .shortcut_removal_plan
+                    .unwrap()
+                    .pending()
+            );
+            workflow
+                .resume_initial_shortcuts_uninstall_candidate(
+                    &release,
+                    source(),
+                    &target_text,
+                    guards(),
+                    &receipts,
+                )
+                .await
+                .unwrap()
+        } else {
+            workflow
+                .uninstall_initial_shortcuts_candidate(
+                    &release,
+                    source(),
+                    &target_text,
+                    guards(),
+                    &receipts,
+                )
+                .await
+                .unwrap()
+        };
         let plan = removal.shortcut_removal_plan.as_ref().unwrap();
         assert_eq!(plan.confirmed_steps(), actions.len() + 4);
         assert!(!plan.pending());

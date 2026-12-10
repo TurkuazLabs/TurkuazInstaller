@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-context/src/lib.rs
 // Amac: Installer operation journal checkpoint yasam dongusunu koordine etmek
 // Modul - Rust Library
-// Version: 0.3.2
+// Version: 0.3.3
 // Aciklama: Typed workflow phase ve reboot resume sozlesmesini uygular
 // Bagimli Oldugu Katman: Service
 
@@ -210,6 +210,36 @@ impl InstallerOperationContext {
             .await
             .map_err(RequiredJournalError::Storage)?;
         Ok(context)
+    }
+
+    /// Resume only the already persisted removal snapshot, never recreate
+    /// a missing journal. The caller holds the package lock and independently
+    /// verifies the live ownership evidence before any mutation.
+    pub async fn resume_shortcut_removal_required(
+        entry: JournalEntry,
+        journal: JsonOperationJournalRepository,
+    ) -> Result<Self, RequiredJournalError> {
+        let durable = journal
+            .get(&entry.package_id)
+            .await
+            .map_err(RequiredJournalError::Storage)?
+            .ok_or(RequiredJournalError::PendingOperation)?;
+        if durable.operation_id != entry.operation_id
+            || durable.shortcut_removal_plan != entry.shortcut_removal_plan
+            || entry.shortcut_removal_plan.is_none()
+        {
+            return Err(RequiredJournalError::PendingOperation);
+        }
+        // The dedicated writer additionally checks operation/version/target,
+        // phase, timestamps and the typed plan transition.
+        journal
+            .save_shortcut_removal_checkpoint(&entry)
+            .await
+            .map_err(RequiredJournalError::Storage)?;
+        Ok(Self {
+            entry,
+            journal: Some(journal),
+        })
     }
 
     pub async fn checkpoint_shortcut_removal_required(

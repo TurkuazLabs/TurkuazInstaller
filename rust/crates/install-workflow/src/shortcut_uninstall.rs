@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall.rs
 // Amac: Signed kisayol kaldirma adayini tek package lock altinda tamamlamak
 // Modul - Rust Windows Service
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Bound receipt, tum hedefler icin on kontrol ve durable intent
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -36,7 +36,7 @@ impl InstallWorkflow {
     /// bind the receipt to installed state and the independently verified
     /// release/target guards, then execute the complete journaled removal.
     /// The private receipt directory must be outside the managed package root.
-    /// Failures retain the reserved journal; dedicated replay is not enabled.
+    /// Failures retain the reserved journal; only explicit early replay is supported.
     /// Never invoke this as automatic cleanup or expose it in the CLI.
     pub async fn uninstall_initial_shortcuts_candidate(
         &self,
@@ -45,6 +45,48 @@ impl InstallWorkflow {
         target_path: &str,
         targets: Vec<PinnedIntegrationTarget>,
         receipt_folder: &PinnedShortcutFolder,
+    ) -> Result<JournalEntry, InstallWorkflowError> {
+        self.execute_shortcut_uninstall_candidate(
+            release,
+            source,
+            target_path,
+            targets,
+            receipt_folder,
+            false,
+        )
+        .await
+    }
+
+    /// Explicit recovery while the original active payload, installed state
+    /// and bound receipt still exist. Does not replay quarantine or later
+    /// pending steps, or create a journal when no interruption exists.
+    pub async fn resume_initial_shortcuts_uninstall_candidate(
+        &self,
+        release: &PackageRelease,
+        source: VerifiedShortcutSource,
+        target_path: &str,
+        targets: Vec<PinnedIntegrationTarget>,
+        receipt_folder: &PinnedShortcutFolder,
+    ) -> Result<JournalEntry, InstallWorkflowError> {
+        self.execute_shortcut_uninstall_candidate(
+            release,
+            source,
+            target_path,
+            targets,
+            receipt_folder,
+            true,
+        )
+        .await
+    }
+
+    async fn execute_shortcut_uninstall_candidate(
+        &self,
+        release: &PackageRelease,
+        source: VerifiedShortcutSource,
+        target_path: &str,
+        targets: Vec<PinnedIntegrationTarget>,
+        receipt_folder: &PinnedShortcutFolder,
+        resume: bool,
     ) -> Result<JournalEntry, InstallWorkflowError> {
         let policy = release.install();
         let integration = policy.windows_integration();
@@ -89,8 +131,25 @@ impl InstallWorkflow {
             .ok_or(InstallWorkflowError::Journal(
                 RequiredJournalError::MissingRepository,
             ))?;
-        if journal.get(package).await.map_err(journal_error)?.is_some() {
-            return Err(InstallWorkflowError::UninstallHasPendingOperation);
+        let pending = journal.get(package).await.map_err(journal_error)?;
+        match (resume, pending.as_ref()) {
+            (false, None) => {}
+            (false, Some(_)) => return Err(InstallWorkflowError::UninstallHasPendingOperation),
+            (true, Some(entry)) => {
+                let plan = entry
+                    .shortcut_removal_plan
+                    .as_ref()
+                    .ok_or_else(|| invalid("shortcut removal recovery plan missing"))?;
+                if entry.target_path != target_path
+                    || entry.version.as_deref() != Some(release.version().to_string().as_str())
+                    || !(matches!(plan.next_step(), Some(ShortcutRemovalStep::Link(_)))
+                        || (plan.next_step() == Some(ShortcutRemovalStep::QuarantinePayload)
+                            && !plan.pending()))
+                {
+                    return Err(invalid("shortcut removal recovery boundary is unsafe"));
+                }
+            }
+            (true, None) => return Err(invalid("shortcut removal recovery journal missing")),
         }
         let report = self
             .options
@@ -113,9 +172,12 @@ impl InstallWorkflow {
             }
             evidence.push(target.evidence().clone());
         }
-        let receipt =
-            prepare_bound_shortcut_receipt_removal(receipt_folder, release, binding.receipt_sha256())
-                .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?;
+        let receipt = prepare_bound_shortcut_receipt_removal(
+            receipt_folder,
+            release,
+            binding.receipt_sha256(),
+        )
+        .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?;
         receipt
             .receipt()
             .verify_target_evidence(&evidence)
@@ -162,24 +224,47 @@ impl InstallWorkflow {
             user_sid_sha256: user.clone(),
             publication_root_id: root.object_id().to_owned(),
         };
-        let mut plan = ShortcutRemovalPlan::new(
+        let initial = ShortcutRemovalPlan::new(
             identity,
             binding.receipt_sha256().to_string(),
             receipt_folder.object_id().to_owned(),
             items,
         )
         .map_err(journal_error)?;
-        let mut context = InstallerOperationContext::start_shortcut_removal_required(
-            package.clone(),
-            release.version().to_string(),
-            target_path.to_owned(),
-            self.options.journal.clone(),
-            plan.clone(),
-        )
-        .await
-        .map_err(InstallWorkflowError::Journal)?;
-
-        for (index, removal) in prepared.into_iter().enumerate() {
+        let (mut plan, mut context) = if let Some(entry) = pending {
+            let plan = entry
+                .shortcut_removal_plan
+                .clone()
+                .ok_or_else(|| invalid("shortcut removal recovery plan missing"))?;
+            plan.verify_initial_evidence(&initial).map_err(journal_error)?;
+            if prepared
+                .iter()
+                .take(plan.confirmed_steps())
+                .any(Option::is_some)
+            {
+                return Err(invalid("confirmed removed shortcut reappeared"));
+            }
+            let context = InstallerOperationContext::resume_shortcut_removal_required(
+                entry,
+                journal.clone(),
+            )
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
+            (plan, context)
+        } else {
+            let context = InstallerOperationContext::start_shortcut_removal_required(
+                package.clone(),
+                release.version().to_string(),
+                target_path.to_owned(),
+                self.options.journal.clone(),
+                initial.clone(),
+            )
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
+            (initial, context)
+        };
+        let confirmed = plan.confirmed_steps();
+        for (index, removal) in prepared.into_iter().enumerate().skip(confirmed) {
             let action = &integration.shortcuts()[index];
             if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user {
                 return Err(invalid("shortcut uninstall user identity changed"));
@@ -189,13 +274,19 @@ impl InstallWorkflow {
             if folder.object_id() != folders[index].object_id() {
                 return Err(invalid("shortcut uninstall Known Folder changed"));
             }
-            if plan.begin_next().map_err(journal_error)? != ShortcutRemovalStep::Link(index) {
-                return Err(invalid("unexpected shortcut removal step"));
+            if plan.pending() {
+                if plan.next_step() != Some(ShortcutRemovalStep::Link(index)) {
+                    return Err(invalid("unexpected pending shortcut removal step"));
+                }
+            } else {
+                if plan.begin_next().map_err(journal_error)? != ShortcutRemovalStep::Link(index) {
+                    return Err(invalid("unexpected shortcut removal step"));
+                }
+                context
+                    .checkpoint_shortcut_removal_required(plan.clone())
+                    .await
+                    .map_err(InstallWorkflowError::Journal)?;
             }
-            context
-                .checkpoint_shortcut_removal_required(plan.clone())
-                .await
-                .map_err(InstallWorkflowError::Journal)?;
             if let Some(removal) = removal {
                 removal.remove().map_err(InstallWorkflowError::Package)?;
             }

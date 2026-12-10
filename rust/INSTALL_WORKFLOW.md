@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.35
+Version: 0.2.36
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -275,3 +275,7 @@ CI #48613869153 passed the real signed first-install and journaled link-removal 
 ## Complete first-install shortcut uninstall candidate
 
 The existing Windows acceptance candidate now executes link removal, managed deployment quarantine, exact installed-state deletion, quarantine removal, verified-handle receipt deletion and exact complete journal retirement under one package lock. The receipt is preflighted with DELETE access and kept open until its final disposition. Windows target/root handles are released before moving the managed package root; this uses the existing private deployment root and quarantine contract, not an independently verified handle-based recursive deletion protocol. Failed operations preserve their reserved journal. The real Known Folder test now checks complete removal, modified-receipt refusal and preservation of an unrelated file outside the managed package root. State and journal tests cover exact-snapshot removal. Dedicated interrupted-removal replay and production entry-point wiring remain open; no release or general CLI activation. CI pending.
+
+## Explicit early shortcut uninstall recovery
+
+The dedicated Windows candidate now supports explicit resume of a reserved removal while the original installed state, active payload and bound receipt still exist. It independently reconstructs every item and the release/user/root/receipt identity, checks the immutable evidence against the saved plan, refuses a reappeared confirmed link, and reconciles a pending link only against exact guarded ownership or verified absence. Ordinary uninstall still refuses a pending journal. Recovery at or after a pending quarantine move remains blocked. The existing Windows CI filter now matches both fresh and interrupted acceptance fixtures; the interruption fixture removes one real link after persisting intent but before confirming the result, checks wrong manifest refusal, then resumes the full uninstall. This simulates the checkpoint boundary, not actual process termination or power loss. Generic recovery reports removal counts but does not mutate files. Applied both formatting diagnostics from CI #48636361773. New CI pending; no production entry point enabled.
