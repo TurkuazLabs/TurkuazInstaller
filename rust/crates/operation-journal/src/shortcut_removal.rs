@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
 // Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
 // Modul - Rust Repository Contract
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -93,6 +93,11 @@ impl ShortcutRemovalPlan {
             return Err(invalid("shortcut removal evidence changed"));
         }
         Ok(())
+    }
+
+    /// Immutable plan digest; the removal anchor also binds the operation ID.
+    pub fn plan_sha256(&self) -> &str {
+        &self.plan_sha256
     }
 
     pub fn items(&self) -> &[ShortcutRemovalItem] {

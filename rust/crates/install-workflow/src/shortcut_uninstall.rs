@@ -1,13 +1,16 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall.rs
 // Amac: Signed kisayol kaldirma adayini tek package lock altinda tamamlamak
 // Modul - Rust Windows Service
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Bound receipt, tum hedefler icin on kontrol ve durable intent
 // Bagimli Oldugu Katman: Service | Repo | Security
 
 use std::{fs, io};
 
-use turkuaz_installer_domain::{integrations::WindowsShortcutLocation, release::PackageRelease};
+use turkuaz_installer_domain::{
+    artifact_digest::ArtifactDigest, integrations::WindowsShortcutLocation, release::PackageRelease,
+};
+use turkuaz_installer_install_state_store::ShortcutRemovalAnchor;
 use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJournalError};
 use turkuaz_installer_operation_journal::{
     JournalEntry, JournalError, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
@@ -57,9 +60,9 @@ impl InstallWorkflow {
         .await
     }
 
-    /// Explicit recovery while the original installed state, bound receipt
-    /// and verified live or quarantined payload still exist. Does not
-    /// resume after state removal or create a missing recovery journal.
+    /// Explicit recovery while the bound receipt and verified live or
+    /// intact quarantined payload exist, using retained state evidence if
+    /// the ordinary state was deleted. Never creates a missing journal.
     pub async fn resume_initial_shortcuts_uninstall_candidate(
         &self,
         release: &PackageRelease,
@@ -108,13 +111,28 @@ impl InstallWorkflow {
         if !resume {
             self.require_no_uninstall_quarantine(package)?;
         }
-        let installed = self
+        let live_state = self
             .options
             .state
             .get(package)
             .await
-            .map_err(InstallWorkflowError::State)?
-            .ok_or(InstallWorkflowError::NotInstalled)?;
+            .map_err(InstallWorkflowError::State)?;
+        let retained = self
+            .options
+            .state
+            .get_shortcut_removal_anchor(package)
+            .await
+            .map_err(InstallWorkflowError::State)?;
+        if !resume && retained.is_some() {
+            return Err(InstallWorkflowError::UninstallHasPendingOperation);
+        }
+        let state_missing = live_state.is_none();
+        let installed = match (live_state, retained.as_ref()) {
+            (Some(state), None) => state,
+            (Some(state), Some(anchor)) if state == anchor.state => state,
+            (None, Some(anchor)) if resume && quarantined => anchor.state.clone(),
+            _ => return Err(InstallWorkflowError::NotInstalled),
+        };
         if installed.target_path() != target_path || target_path.trim().is_empty() {
             return Err(InstallWorkflowError::TargetPathChanged);
         }
@@ -147,7 +165,12 @@ impl InstallWorkflow {
                     .shortcut_removal_plan
                     .as_ref()
                     .ok_or_else(|| invalid("shortcut removal recovery plan missing"))?;
-                let safe_boundary = if quarantined {
+                let safe_boundary = if state_missing {
+                    quarantined
+                        && ((plan.next_step() == Some(ShortcutRemovalStep::RemoveInstalledState)
+                            && plan.pending())
+                            || plan.next_step() == Some(ShortcutRemovalStep::RemovePayload))
+                } else if quarantined {
                     (plan.next_step() == Some(ShortcutRemovalStep::QuarantinePayload)
                         && plan.pending())
                         || plan.next_step() == Some(ShortcutRemovalStep::RemoveInstalledState)
@@ -157,6 +180,13 @@ impl InstallWorkflow {
                         Some(ShortcutRemovalStep::Link(_) | ShortcutRemovalStep::QuarantinePayload)
                     )
                 };
+                if let Some(anchor) = retained.as_ref() {
+                    if anchor.operation_id != entry.operation_id
+                        || anchor.plan_sha256.as_str() != plan.plan_sha256()
+                    {
+                        return Err(invalid("shortcut removal anchor conflicts with journal"));
+                    }
+                }
                 if entry.target_path != target_path
                     || entry.version.as_deref() != Some(release.version().to_string().as_str())
                     || !safe_boundary
@@ -333,6 +363,15 @@ impl InstallWorkflow {
         if current.active() != active {
             return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
         }
+        let anchor = ShortcutRemovalAnchor {
+            state: installed.clone(),
+            operation_id: context.entry().operation_id,
+            plan_sha256: ArtifactDigest::parse_sha256(plan.plan_sha256())
+                .map_err(|_| invalid("shortcut removal plan digest is invalid"))?,
+        };
+        if retained.as_ref().is_some_and(|previous| previous != &anchor) {
+            return Err(invalid("shortcut removal anchor evidence changed"));
+        }
         // Windows denies directory renames while these target/ancestor
         // handles are retained. The package lock stays held.
         let initial_root_id = root.object_id().to_owned();
@@ -345,10 +384,21 @@ impl InstallWorkflow {
             ShortcutRemovalStep::RemovePayload,
         ] {
             if expected == ShortcutRemovalStep::QuarantinePayload
-                && plan.next_step() == Some(ShortcutRemovalStep::RemoveInstalledState)
                 && quarantined
+                && matches!(
+                    plan.next_step(),
+                    Some(
+                        ShortcutRemovalStep::RemoveInstalledState | ShortcutRemovalStep::RemovePayload
+                    )
+                )
             {
                 // This move was already durably confirmed and reverified.
+                continue;
+            }
+            if expected == ShortcutRemovalStep::RemoveInstalledState
+                && state_missing
+                && plan.next_step() == Some(ShortcutRemovalStep::RemovePayload)
+            {
                 continue;
             }
             if plan.pending() {
@@ -388,11 +438,18 @@ impl InstallWorkflow {
                     }
                 }
                 ShortcutRemovalStep::RemoveInstalledState => {
-                    self.options
-                        .state
-                        .delete_bound_shortcut_state(&installed)
-                        .await
-                        .map_err(InstallWorkflowError::State)?;
+                    if !state_missing {
+                        self.options
+                            .state
+                            .retain_shortcut_removal_anchor(&anchor)
+                            .await
+                            .map_err(InstallWorkflowError::State)?;
+                        self.options
+                            .state
+                            .delete_bound_shortcut_state(&installed)
+                            .await
+                            .map_err(InstallWorkflowError::State)?;
+                    }
                     if self
                         .options
                         .state
@@ -468,6 +525,11 @@ impl InstallWorkflow {
             .map_err(|error| {
                 InstallWorkflowError::CommittedJournalCleanup(RequiredJournalError::Storage(error))
             })?;
+        self.options
+            .state
+            .clear_shortcut_removal_anchor(&anchor)
+            .await
+            .map_err(InstallWorkflowError::State)?;
         Ok(context.entry().clone())
     }
 }

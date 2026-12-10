@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.37
+Version: 0.2.38
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -283,3 +283,7 @@ The dedicated Windows candidate now supports explicit resume of a reserved remov
 ## Verified quarantine-boundary recovery
 
 The deployment reader now resolves an internally selected quarantine root using the same typed active record and bounded inventory comparison as live deployment. It refuses a simultaneously present live root and reparse directory/record inputs. Explicit shortcut uninstall recovery may reconcile a pending quarantine move or a confirmed move while the original bound installed state and receipt remain. It revalidates the quarantined payload, independently supplied executable guards, current user and receipt, and reconstructs the original plan; all already confirmed links must remain absent. Quarantine movement is not repeated if already observed and validated. The Windows fixture adds a third checkpoint simulation after the real move and before result confirmation, checks inventory rejection of an added file, then resumes. State-absent and later partial deletion recovery remain blocked, and the existing private deployment-root contract remains necessary; no production CLI activation. CI pending.
+
+## Durable installed-state removal anchor
+
+Before the ordinary installed record is removed, the dedicated workflow retains an exclusive-create, bounded, synced and read-back verified snapshot in the private state repository, with the removal operation ID and immutable plan digest. Ordinary state save refuses a retained anchor; listing excludes the separate extension. Explicit resume can use this evidence only with an intact independently checked quarantine, matching receipt, release, user and reconstructed plan, at a pending state removal or payload-removal boundary. State absence alone does not authorize deletion. The anchor remains until complete journal retirement, then exact-snapshot cleanup is attempted. A partial anchor or an orphan after journal retirement blocks ordinary state save and requires dedicated cleanup; absent or partially removed payload and final receipt-stage replay remain unsupported. This is local consistency evidence, not protection against a writer controlling the private repository. Repository tests cover conflicting anchors, state removal, reservation and cleanup. New recovery path is not yet covered by a Windows interruption acceptance fixture. CI pending.
