@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.27
+Version: 0.2.28
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -239,3 +239,7 @@ The Windows adapter reuses the existing COM serialization and passes the staging
 ## Current-user shortcut preparation and recovery diagnostics
 
 Windows preparation now derives a SHA-256 digest from the binary process-token user SID and refuses thread impersonation. The workflow's current-user entry resolves the real Desktop and Programs Known Folders, selects exact retained executable guards, and checks the user and folder identity around each synchronous publisher call. No alternative absolute destination is accepted by this entry. The existing recovery command still refuses generic replay and now reports confirmed outcome count, pending intent and receipt checkpoint presence without logging paths or SID values. The CI concurrency policy retains a running acceptance job when a new candidate arrives; queued candidates may still be superseded by GitHub. The signed install entry point is not switched on: installed-state commit, journal finalization, lifecycle ownership and recovery remain open. CI pending.
+
+## Confirmed first-install state commit and journal retirement
+
+The workflow now provides a dedicated Windows finalization service under the existing package lock. It requires independently verified release identity, retained target guards, matching first active deployment, current user, live Known Folder links and exact receipt bytes confirmed by the journal. It refuses a conflicting installed state; if absent it writes the expected state, reads it back, and retires only the exact matching complete journal snapshot. Pending or unconfirmed receipts, mismatched bytes and stale operation IDs cannot use the retirement writer. Regression coverage exercises journal retirement refusals and receipt digest mismatch. The generic recovery path and production install gate stay unchanged until the caller, full lifecycle support and end-to-end acceptance are wired. No new CLI entry point. CI pending; the Windows finalization service still needs real lifecycle acceptance.

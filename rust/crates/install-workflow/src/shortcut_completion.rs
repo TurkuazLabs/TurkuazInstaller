@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_completion.rs
 // Amac: Signed kisayol journal sonucunu receipt ve release ile eslestirmek
 // Modul - Rust Service
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Salt okunur tamamlanma kaniti; mutation ve journal silme yetkisi vermez
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -364,6 +364,10 @@ mod tests {
         assert!(verify(&plan, &identity, with_object.as_bytes()).is_err());
         plan.confirm_next(outcome).unwrap();
         assert!(verify(&plan, &identity, with_object.as_bytes()).is_ok());
+        plan.confirm_receipt(with_object.as_bytes()).unwrap();
+        assert!(verify(&plan, &identity, with_object.as_bytes()).is_ok());
+        let equivalent_json = format!(" {with_object}");
+        assert!(verify(&plan, &identity, equivalent_json.as_bytes()).is_err());
         assert!(verify(&plan, &identity, &legacy).is_err());
         let replaced = with_object.replace(&object_id("3"), &object_id("4"));
         assert!(verify(&plan, &identity, replaced.as_bytes()).is_err());

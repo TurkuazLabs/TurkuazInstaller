@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.4
+// Version: 0.4.5
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -324,6 +324,46 @@ impl JsonOperationJournalRepository {
             ));
         }
         self.save_document(entry).await
+    }
+
+    /// @dev-id TIZ-SHORTCUT-JOURNAL-FINISH-010
+    /// Caller holds the package lock and has verified the installed state,
+    /// signed release, receipt and live Windows guards. No shortcut is changed.
+    /// Compare the entire durable snapshot; never clear a pending intent or
+    /// an unconfirmed receipt, including a legacy plan without its digest.
+    pub async fn finish_shortcut_checkpoint(
+        &self,
+        expected: &JournalEntry,
+        receipt_bytes: &[u8],
+    ) -> Result<(), JournalError> {
+        validate_shortcut_entry(expected)?;
+        let plan = expected
+            .shortcut_plan
+            .as_ref()
+            .ok_or(JournalError::InvalidEntry("shortcut plan missing"))?;
+        if !plan.is_complete() || plan.receipt_sha256().is_none() {
+            return Err(JournalError::InvalidEntry(
+                "shortcut receipt checkpoint is not complete",
+            ));
+        }
+        plan.verify_receipt_bytes(receipt_bytes)?;
+        let durable = self
+            .get(&expected.package_id)
+            .await?
+            .ok_or(JournalError::InvalidEntry("shortcut checkpoint missing"))?;
+        let expected_document = serde_json::to_vec(&JournalDocument::from_entry(expected))
+            .map_err(JournalError::Json)?;
+        let durable_document = serde_json::to_vec(&JournalDocument::from_entry(&durable))
+            .map_err(JournalError::Json)?;
+        if expected_document != durable_document {
+            return Err(JournalError::InvalidEntry("shortcut checkpoint changed"));
+        }
+        fs::remove_file(self.path_for(&expected.package_id))
+            .await
+            .map_err(JournalError::Io)?;
+        sync_directory(self.options.root_directory())
+            .await
+            .map_err(JournalError::Io)
     }
 
     async fn save_document(&self, entry: &JournalEntry) -> Result<(), JournalError> {
@@ -836,14 +876,45 @@ mod tests {
             assert!(repository.delete(&stored.package_id).await.is_err());
             assert!(
                 repository
-                    .get(&stored.package_id)
+                    .finish_shortcut_checkpoint(&stored, b"receipt")
                     .await
-                    .unwrap()
-                    .unwrap()
-                    .shortcut_plan
-                    .unwrap()
-                    .is_complete()
+                    .is_err()
             );
+            let unconfirmed = stored.clone();
+            stored
+                .shortcut_plan
+                .as_mut()
+                .unwrap()
+                .confirm_receipt(b"receipt")
+                .unwrap();
+            repository.save_shortcut_checkpoint(&stored).await.unwrap();
+            assert!(
+                repository
+                    .finish_shortcut_checkpoint(&unconfirmed, b"receipt")
+                    .await
+                    .is_err()
+            );
+            let mut different = stored.clone();
+            different.operation_id = Uuid::new_v4();
+            assert!(
+                repository
+                    .finish_shortcut_checkpoint(&different, b"receipt")
+                    .await
+                    .is_err()
+            );
+            assert!(
+                repository
+                    .finish_shortcut_checkpoint(&stored, b"changed")
+                    .await
+                    .is_err()
+            );
+            assert!(repository.delete(&stored.package_id).await.is_err());
+            assert!(repository.get(&stored.package_id).await.unwrap().is_some());
+            repository
+                .finish_shortcut_checkpoint(&stored, b"receipt")
+                .await
+                .unwrap();
+            assert!(repository.get(&stored.package_id).await.unwrap().is_none());
         });
         std::fs::remove_dir_all(root).unwrap();
     }
