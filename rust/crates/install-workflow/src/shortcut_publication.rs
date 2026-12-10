@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_publication.rs
 // Amac: Ilk signed kisayol olusturma islemini durable journal ile koordine etmek
 // Modul - Rust Windows Service
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Guard, intent, no-clobber adapter, outcome ve receipt akisi
 // Bagimli Oldugu Katman: Service | Repo | Adapter | Security
 
@@ -19,8 +19,8 @@ use turkuaz_installer_operation_journal::{
 };
 use turkuaz_installer_package_engine::{
     IntegrationTargetEvidence, PinnedIntegrationTarget, PinnedShortcutFolder,
-    PinnedShortcutObservation, ShortcutReceipt, ShortcutReceiptError, pin_shortcut_observation,
-    publish_initial_shortcut_receipt,
+    PinnedShortcutObservation, ShortcutReceipt, ShortcutReceiptError, current_user_sid_sha256,
+    pin_current_user_shortcut_folder, pin_shortcut_observation, publish_initial_shortcut_receipt,
 };
 
 use crate::shortcut_completion::verify_initial_shortcut_completion;
@@ -39,6 +39,80 @@ pub struct InitialShortcutPublication {
 
 fn invalid(message: &'static str) -> ShortcutReceiptError {
     ShortcutReceiptError::Invalid(message)
+}
+
+/// @dev-id TIZ-SHORTCUT-CURRENT-USER-010
+/// Bind production preparation to the actual Windows user and Known Folders.
+/// The existing package lock and verified release provenance remain required.
+/// No alternative destination or automatic elevation is accepted.
+pub async fn publish_current_user_initial_shortcuts(
+    context: &mut InstallerOperationContext,
+    release: &PackageRelease,
+    identity: ShortcutPlanIdentity,
+    targets: &[PinnedIntegrationTarget],
+    receipt_folder: &PinnedShortcutFolder,
+    mut publish: impl FnMut(
+        &WindowsShortcutIntegration,
+        &PreparedShortcut<'_>,
+    ) -> Result<PinnedShortcutObservation, ShortcutReceiptError>,
+) -> Result<InitialShortcutPublication, ShortcutReceiptError> {
+    fn require_user(expected: &str) -> Result<(), ShortcutReceiptError> {
+        let actual = current_user_sid_sha256()
+            .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+        if actual != expected {
+            return Err(invalid("shortcut publication user identity changed"));
+        }
+        Ok(())
+    }
+
+    require_user(&identity.user_sid_sha256)?;
+    let mut folders = Vec::new();
+    for action in release.install().windows_integration().shortcuts() {
+        let folder = pin_current_user_shortcut_folder(action.location())
+            .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+        folders.push(folder);
+    }
+    let mut prepared = Vec::new();
+    for (action, folder) in release
+        .install()
+        .windows_integration()
+        .shortcuts()
+        .iter()
+        .zip(&folders)
+    {
+        let mut matching = targets.iter().filter(|target| {
+            target.evidence().relative_path == action.executable_relative_path()
+        });
+        let target = matching
+            .next()
+            .ok_or(invalid("shortcut target guard missing"))?;
+        if matching.next().is_some() {
+            return Err(invalid("duplicate shortcut target guard"));
+        }
+        prepared.push(PreparedShortcut { target, folder });
+    }
+    let expected_user = identity.user_sid_sha256.clone();
+    let result = publish_initial_shortcuts(
+        context,
+        release,
+        identity,
+        &prepared,
+        receipt_folder,
+        |action, item| {
+            require_user(&expected_user)?;
+            let current_folder = pin_current_user_shortcut_folder(action.location())
+                .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+            if current_folder.object_id() != item.folder.object_id() {
+                return Err(invalid("shortcut Known Folder changed"));
+            }
+            let observed = publish(action, item)?;
+            require_user(&expected_user)?;
+            Ok(observed)
+        },
+    )
+    .await?;
+    require_user(&expected_user)?;
+    Ok(result)
 }
 
 /// @dev-id TIZ-SHORTCUT-PUBLICATION-010

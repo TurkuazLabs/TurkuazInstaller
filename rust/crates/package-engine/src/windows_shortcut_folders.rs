@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/windows_shortcut_folders.rs
 // Amac: Signed kisayol hedeflerini Windows Known Folder API ile cozumlemek
 // Modul - Rust Windows Adapter
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Yalnizca mevcut kullanici, salt okunur klasor ve nesne kaniti
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -14,6 +14,98 @@ use windows_sys::Win32::{
 };
 
 use crate::{PackageEngineError, PinnedShortcutObservation, pin_shortcut_observation};
+
+/// @dev-id TI-SIGNED-USER-SCOPE-010
+/// Hash the process token's binary user SID, without logging account data.
+/// Refuse impersonating threads rather than mixing process and user folders.
+pub fn current_user_sid_sha256() -> Result<String, PackageEngineError> {
+    use sha2::{Digest, Sha256};
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_NO_TOKEN, GetLastError, HANDLE},
+        Security::{GetLengthSid, GetTokenInformation, IsValidSid, TOKEN_QUERY, TOKEN_USER, TokenUser},
+        System::Threading::{GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken},
+    };
+
+    struct Token(HANDLE);
+    impl Drop for Token {
+        fn drop(&mut self) {
+            // SAFETY: this guard owns the token handle.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    let mut thread_token = ptr::null_mut();
+    // SAFETY: the pseudo-handle and output pointer are valid.
+    if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut thread_token) } != 0 {
+        let _token = Token(thread_token);
+        return Err(PackageEngineError::InvalidPackage(
+            "impersonating thread cannot publish user shortcuts",
+        ));
+    }
+    // SAFETY: capture the last error from OpenThreadToken immediately.
+    let error = unsafe { GetLastError() };
+    if error != ERROR_NO_TOKEN {
+        return Err(PackageEngineError::Io(io::Error::from_raw_os_error(
+            error as i32,
+        )));
+    }
+    let mut process_token = ptr::null_mut();
+    // SAFETY: the pseudo-handle and output pointer are valid.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut process_token) } == 0 {
+        return Err(PackageEngineError::Io(io::Error::last_os_error()));
+    }
+    let token = Token(process_token);
+    // TOKEN_USER contains a pointer and a bounded binary SID. Use an aligned
+    // fixed buffer large enough for the documented maximum SID size.
+    let mut buffer = [0usize; 128];
+    let capacity = std::mem::size_of_val(&buffer);
+    let mut written = 0u32;
+    // SAFETY: the live token and writable aligned buffer are valid.
+    if unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            capacity as u32,
+            &mut written,
+        )
+    } == 0
+    {
+        return Err(PackageEngineError::Io(io::Error::last_os_error()));
+    }
+    let written = written as usize;
+    if written < std::mem::size_of::<TOKEN_USER>() || written > capacity {
+        return Err(PackageEngineError::InvalidPackage(
+            "invalid user token information length",
+        ));
+    }
+    // SAFETY: the successful API initialized an aligned TOKEN_USER.
+    let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
+    let sid = user.User.Sid;
+    let start = buffer.as_ptr() as usize;
+    let offset = (sid as usize).checked_sub(start).ok_or(
+        PackageEngineError::InvalidPackage("user SID is outside the token buffer"),
+    )?;
+    // A SID has an eight-byte header and at most 15 four-byte subauthorities.
+    if offset < std::mem::size_of::<TOKEN_USER>() || offset > written.saturating_sub(8) {
+        return Err(PackageEngineError::InvalidPackage(
+            "user SID is outside the token buffer",
+        ));
+    }
+    // SAFETY: the eight-byte SID header lies inside the initialized buffer.
+    let subauthorities = unsafe { *sid.cast::<u8>().add(1) } as usize;
+    let sid_len = 8 + 4 * subauthorities;
+    if subauthorities > 15 || sid_len > written - offset {
+        return Err(PackageEngineError::InvalidPackage("invalid user SID length"));
+    }
+    // SAFETY: the full SID buffer was bounds-checked above.
+    if unsafe { IsValidSid(sid) } == 0 || unsafe { GetLengthSid(sid) } as usize != sid_len {
+        return Err(PackageEngineError::InvalidPackage("invalid user SID"));
+    }
+    // SAFETY: the SID bytes are within the live token information buffer.
+    let bytes = unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), sid_len) };
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
 
 struct KnownFolderBuffer(*mut u16);
 
@@ -146,6 +238,14 @@ pub fn pin_current_user_shortcut(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_user_sid_digest_is_stable() {
+        let first = current_user_sid_sha256().unwrap();
+        assert_eq!(first.len(), 64);
+        assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(first, current_user_sid_sha256().unwrap());
+    }
 
     #[test]
     fn current_user_desktop_and_programs_resolve_without_creating_folders() {
