@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin sirali islem kontrati
 // Modul - Rust Repository Contract
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Eski sahiplik, yeni release, payload ve sonuc kanitlarini baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -138,17 +138,15 @@ impl ShortcutMaintenancePlan {
             return expected.begin_next().is_ok() && expected == *self;
         }
         let evidence = match previous.next_step() {
-            Some(MaintenanceStep::PublishInactivePayload) => {
-                self.publication_root_id
-                    .clone()
-                    .map(MaintenanceEvidence::PublicationRoot)
-            }
-            Some(MaintenanceStep::PublishNewLink(index)) => {
-                self.new_links
-                    .get(index)
-                    .cloned()
-                    .map(MaintenanceEvidence::Link)
-            }
+            Some(MaintenanceStep::PublishInactivePayload) => self
+                .publication_root_id
+                .clone()
+                .map(MaintenanceEvidence::PublicationRoot),
+            Some(MaintenanceStep::PublishNewLink(index)) => self
+                .new_links
+                .get(index)
+                .cloned()
+                .map(MaintenanceEvidence::Link),
             Some(MaintenanceStep::ReplaceReceipt) => self
                 .new_receipt_sha256
                 .clone()
@@ -255,8 +253,7 @@ impl ShortcutMaintenancePlan {
                 && (self.desired.version != self.old_version
                     || self.desired.artifact_sha256 != self.old.identity().artifact_sha256
                     || self.desired.manifest_sha256 != self.old.identity().manifest_sha256
-                    || self.desired.trust_policy_sha256
-                        != self.old.identity().trust_policy_sha256))
+                    || self.desired.trust_policy_sha256 != self.old.identity().trust_policy_sha256))
             || ![
                 &self.desired.artifact_sha256,
                 &self.desired.manifest_sha256,
@@ -341,11 +338,7 @@ pub(super) mod tests {
 
     pub(crate) fn plan() -> ShortcutMaintenancePlan {
         let old = fixture();
-        let actions = old
-            .items()
-            .iter()
-            .map(|item| item.intent.clone())
-            .collect();
+        let actions = old.items().iter().map(|item| item.intent.clone()).collect();
         ShortcutMaintenancePlan::new(
             old,
             "1.0.0".to_owned(),

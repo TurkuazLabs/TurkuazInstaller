@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.9
+// Version: 0.4.10
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -465,7 +465,9 @@ impl JsonOperationJournalRepository {
         let plan = entry
             .shortcut_maintenance_plan
             .as_ref()
-            .ok_or(JournalError::InvalidEntry("shortcut maintenance plan missing"))?;
+            .ok_or(JournalError::InvalidEntry(
+                "shortcut maintenance plan missing",
+            ))?;
         let permitted = match self.get(&entry.package_id).await? {
             None => plan.confirmed_steps() == 0 && !plan.pending(),
             Some(previous) => {
@@ -498,10 +500,13 @@ impl JsonOperationJournalRepository {
         receipt_bytes: &[u8],
     ) -> Result<(), JournalError> {
         validate_shortcut_maintenance_entry(expected)?;
-        let plan = expected
-            .shortcut_maintenance_plan
-            .as_ref()
-            .ok_or(JournalError::InvalidEntry("shortcut maintenance plan missing"))?;
+        let plan =
+            expected
+                .shortcut_maintenance_plan
+                .as_ref()
+                .ok_or(JournalError::InvalidEntry(
+                    "shortcut maintenance plan missing",
+                ))?;
         if !plan.is_complete() {
             return Err(JournalError::InvalidEntry(
                 "shortcut maintenance is not complete",
@@ -511,7 +516,9 @@ impl JsonOperationJournalRepository {
         let durable = self
             .get(&expected.package_id)
             .await?
-            .ok_or(JournalError::InvalidEntry("shortcut maintenance journal missing"))?;
+            .ok_or(JournalError::InvalidEntry(
+                "shortcut maintenance journal missing",
+            ))?;
         let expected_document = serde_json::to_vec(&JournalDocument::from_entry(expected))
             .map_err(JournalError::Json)?;
         let durable_document = serde_json::to_vec(&JournalDocument::from_entry(&durable))

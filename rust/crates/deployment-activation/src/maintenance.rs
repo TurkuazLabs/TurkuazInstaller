@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/maintenance.rs
 // Amac: Etkin deployment'i degistirmeden yeni surumu hazirlamak
 // Modul - Rust Service
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Operation ID ile bagli immutable yayin ve tam payload denetimi
 // Bagimli Oldugu Katman: Service | Infrastructure | Security
 
@@ -127,8 +127,14 @@ impl VersionedDeploymentStore {
         let package = stage.package_id();
         if operation_id.is_nil()
             || expected.package_id() != package
-            || stage.version().compare_precedence(expected.version()).is_lt()
-            || (stage.version().compare_precedence(expected.version()).is_eq()
+            || stage
+                .version()
+                .compare_precedence(expected.version())
+                .is_lt()
+            || (stage
+                .version()
+                .compare_precedence(expected.version())
+                .is_eq()
                 && stage.version() != expected.version())
             || self.has_uninstall_quarantine(package)?
             || self.current(package)?.as_ref() != Some(expected)
