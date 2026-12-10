@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-context/src/lib.rs
 // Amac: Installer operation journal checkpoint yasam dongusunu koordine etmek
 // Modul - Rust Library
-// Version: 0.3.1
+// Version: 0.3.2
 // Aciklama: Typed workflow phase ve reboot resume sozlesmesini uygular
 // Bagimli Oldugu Katman: Service
 
@@ -14,6 +14,7 @@ use turkuaz_installer_domain::{
 };
 use turkuaz_installer_operation_journal::{
     JournalEntry, JournalError, JsonOperationJournalRepository, ShortcutCreationPlan,
+    ShortcutRemovalPlan,
 };
 use uuid::Uuid;
 
@@ -116,6 +117,7 @@ impl InstallerOperationContext {
             pending_prerequisite_id: None,
             retention_plan: None,
             shortcut_plan: None,
+            shortcut_removal_plan: None,
         };
         Self { entry, journal }
     }
@@ -175,6 +177,52 @@ impl InstallerOperationContext {
             .as_ref()
             .ok_or(RequiredJournalError::MissingRepository)?
             .save_shortcut_checkpoint(&next)
+            .await
+            .map_err(RequiredJournalError::Storage)?;
+        self.entry = next;
+        Ok(())
+    }
+
+    /// @dev-id TIZ-SHORTCUT-REMOVE-CONTEXT-010
+    /// Start a reserved removal before any irreversible mutation.
+    /// The caller must hold the package lock and verify all ownership evidence.
+    pub async fn start_shortcut_removal_required(
+        package_id: PackageId,
+        version: String,
+        target_path: String,
+        journal: Option<JsonOperationJournalRepository>,
+        plan: ShortcutRemovalPlan,
+    ) -> Result<Self, RequiredJournalError> {
+        let mut context = Self::new_context(
+            package_id,
+            InstallerOperationType::Uninstall,
+            Some(version),
+            target_path,
+            journal,
+        );
+        context.entry.phase = InstallerOperationPhase::ApplyingIntegrations;
+        context.entry.shortcut_removal_plan = Some(plan);
+        context
+            .journal
+            .as_ref()
+            .ok_or(RequiredJournalError::MissingRepository)?
+            .save_shortcut_removal_checkpoint(&context.entry)
+            .await
+            .map_err(RequiredJournalError::Storage)?;
+        Ok(context)
+    }
+
+    pub async fn checkpoint_shortcut_removal_required(
+        &mut self,
+        plan: ShortcutRemovalPlan,
+    ) -> Result<(), RequiredJournalError> {
+        let mut next = self.entry.clone();
+        next.updated_at_utc = OffsetDateTime::now_utc();
+        next.shortcut_removal_plan = Some(plan);
+        self.journal
+            .as_ref()
+            .ok_or(RequiredJournalError::MissingRepository)?
+            .save_shortcut_removal_checkpoint(&next)
             .await
             .map_err(RequiredJournalError::Storage)?;
         self.entry = next;

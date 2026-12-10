@@ -1,0 +1,249 @@
+// Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
+// Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
+// Modul - Rust Repository Contract
+// Version: 0.1.0
+// Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
+// Bagimli Oldugu Katman: Repo | Security
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::{
+    JournalError, ShortcutCreationPlan, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
+    shortcut_plan::{valid_digest, valid_object},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct ShortcutRemovalItem {
+    pub intent: ShortcutIntent,
+    pub recorded: ShortcutOutcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutRemovalStep {
+    Link(usize),
+    QuarantinePayload,
+    RemoveInstalledState,
+    RemovePayload,
+    RemoveReceipt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct ShortcutRemovalPlan {
+    identity: ShortcutPlanIdentity,
+    receipt_sha256: String,
+    receipt_folder_id: String,
+    items: Vec<ShortcutRemovalItem>,
+    plan_sha256: String,
+    confirmed_steps: usize,
+    pending: bool,
+}
+
+fn invalid(message: &'static str) -> JournalError {
+    JournalError::InvalidEntry(message)
+}
+
+impl ShortcutRemovalPlan {
+    pub fn new(
+        identity: ShortcutPlanIdentity,
+        receipt_sha256: String,
+        receipt_folder_id: String,
+        items: Vec<ShortcutRemovalItem>,
+    ) -> Result<Self, JournalError> {
+        let mut plan = Self {
+            identity,
+            receipt_sha256,
+            receipt_folder_id,
+            items,
+            plan_sha256: String::new(),
+            confirmed_steps: 0,
+            pending: false,
+        };
+        plan.plan_sha256 = plan.digest()?;
+        plan.validate()?;
+        Ok(plan)
+    }
+
+    fn digest(&self) -> Result<String, JournalError> {
+        let bytes = serde_json::to_vec(&(
+            &self.identity,
+            &self.receipt_sha256,
+            &self.receipt_folder_id,
+            &self.items,
+        ))
+        .map_err(JournalError::Json)?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
+    }
+
+    pub fn items(&self) -> &[ShortcutRemovalItem] {
+        &self.items
+    }
+
+    pub fn confirmed_steps(&self) -> usize {
+        self.confirmed_steps
+    }
+
+    pub fn pending(&self) -> bool {
+        self.pending
+    }
+
+    pub fn is_complete(&self) -> bool {
+        !self.pending && self.confirmed_steps == self.items.len() + 4
+    }
+
+    pub fn next_step(&self) -> Option<ShortcutRemovalStep> {
+        let index = self.confirmed_steps;
+        if index < self.items.len() {
+            return Some(ShortcutRemovalStep::Link(index));
+        }
+        match index - self.items.len() {
+            0 => Some(ShortcutRemovalStep::QuarantinePayload),
+            1 => Some(ShortcutRemovalStep::RemoveInstalledState),
+            2 => Some(ShortcutRemovalStep::RemovePayload),
+            3 => Some(ShortcutRemovalStep::RemoveReceipt),
+            _ => None,
+        }
+    }
+
+    /// Persist before mutation. Never execute a second pending step.
+    pub fn begin_next(&mut self) -> Result<ShortcutRemovalStep, JournalError> {
+        if self.pending {
+            return Err(invalid("shortcut removal already has pending intent"));
+        }
+        let step = self
+            .next_step()
+            .ok_or(invalid("shortcut removal is already complete"))?;
+        self.pending = true;
+        Ok(step)
+    }
+
+    /// Caller independently proves the exact postcondition of the pending
+    /// step. This does not infer deletion from a name or trust local JSON.
+    pub fn confirm_next(&mut self) -> Result<(), JournalError> {
+        if !self.pending || self.next_step().is_none() {
+            return Err(invalid("shortcut removal has no pending intent"));
+        }
+        self.confirmed_steps += 1;
+        self.pending = false;
+        Ok(())
+    }
+
+    pub(super) fn validate(&self) -> Result<(), JournalError> {
+        if !valid_digest(&self.receipt_sha256)
+            || !valid_object(&self.receipt_folder_id)
+            || self.receipt_folder_id == self.identity.publication_root_id
+            || self.confirmed_steps > self.items.len() + 4
+            || (self.pending && self.confirmed_steps == self.items.len() + 4)
+            || self.digest()? != self.plan_sha256
+        {
+            return Err(invalid("invalid shortcut removal identity or progress"));
+        }
+        // Reuse creation evidence validation, without claiming that these
+        // reconstructed records are the original creation journal.
+        let mut evidence = ShortcutCreationPlan::new(
+            self.identity.clone(),
+            self.items.iter().map(|item| item.intent.clone()).collect(),
+        )?;
+        for item in &self.items {
+            if item.intent.folder_object_id == self.receipt_folder_id
+                || item.recorded.object_id == self.receipt_folder_id
+            {
+                return Err(invalid("shortcut receipt folder aliases a link"));
+            }
+            evidence.begin_next()?;
+            evidence.confirm_next(item.recorded.clone())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn follows(&self, previous: &Self) -> bool {
+        if self.identity != previous.identity
+            || self.receipt_sha256 != previous.receipt_sha256
+            || self.receipt_folder_id != previous.receipt_folder_id
+            || self.items != previous.items
+            || self.plan_sha256 != previous.plan_sha256
+        {
+            return false;
+        }
+        self == previous
+            || (!previous.pending
+                && self.pending
+                && self.confirmed_steps == previous.confirmed_steps)
+            || (previous.pending
+                && !self.pending
+                && self.confirmed_steps == previous.confirmed_steps + 1)
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    fn object(byte: &str) -> String {
+        format!("{}:{}", "1".repeat(16), byte.repeat(32))
+    }
+
+    pub(crate) fn fixture() -> ShortcutRemovalPlan {
+        ShortcutRemovalPlan::new(
+            ShortcutPlanIdentity {
+                artifact_sha256: "a".repeat(64),
+                manifest_sha256: "b".repeat(64),
+                trust_policy_sha256: "c".repeat(64),
+                user_sid_sha256: "d".repeat(64),
+                publication_root_id: object("1"),
+            },
+            "e".repeat(64),
+            object("4"),
+            vec![ShortcutRemovalItem {
+                intent: ShortcutIntent {
+                    action_id: "launch".to_owned(),
+                    name: "Turkuaz".to_owned(),
+                    desktop: true,
+                    executable_relative_path: "app.exe".to_owned(),
+                    target_sha256: "f".repeat(64),
+                    folder_object_id: object("2"),
+                },
+                recorded: ShortcutOutcome {
+                    object_id: object("3"),
+                    sha256: "a".repeat(64),
+                    size_bytes: 100,
+                },
+            }],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn removal_steps_are_ordered_and_cannot_skip_intent() {
+        let mut plan = fixture();
+        assert!(plan.confirm_next().is_err());
+        for step in [
+            ShortcutRemovalStep::Link(0),
+            ShortcutRemovalStep::QuarantinePayload,
+            ShortcutRemovalStep::RemoveInstalledState,
+            ShortcutRemovalStep::RemovePayload,
+            ShortcutRemovalStep::RemoveReceipt,
+        ] {
+            let before = plan.clone();
+            assert_eq!(plan.begin_next().unwrap(), step);
+            assert!(plan.follows(&before));
+            assert!(plan.begin_next().is_err());
+            let pending = plan.clone();
+            plan.confirm_next().unwrap();
+            assert!(plan.follows(&pending));
+            assert!(!plan.follows(&before));
+            assert!(!pending.follows(&plan));
+        }
+        assert!(plan.is_complete());
+        assert!(plan.begin_next().is_err());
+        let restored: ShortcutRemovalPlan =
+            serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+        assert_eq!(restored, plan);
+        assert!(restored.validate().is_ok());
+        let mut changed = restored;
+        changed.receipt_sha256 = "b".repeat(64);
+        assert!(changed.validate().is_err());
+    }
+}

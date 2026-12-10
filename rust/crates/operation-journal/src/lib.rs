@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.5
+// Version: 0.4.6
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -25,6 +25,8 @@ use uuid::Uuid;
 
 mod retention;
 mod shortcut_plan;
+mod shortcut_removal;
+pub use shortcut_removal::{ShortcutRemovalItem, ShortcutRemovalPlan, ShortcutRemovalStep};
 pub use retention::{RetentionCleanupPlan, RetentionFile, RetentionIdentity};
 pub use shortcut_plan::{
     ShortcutCreationPlan, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
@@ -111,6 +113,7 @@ pub struct JournalEntry {
     pub pending_prerequisite_id: Option<String>,
     pub retention_plan: Option<RetentionCleanupPlan>,
     pub shortcut_plan: Option<ShortcutCreationPlan>,
+    pub shortcut_removal_plan: Option<ShortcutRemovalPlan>,
 }
 
 #[derive(Debug, Clone)]
@@ -229,6 +232,7 @@ impl JsonOperationJournalRepository {
     /// @depends Tokio filesystem, JSON serialization, and unique temporary names.
     pub async fn save(&self, entry: &JournalEntry) -> Result<(), JournalError> {
         if entry.shortcut_plan.is_some()
+            || entry.shortcut_removal_plan.is_some()
             || entry.phase == InstallerOperationPhase::ApplyingIntegrations
             || self
                 .get(&entry.package_id)
@@ -265,6 +269,8 @@ impl JsonOperationJournalRepository {
                 "retention checkpoint requires a complete plan",
             ))?;
         validate_retention_entry(entry)?;
+        validate_shortcut_entry(entry)?;
+        validate_shortcut_removal_entry(entry)?;
         match self.get(&entry.package_id).await? {
             None if entry.phase == InstallerOperationPhase::Started => {}
             Some(previous)
@@ -364,6 +370,42 @@ impl JsonOperationJournalRepository {
         sync_directory(self.options.root_directory())
             .await
             .map_err(JournalError::Io)
+    }
+
+    /// @dev-id TIZ-SHORTCUT-REMOVE-JOURNAL-010
+    /// A removal starts directly in the reserved integration phase, before
+    /// the first irreversible mutation. Caller holds the package lock.
+    pub async fn save_shortcut_removal_checkpoint(
+        &self,
+        entry: &JournalEntry,
+    ) -> Result<(), JournalError> {
+        validate_shortcut_removal_entry(entry)?;
+        let plan = entry
+            .shortcut_removal_plan
+            .as_ref()
+            .ok_or(JournalError::InvalidEntry("shortcut removal plan missing"))?;
+        let permitted = match self.get(&entry.package_id).await? {
+            None => plan.confirmed_steps() == 0 && !plan.pending(),
+            Some(previous) => {
+                previous.operation == entry.operation
+                    && previous.phase == entry.phase
+                    && previous.operation_id == entry.operation_id
+                    && previous.version == entry.version
+                    && previous.target_path == entry.target_path
+                    && previous.started_at_utc == entry.started_at_utc
+                    && previous.updated_at_utc <= entry.updated_at_utc
+                    && previous
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .is_some_and(|old| plan.follows(old))
+            }
+        };
+        if !permitted {
+            return Err(JournalError::InvalidEntry(
+                "shortcut removal checkpoint conflicts with durable state",
+            ));
+        }
+        self.save_document(entry).await
     }
 
     async fn save_document(&self, entry: &JournalEntry) -> Result<(), JournalError> {
@@ -515,6 +557,8 @@ struct JournalDocument {
     retention_plan: Option<RetentionCleanupPlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shortcut_plan: Option<ShortcutCreationPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shortcut_removal_plan: Option<ShortcutRemovalPlan>,
 }
 
 impl JournalDocument {
@@ -532,6 +576,7 @@ impl JournalDocument {
             pending_prerequisite_id: entry.pending_prerequisite_id.clone(),
             retention_plan: entry.retention_plan.clone(),
             shortcut_plan: entry.shortcut_plan.clone(),
+            shortcut_removal_plan: entry.shortcut_removal_plan.clone(),
         }
     }
 
@@ -550,9 +595,11 @@ impl JournalDocument {
             pending_prerequisite_id: self.pending_prerequisite_id,
             retention_plan: self.retention_plan,
             shortcut_plan: self.shortcut_plan,
+            shortcut_removal_plan: self.shortcut_removal_plan,
         };
         validate_retention_entry(&entry)?;
         validate_shortcut_entry(&entry)?;
+        validate_shortcut_removal_entry(&entry)?;
         Ok(entry)
     }
 }
@@ -561,6 +608,7 @@ fn validate_shortcut_entry(entry: &JournalEntry) -> Result<(), JournalError> {
     if let Some(plan) = &entry.shortcut_plan {
         if entry.operation != InstallerOperationType::Install
             || entry.phase != InstallerOperationPhase::ApplyingIntegrations
+            || entry.shortcut_removal_plan.is_some()
             || entry.operation_id.is_nil()
             || entry.target_path.trim().is_empty()
             || entry.retention_plan.is_some()
@@ -572,6 +620,29 @@ fn validate_shortcut_entry(entry: &JournalEntry) -> Result<(), JournalError> {
         {
             return Err(JournalError::InvalidEntry(
                 "invalid shortcut journal identity",
+            ));
+        }
+        plan.validate()?;
+    }
+    Ok(())
+}
+
+fn validate_shortcut_removal_entry(entry: &JournalEntry) -> Result<(), JournalError> {
+    if let Some(plan) = &entry.shortcut_removal_plan {
+        if entry.operation != InstallerOperationType::Uninstall
+            || entry.phase != InstallerOperationPhase::ApplyingIntegrations
+            || entry.operation_id.is_nil()
+            || entry.target_path.trim().is_empty()
+            || entry.retention_plan.is_some()
+            || entry.shortcut_plan.is_some()
+            || entry.pending_prerequisite_id.is_some()
+            || entry.failure.is_some()
+            || entry.version.as_deref().is_none_or(|value| {
+                turkuaz_installer_domain::semantic_version::SemanticVersion::parse(value).is_err()
+            })
+        {
+            return Err(JournalError::InvalidEntry(
+                "invalid shortcut removal journal identity",
             ));
         }
         plan.validate()?;
@@ -679,6 +750,7 @@ mod tests {
             pending_prerequisite_id: None,
             retention_plan: None,
             shortcut_plan: None,
+            shortcut_removal_plan: None,
         }
     }
 
@@ -915,6 +987,61 @@ mod tests {
                 .await
                 .unwrap();
             assert!(repository.get(&stored.package_id).await.unwrap().is_none());
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shortcut_removal_journal_reserves_progress_and_rejects_legacy_writers() {
+        let root = temporary_directory();
+        let repository = JsonOperationJournalRepository::new(
+            JsonOperationJournalRepositoryOptions::new(&root).unwrap(),
+        );
+        block_on(async {
+            let mut entry = sample_entry("ci.shortcut-removal");
+            entry.operation = InstallerOperationType::Uninstall;
+            entry.phase = InstallerOperationPhase::ApplyingIntegrations;
+            entry.shortcut_removal_plan = Some(shortcut_removal::tests::fixture());
+            repository
+                .save_shortcut_removal_checkpoint(&entry)
+                .await
+                .unwrap();
+            assert!(repository.save(&entry).await.is_err());
+            assert!(repository.delete(&entry.package_id).await.is_err());
+            let initial = entry.clone();
+            let plan = entry.shortcut_removal_plan.as_mut().unwrap();
+            plan.begin_next().unwrap();
+            repository
+                .save_shortcut_removal_checkpoint(&entry)
+                .await
+                .unwrap();
+            let mut stored = repository.get(&entry.package_id).await.unwrap().unwrap();
+            assert!(stored.shortcut_removal_plan.as_ref().unwrap().pending());
+            assert!(
+                repository
+                    .save_shortcut_removal_checkpoint(&initial)
+                    .await
+                    .is_err()
+            );
+            stored
+                .shortcut_removal_plan
+                .as_mut()
+                .unwrap()
+                .confirm_next()
+                .unwrap();
+            repository
+                .save_shortcut_removal_checkpoint(&stored)
+                .await
+                .unwrap();
+            let mut stale = stored.clone();
+            stale.operation_id = Uuid::new_v4();
+            assert!(
+                repository
+                    .save_shortcut_removal_checkpoint(&stale)
+                    .await
+                    .is_err()
+            );
+            assert!(repository.delete(&entry.package_id).await.is_err());
         });
         std::fs::remove_dir_all(root).unwrap();
     }

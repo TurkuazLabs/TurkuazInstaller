@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.31
+Version: 0.2.32
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -259,3 +259,7 @@ The package engine reuses its existing Windows handle-disposition primitive. A s
 ## Installed shortcut ownership binding
 
 Successful candidate finalization now retains the exact receipt, user SID and artifact SHA-256 digests in the installed-state document before retiring the operation journal. Legacy plain state still decodes. Ordinary state overwrite/removal, update, repair, rollback and uninstall refuse a bound installation, and generic journal recovery cannot rewrite it. The Windows first-install acceptance fixture checks this binding and refusal, then exercises verified-handle removal for its own unique links instead of path-based deletion. State roundtrip and refusal tests cover the new persisted field. This deliberately does not yet implement transactional package uninstall: receipt provenance, durable removal progress and coordinated package/state retirement still need a dedicated lifecycle path. CI pending.
+
+## Reserved shortcut uninstall plan and durable progress
+
+A separate typed removal plan binds the independently established release/user/root identity, receipt digest and folder, and every exact recorded shortcut object. It orders link removal, payload quarantine, installed-state removal, quarantined payload removal and receipt removal. Each step requires a durable pending intent followed by a separately confirmed postcondition. The journal starts directly in ApplyingIntegrations for uninstall and refuses stale, skipped, conflicting or generic writes; normal recovery cannot delete it. Context methods persist before advancing memory. This is a transaction contract, not yet the destructive uninstall executor or its recovery/finalization implementation. The prior CI formatting diagnostic is applied. CI pending.

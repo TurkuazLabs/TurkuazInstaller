@@ -339,9 +339,8 @@ mod shortcut_state_tests {
     #[tokio::test]
     async fn shortcut_evidence_roundtrips_and_blocks_ordinary_state_loss() {
         let root = std::env::temp_dir().join(format!("ti-state-{}", Uuid::new_v4()));
-        let repo = JsonInstallStateRepository::new(
-            JsonInstallStateRepositoryOptions::new(&root).unwrap(),
-        );
+        let repo =
+            JsonInstallStateRepository::new(JsonInstallStateRepositoryOptions::new(&root).unwrap());
         let package = PackageId::parse("qa.shortcut-state").unwrap();
         let plain = InstalledPackageState::new(
             package.clone(),

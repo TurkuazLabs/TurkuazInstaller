@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_plan.rs
 // Amac: Ilk signed kisayol yayimlamasi icin kalici niyet ve sonuc kaniti
 // Modul - Rust Repository Contract
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Monoton action ilerlemesi, belirsiz kesinti ve receipt siniri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -61,11 +61,11 @@ fn invalid(message: &'static str) -> JournalError {
     JournalError::InvalidEntry(message)
 }
 
-fn valid_digest(value: &str) -> bool {
+pub(super) fn valid_digest(value: &str) -> bool {
     ArtifactDigest::parse_sha256(value).is_ok_and(|digest| digest.as_str() == value)
 }
 
-fn valid_object(value: &str) -> bool {
+pub(super) fn valid_object(value: &str) -> bool {
     let Some((volume, object)) = value.split_once(':') else {
         return false;
     };
