@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin mutation oncesi dogrulama
 // Modul - Rust Windows Service
-// Version: 0.1.7
+// Version: 0.1.8
 // Aciklama: Verified artifact, installed state, receipt ve live link evidence
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -12,6 +12,7 @@ use turkuaz_installer_domain::{
     artifact_digest::ArtifactDigest,
     integrations::{WindowsShortcutIntegration, WindowsShortcutLocation},
     release::PackageRelease,
+    state::{InstalledPackageState, InstalledShortcutEvidence},
 };
 use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJournalError};
 use turkuaz_installer_operation_journal::{
@@ -163,7 +164,8 @@ impl InstallWorkflow {
     /// Rebuild the signed evidence under the same package lock; persist
     /// every removal and publication intent before invoking its adapter.
     /// Replaces the receipt after binding the exact replacement digest.
-    /// Stops before activation. Interrupted transfers remain
+    /// Completes activation and bound installed-state commit on the
+    /// uninterrupted path. Interrupted transfers remain
     /// reserved and require dedicated recovery; never infer ownership.
     pub async fn transfer_prepared_shortcut_maintenance_candidate(
         &self,
@@ -785,6 +787,94 @@ impl InstallWorkflow {
                         .checkpoint_shortcut_maintenance_required(plan.clone())
                         .await
                         .map_err(InstallWorkflowError::Journal)?;
+                    if plan.begin_next().map_err(journal_error)?
+                        != MaintenanceStep::ActivatePayload
+                    {
+                        return Err(invalid("unexpected maintenance activation step"));
+                    }
+                    context
+                        .checkpoint_shortcut_maintenance_required(plan.clone())
+                        .await
+                        .map_err(InstallWorkflowError::Journal)?;
+                    let activated = self
+                        .options
+                        .deployment
+                        .activate_maintenance_publication(&stage, &publication)
+                        .map_err(InstallWorkflowError::Activation)?;
+                    if activated.directory() != publication.directory()
+                        || activated.version() != desired_release.version()
+                        || current_user_sid_sha256().map_err(InstallWorkflowError::Package)?
+                            != user
+                    {
+                        return Err(invalid("maintenance activation result changed"));
+                    }
+                    plan.confirm_next(MaintenanceEvidence::VerifiedPostcondition)
+                        .map_err(journal_error)?;
+                    context
+                        .checkpoint_shortcut_maintenance_required(plan.clone())
+                        .await
+                        .map_err(InstallWorkflowError::Journal)?;
+                    let user_digest = ArtifactDigest::parse_sha256(&user)
+                        .map_err(|_| invalid("maintenance user digest invalid"))?;
+                    let replacement_state = InstalledPackageState::new(
+                        package.clone(),
+                        desired_release.version().clone(),
+                        desired_release.channel(),
+                        target_path,
+                    )
+                    .with_shortcut_evidence(InstalledShortcutEvidence::new(
+                        expected_digest,
+                        user_digest,
+                        desired_release.artifact().digest().clone(),
+                    ));
+                    if plan.begin_next().map_err(journal_error)?
+                        != MaintenanceStep::CommitInstalledState
+                    {
+                        return Err(invalid("unexpected maintenance state commit step"));
+                    }
+                    context
+                        .checkpoint_shortcut_maintenance_required(plan.clone())
+                        .await
+                        .map_err(InstallWorkflowError::Journal)?;
+                    self.options
+                        .state
+                        .replace_bound_shortcut_state(&state, &replacement_state)
+                        .await
+                        .map_err(InstallWorkflowError::State)?;
+                    if self
+                        .options
+                        .deployment
+                        .current(package)
+                        .map_err(InstallWorkflowError::Activation)?
+                        .as_ref()
+                        != Some(&activated)
+                        || self
+                            .options
+                            .state
+                            .get(package)
+                            .await
+                            .map_err(InstallWorkflowError::State)?
+                            .as_ref()
+                            != Some(&replacement_state)
+                        || current_user_sid_sha256().map_err(InstallWorkflowError::Package)?
+                            != user
+                    {
+                        return Err(invalid("maintenance committed state changed"));
+                    }
+                    plan.confirm_next(MaintenanceEvidence::VerifiedPostcondition)
+                        .map_err(journal_error)?;
+                    context
+                        .checkpoint_shortcut_maintenance_required(plan)
+                        .await
+                        .map_err(InstallWorkflowError::Journal)?;
+                    journal
+                        .finish_shortcut_maintenance_checkpoint(context.entry(), &readback)
+                        .await
+                        .map_err(|error| {
+                            InstallWorkflowError::CommittedJournalCleanup(
+                                RequiredJournalError::Storage(error),
+                            )
+                        })?;
                     drop(new_receipt);
                     drop(published_links);
                 }

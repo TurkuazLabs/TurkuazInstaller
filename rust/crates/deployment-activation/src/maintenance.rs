@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/maintenance.rs
 // Amac: Etkin deployment'i degistirmeden yeni surumu hazirlamak
 // Modul - Rust Service
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Operation ID ile bagli immutable yayin ve tam payload denetimi
 // Bagimli Oldugu Katman: Service | Infrastructure | Security
 
@@ -15,7 +15,8 @@ use turkuaz_installer_package_engine::PackageStage;
 use uuid::Uuid;
 
 use super::{
-    ActiveDeployment, DeploymentActivationError, VersionedDeploymentStore, copy_payload, integrity,
+    ActiveDeployment, ActiveDeploymentDocument, DeploymentActivationError, VersionedDeploymentStore,
+    copy_payload, integrity, write_active_document,
 };
 
 /// Observation of a separately prepared candidate. Not an authorization
@@ -116,6 +117,66 @@ impl VersionedDeploymentStore {
             entry_point: stage.entry_point().map(str::to_owned),
             previous_active: expected.clone(),
         })
+    }
+
+    /// @dev-id TIZ-DEPLOY-MAINTENANCE-ACTIVATE-010
+    /// Caller holds the package lock, the verified target and root guards,
+    /// and has durably reserved activation after receipt replacement.
+    /// Reverify the independent stage and exact active snapshot before
+    /// atomically switching the pointer. Never delete either publication.
+    pub fn activate_maintenance_publication(
+        &self,
+        stage: &PackageStage,
+        prepared: &PreparedMaintenancePublication,
+    ) -> Result<ActiveDeployment, DeploymentActivationError> {
+        let verified = self.verify_maintenance_publication(
+            stage,
+            prepared.previous_active(),
+            prepared.operation_id(),
+        )?;
+        if &verified != prepared {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+        }
+        let package = stage.package_id();
+        let old = prepared.previous_active();
+        let active = if old.version() == prepared.version() {
+            // Repair retains the existing rollback pointer rather than
+            // turning the damaged same-version publication into a rollback.
+            let document = ActiveDeploymentDocument {
+                package_id: package.to_string(),
+                version: prepared.version().to_string(),
+                directory_key: Some(format!("maintenance-{}", prepared.operation_id())),
+                previous_version: old.previous_version().map(ToString::to_string),
+                previous_directory_key: old.previous_directory().and_then(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .map(str::to_owned)
+                }),
+                entry_point: prepared.entry_point().map(str::to_owned),
+                previous_entry_point: old.previous_entry_point().map(str::to_owned),
+            };
+            write_active_document(&self.package_root(package), &document)?;
+            ActiveDeployment {
+                package_id: package.clone(),
+                version: prepared.version().clone(),
+                directory: prepared.directory().to_path_buf(),
+                previous_version: old.previous_version().cloned(),
+                previous_directory: old.previous_directory().map(Path::to_path_buf),
+                entry_point: prepared.entry_point().map(str::to_owned),
+                previous_entry_point: old.previous_entry_point().map(str::to_owned),
+            }
+        } else {
+            self.activate_published(
+                package,
+                prepared.version(),
+                prepared.directory(),
+                prepared.entry_point().map(str::to_owned),
+            )?
+        };
+        if self.current(package)?.as_ref() != Some(&active) {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+        }
+        Ok(active)
     }
 
     fn check_maintenance_source(

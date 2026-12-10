@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-state-store/src/lib.rs
 // Amac: Kurulu package state kayitlarini kalici JSON dosyalarinda yonetmek
 // Modul - Rust Library
-// Version: 0.3.3
+// Version: 0.3.4
 // Aciklama: Bounded okuma, deterministik listeleme ve atomik state guncellemesi saglar
 // Bagimli Oldugu Katman: Repo
 
@@ -202,6 +202,66 @@ impl JsonInstallStateRepository {
                 ));
             }
         }
+        self.write_state_document(state).await
+    }
+
+    /// @dev-id TIZ-STATE-SHORTCUT-MAINTENANCE-010
+    /// Caller holds the package lock and independently verifies the signed
+    /// releases, active publication, new receipt and durable commit intent.
+    /// Ordinary save/delete remain blocked for changed shortcut-bound state.
+    pub async fn replace_bound_shortcut_state(
+        &self,
+        expected: &InstalledPackageState,
+        replacement: &InstalledPackageState,
+    ) -> Result<(), InstallStateStoreError> {
+        let old = expected
+            .shortcut_evidence()
+            .ok_or(InstallStateStoreError::InvalidState(
+                "maintenance old shortcut binding missing",
+            ))?;
+        let new = replacement
+            .shortcut_evidence()
+            .ok_or(InstallStateStoreError::InvalidState(
+                "maintenance new shortcut binding missing",
+            ))?;
+        if expected.package_id() != replacement.package_id()
+            || expected.channel() != replacement.channel()
+            || expected.target_path() != replacement.target_path()
+            || old.user_sid_sha256() != new.user_sid_sha256()
+            || old.receipt_sha256() == new.receipt_sha256()
+            || replacement
+                .version()
+                .compare_precedence(expected.version())
+                .is_lt()
+            || (replacement
+                .version()
+                .compare_precedence(expected.version())
+                .is_eq()
+                && (replacement.version() != expected.version()
+                    || old.artifact_sha256() != new.artifact_sha256()))
+            || self
+                .get_shortcut_removal_anchor(expected.package_id())
+                .await?
+                .is_some()
+            || self.get(expected.package_id()).await?.as_ref() != Some(expected)
+        {
+            return Err(InstallStateStoreError::InvalidState(
+                "shortcut maintenance state transition refused",
+            ));
+        }
+        self.write_state_document(replacement).await?;
+        if self.get(replacement.package_id()).await?.as_ref() != Some(replacement) {
+            return Err(InstallStateStoreError::InvalidState(
+                "shortcut maintenance state readback mismatch",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn write_state_document(
+        &self,
+        state: &InstalledPackageState,
+    ) -> Result<(), InstallStateStoreError> {
         fs::create_dir_all(self.options.root_directory())
             .await
             .map_err(InstallStateStoreError::Io)?;

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.35
+// Version: 0.1.36
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1433,23 +1433,31 @@ mod tests {
                     .await
                     .unwrap();
                 let transferred_plan = transferred.shortcut_maintenance_plan.as_ref().unwrap();
-                let durable = journal.get(&package).await.unwrap().unwrap();
-                assert_eq!(durable.operation_id, transferred.operation_id);
-                assert_eq!(
-                    durable.shortcut_maintenance_plan.as_ref(),
-                    Some(transferred_plan)
-                );
+                assert!(journal.get(&package).await.unwrap().is_none());
+                assert!(transferred_plan.is_complete());
                 assert_eq!(transferred_plan.new_links().len(), actions.len());
                 assert_eq!(transferred.operation_id, entry.operation_id);
-                assert_eq!(transferred_plan.confirmed_steps(), 2 + 2 * actions.len());
+                assert_eq!(transferred_plan.confirmed_steps(), 4 + 2 * actions.len());
                 assert!(!transferred_plan.pending());
                 assert!(transferred_plan.replacement_receipt_sha256().is_some());
                 assert_ne!(
                     transferred_plan.replacement_receipt_sha256(),
                     Some(binding.receipt_sha256().as_str())
                 );
-                assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
-                assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
+                let updated_state = state.get(&package).await.unwrap().unwrap();
+                let updated_active = deployment.current(&package).unwrap().unwrap();
+                assert_eq!(updated_state.version(), next_release.version());
+                assert_eq!(updated_active.version(), next_release.version());
+                assert_eq!(updated_active.directory(), candidate.as_path());
+                assert_eq!(updated_active.previous_directory(), Some(active.directory()));
+                let updated_binding = updated_state.shortcut_evidence().unwrap();
+                assert_eq!(updated_binding.artifact_sha256(), next_descriptor.digest());
+                assert_eq!(updated_binding.user_sid_sha256(), binding.user_sid_sha256());
+                assert_eq!(
+                    Some(updated_binding.receipt_sha256().as_str()),
+                    transferred_plan.replacement_receipt_sha256()
+                );
+                assert!(active.directory().is_dir());
                 let replacement_bytes =
                     fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
                         .unwrap();
@@ -1489,7 +1497,7 @@ mod tests {
                 );
                 // Test-only teardown: remove exact newly published links by handle,
                 // then dispose the isolated temporary repository as a whole.
-                // Never retire the unfinished journal using production APIs.
+                // The completed journal was already retired by the workflow.
                 use turkuaz_installer_package_engine::{
                     pin_current_user_shortcut_folder, prepare_recorded_shortcut_removal,
                 };

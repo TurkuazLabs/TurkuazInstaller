@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.51
+Version: 0.2.52
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -339,3 +339,7 @@ The maintenance transfer now constructs the new canonical receipt from fresh pin
 ## Draft receipt replacement boundary
 
 After persisting the replacement digest, the Windows transfer now verifies the replacement document, acquires the old receipt by exact digest and DELETE handle, writes and syncs a distinct staged document, reopens and verifies its identity and bytes, disposes only the old handle, then publishes without replacement and pins the resulting exact document. The new receipt outcome is persisted before activation. A failed stage leaves the old receipt unchanged; a failure after removal may leave a missing receipt and pending intent. This is not atomic replacement, and dedicated recovery of that boundary is still required. The existing acceptance fixture checks the replacement digest, desired release decoding, rejection under the old release and exact new link ownership. Neither active.json nor installed state is changed. CI pending for this detached draft.
+
+## Draft uninterrupted maintenance activation and state commit
+
+After new receipt confirmation, the same locked maintenance candidate persists activation intent, re-verifies the operation-scoped publication against independently staged bytes and atomically changes the active record using the existing deployment writer. Forward updates retain the old active version as previous; repair retains the existing previous pointer. A dedicated bound-state transition requires exact old state, same package/channel/target/user, a different receipt, no removal anchor and forward or exact same-artifact repair. The workflow persists commit intent, writes and rereads state, checks active record and user, confirms completion and retires the exact journal against verified receipt bytes. The Windows fixture checks the new active and bound state plus retained old payload and journal retirement. No interrupted link/receipt/activation/state recovery, post-update uninstall or production signed CLI wiring is implemented yet. This draft is untested and not attached to the active branch.
