@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/rust-migration.yml
 # Amac: Asamali Rust gecisindeki kodu release olusturmadan derleme seviyesinde dogrulamak
 # Modul - GitHub Actions YAML
-# Version: 0.3.20
+# Version: 0.3.21
 # Aciklama: RC artifact icindeki scriptlerin kaynak/hash ve bozulma reddi testleri
 # Bagimli Oldugu Katman: Tool | Repo
 
@@ -189,6 +189,8 @@ jobs:
           cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-package-engine --release shortcut_receipt::tests
           if ($LASTEXITCODE -ne 0) { throw 'Shortcut receipt tests failed.' }
           cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-package-engine --release windows_shortcut_folders::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Shortcut folder tests failed.' }
+          cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-install-workflow --release shortcut_completion::tests
 
       # @dev-id TI-WIN-BROWSER-CLEANUP-CI-001
       - name: Test typed Native Messaging cleanup boundaries

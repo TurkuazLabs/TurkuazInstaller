@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/shortcut_receipt.rs
 // Amac: Signed Windows kisayol kayitlarini release ve manifest action ile baglamak
 // Modul - Rust Package Evidence
-// Version: 0.1.4
+// Version: 0.1.5
 // Aciklama: Bounded JSON ve salt okunur mevcut durum siniflandirmasi
 // Bagimli Oldugu Katman: Service | Security
 
@@ -466,6 +466,7 @@ pub struct PinnedShortcutObservation {
     action: WindowsShortcutIntegration,
     observation: ShortcutObservation,
     object_id: String,
+    folder_object_id: String,
     _file: std::fs::File,
     _directories: std::collections::HashMap<std::path::PathBuf, std::fs::File>,
 }
@@ -478,6 +479,10 @@ impl PinnedShortcutObservation {
 
     pub fn object_id(&self) -> &str {
         &self.object_id
+    }
+
+    pub fn folder_object_id(&self) -> &str {
+        &self.folder_object_id
     }
 
     /// Bind observed object identity to the logical manifest action.
@@ -545,6 +550,12 @@ pub fn pin_shortcut_observation(
     }
     let mut directories = HashMap::new();
     pin_retention_ancestors(known_folder, &mut directories)?;
+    let folder = directories
+        .get(known_folder)
+        .ok_or(PackageEngineError::InvalidPackage(
+            "shortcut folder pin missing",
+        ))?;
+    let folder_object_id = windows_file_identity(folder)?;
     let destination = known_folder.join(format!("{}.lnk", action.name()));
     let mut file = match fs::OpenOptions::new()
         .read(true)
@@ -585,6 +596,7 @@ pub fn pin_shortcut_observation(
             sha256: format!("{:x}", digest.finalize()),
         },
         object_id,
+        folder_object_id,
         _file: file,
         _directories: directories,
     }))

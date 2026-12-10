@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.20
+Version: 0.2.21
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -211,3 +211,7 @@ CI #48395399667 (de902c8) passed Linux and all Windows functional test steps, in
 ## Initial shortcut completion consistency (issue #64)
 
 The install-workflow service compares a completed initial-install journal against the independently re-established identity, verified release policy, decoded receipt, target evidence and every confirmed link object ID, digest and size. Pending plans, different user identity, missing executable evidence and legacy byte-only receipts are rejected. This remains read-only: the signed runtime gate, recovery refusal and journal retention remain unchanged. The caller must establish live guards and signed provenance; this is not Windows mutation or lifecycle acceptance. New regression tests await CI.
+
+## Windows live shortcut completion evidence
+
+The existing read-only shortcut pin now captures the exact parent folder object identity from its retained handle. The workflow completion checker reopens the current user's logical Known Folder links, compares the pinned folder ID, link ID, digest, size and receipt entry, and returns the guards together with the checked receipt. Missing or replaced objects are refused. A Windows temporary-directory regression tests retained handles and identical-byte replacement; the existing Windows CI integration evidence step explicitly runs the workflow completion suite. No journal clearing, shortcut mutation, lifecycle bypass or publisher trust assertion is added. CI pending.
