@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_completion.rs
 // Amac: Signed kisayol journal sonucunu receipt ve release ile eslestirmek
 // Modul - Rust Service
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Salt okunur tamamlanma kaniti; mutation ve journal silme yetkisi vermez
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -100,7 +100,8 @@ fn verify_live_objects(
         Option<turkuaz_installer_package_engine::PinnedShortcutObservation>,
         turkuaz_installer_package_engine::PackageEngineError,
     >,
-) -> Result<Vec<turkuaz_installer_package_engine::PinnedShortcutObservation>, ShortcutReceiptError> {
+) -> Result<Vec<turkuaz_installer_package_engine::PinnedShortcutObservation>, ShortcutReceiptError>
+{
     use turkuaz_installer_package_engine::ShortcutStatus;
 
     if !plan.is_complete() {
@@ -211,7 +212,8 @@ mod tests {
         use std::fs;
         use turkuaz_installer_package_engine::pin_shortcut_observation;
 
-        let root = std::env::temp_dir().join(format!("shortcut-completion-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("shortcut-completion-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         let action = WindowsShortcutIntegration::new(
             "launch",

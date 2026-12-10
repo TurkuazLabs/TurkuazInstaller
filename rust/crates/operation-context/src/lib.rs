@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-context/src/lib.rs
 // Amac: Installer operation journal checkpoint yasam dongusunu koordine etmek
 // Modul - Rust Library
-// Version: 0.3.0
+// Version: 0.3.1
 // Aciklama: Typed workflow phase ve reboot resume sozlesmesini uygular
 // Bagimli Oldugu Katman: Service
 
@@ -13,7 +13,7 @@ use turkuaz_installer_domain::{
     package_id::PackageId,
 };
 use turkuaz_installer_operation_journal::{
-    JournalEntry, JournalError, JsonOperationJournalRepository,
+    JournalEntry, JournalError, JsonOperationJournalRepository, ShortcutCreationPlan,
 };
 use uuid::Uuid;
 
@@ -155,6 +155,28 @@ impl InstallerOperationContext {
         next.updated_at_utc = OffsetDateTime::now_utc();
         next.failure = None;
         self.persist_required(&next).await?;
+        self.entry = next;
+        Ok(())
+    }
+
+    /// @dev-id TIZ-OP-CONTEXT-SHORTCUT-010
+    /// Caller holds the package lock. Persist one validated integration
+    /// checkpoint before advancing the in-memory context. The journal enforces
+    /// initial-install identity, intent/outcome order and immutable plan data.
+    pub async fn checkpoint_shortcuts_required(
+        &mut self,
+        plan: ShortcutCreationPlan,
+    ) -> Result<(), RequiredJournalError> {
+        let mut next = self.entry.clone();
+        next.phase = InstallerOperationPhase::ApplyingIntegrations;
+        next.updated_at_utc = OffsetDateTime::now_utc();
+        next.shortcut_plan = Some(plan);
+        self.journal
+            .as_ref()
+            .ok_or(RequiredJournalError::MissingRepository)?
+            .save_shortcut_checkpoint(&next)
+            .await
+            .map_err(RequiredJournalError::Storage)?;
         self.entry = next;
         Ok(())
     }
@@ -393,6 +415,97 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
+            fs::remove_dir_all(root).unwrap();
+        });
+    }
+
+    #[test]
+    fn shortcut_checkpoints_preserve_durable_intent_and_block_generic_completion() {
+        use turkuaz_installer_operation_journal::{
+            ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
+        };
+
+        block_on(async {
+            let (root, repo) = fixture();
+            let mut context = start(Some(repo.clone())).await.unwrap();
+            let object = |value: &str| format!("{}:{}", "1".repeat(16), value.repeat(32));
+            let mut plan = ShortcutCreationPlan::new(
+                ShortcutPlanIdentity {
+                    artifact_sha256: "a".repeat(64),
+                    manifest_sha256: "b".repeat(64),
+                    trust_policy_sha256: "c".repeat(64),
+                    user_sid_sha256: "d".repeat(64),
+                    publication_root_id: object("1"),
+                },
+                vec![ShortcutIntent {
+                    action_id: "launch".to_owned(),
+                    name: "Turkuaz".to_owned(),
+                    desktop: true,
+                    executable_relative_path: "app.exe".to_owned(),
+                    target_sha256: "e".repeat(64),
+                    folder_object_id: object("2"),
+                }],
+            )
+            .unwrap();
+            assert!(
+                context
+                    .checkpoint_shortcuts_required(plan.clone())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(context.entry().phase, InstallerOperationPhase::Started);
+            context
+                .checkpoint_required(InstallerOperationPhase::Applying)
+                .await
+                .unwrap();
+            context
+                .checkpoint_shortcuts_required(plan.clone())
+                .await
+                .unwrap();
+            plan.begin_next().unwrap();
+            context
+                .checkpoint_shortcuts_required(plan.clone())
+                .await
+                .unwrap();
+            let pending = plan.clone();
+            plan.confirm_next(ShortcutOutcome {
+                object_id: object("3"),
+                sha256: "f".repeat(64),
+                size_bytes: 100,
+            })
+            .unwrap();
+
+            let path = root.join("ci.journal.json");
+            let saved = root.join("saved.json");
+            fs::rename(&path, &saved).unwrap();
+            fs::create_dir(&path).unwrap();
+            assert!(
+                context
+                    .checkpoint_shortcuts_required(plan.clone())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(context.entry().shortcut_plan.as_ref(), Some(&pending));
+            fs::remove_dir(&path).unwrap();
+            fs::rename(saved, path).unwrap();
+            context
+                .checkpoint_shortcuts_required(plan.clone())
+                .await
+                .unwrap();
+            assert!(context.complete_required().await.is_err());
+            assert!(
+                context
+                    .checkpoint_shortcuts_required(pending)
+                    .await
+                    .is_err()
+            );
+            let durable = repo
+                .get(&context.entry().package_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(durable.shortcut_plan.as_ref(), Some(&plan));
+            assert_eq!(context.entry().shortcut_plan.as_ref(), Some(&plan));
             fs::remove_dir_all(root).unwrap();
         });
     }
