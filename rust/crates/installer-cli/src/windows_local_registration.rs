@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_local_registration.rs
 // Amac: Imzasiz yerel kurulum icin Windows uygulama kaydi ve sahiplik dosyasi
 // Modul - Rust Windows Lifecycle Adapter
-// Version: 0.1.25
+// Version: 0.1.26
 // Aciklama: Windows kaldirici kaydi, UTF-16 ve file-handle tabanli kisayol silme
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1653,6 +1653,10 @@ mod tests {
         )
         .expect("Start menu shortcut with Desktop opted out");
         assert_eq!(shortcut_report.created.len(), 1);
+        // Capture identity immediately after publication. A second staging
+        // hard link must never reach the registration writer.
+        let published_identity = shortcut_file_identity(&shortcut_report.created[0])
+            .expect("published Start menu link has exactly one filesystem link");
 
         let source = std::env::current_exe().expect("test exe");
         let warnings = register_local_install(
@@ -1674,6 +1678,18 @@ mod tests {
         let manifest = root.join(format!("{name}.json"));
         let record = read_registration(&manifest).expect("registered identity");
         assert_eq!(record.shortcuts.len(), 2, "application and uninstall links");
+        let application_link = record
+            .shortcuts
+            .iter()
+            .find(|shortcut| shortcut.path == shortcut_report.created[0])
+            .expect("registered application link");
+        assert_eq!(
+            shortcut_file_identity(&application_link.path).unwrap(),
+            published_identity
+        );
+        for shortcut in &record.shortcuts {
+            shortcut_file_identity(&shortcut.path).expect("single-link registered shortcut");
+        }
         let desktop_link = known_folder(&FOLDERID_Desktop)
             .expect("Desktop")
             .join(format!("{display_name}.lnk"));

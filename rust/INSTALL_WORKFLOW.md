@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.33
+Version: 0.2.34
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -267,3 +267,7 @@ A separate typed removal plan binds the independently established release/user/r
 ## Journaled removal of exact current-user link objects
 
 The first-install lifecycle acceptance now exercises the real link-removal portion of the dedicated uninstall candidate. Under the package lock it verifies installed version, artifact and user binding, active inventory and independent executable guards. It opens the bounded receipt without write/delete sharing, checks its digest against installed state and rejects hard links. All recorded shortcuts are prepared before any link mutation. Each removal persists a pending intent, disposes only a verified handle, checks absence and confirms the step. A changed receipt fails before journal creation. The candidate deliberately returns with the reserved journal at QuarantinePayload; payload, installed state and receipt remain, and ordinary recovery cannot retire this record. No production entry point is enabled. The fixture checks these postconditions. CI pending.
+
+## Windows local shortcut publication regression repair
+
+CI #48613869153 passed the real signed first-install and journaled link-removal acceptance but failed the local registration Desktop opt-out case because an owned shortcut did not satisfy the single-link check. The former local publication path created a hard link and relied on best-effort staging deletion. The local ShellLink adapter now releases COM references and uses MoveFileExW with write-through, without REPLACE_EXISTING or COPY_ALLOWED. A successful move leaves no second staging name. Tests cover collision preservation, single-link object observation and immediate registry ownership capture. This addresses a plausible cause of the reported failure; repeat Windows CI is required to establish the actual fix. Both exact formatting diagnostics from that run were applied. No removal of package payload/state/receipt was enabled, and no ownership checks were relaxed.

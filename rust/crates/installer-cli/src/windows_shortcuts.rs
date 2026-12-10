@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.19
+// Version: 0.1.20
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -17,6 +17,7 @@ use crate::windows_install_scope::{InstallScope, known_folder};
 
 use windows::{
     Win32::{
+        Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW},
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
             CoUninitialize, IPersistFile,
@@ -235,6 +236,24 @@ impl Drop for TemporaryShortcut {
     }
 }
 
+/// Publish a same-directory staging file with no overwrite and no copy fallback.
+/// The staged path disappears as part of the successful move, rather than
+/// requiring a best-effort second hard-link cleanup before ownership capture.
+fn publish_local_staged_shortcut(staged: &Path, destination: &Path) -> Result<(), String> {
+    let source_w = wide(staged.as_os_str());
+    let destination_w = wide(destination.as_os_str());
+    // SAFETY: both path buffers are NUL-terminated and live for the call.
+    // Neither REPLACE_EXISTING nor COPY_ALLOWED is supplied.
+    unsafe {
+        MoveFileExW(
+            PCWSTR(source_w.as_ptr()),
+            PCWSTR(destination_w.as_ptr()),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    }
+    .map_err(|error| format!("Kısayol güvenli yayımlanamadı: {error}"))
+}
+
 /// @dev-id BRK-WIN-SHORTCUT-002
 /// @purpose Persist a shell link and atomically publish it only if no
 /// existing shortcut occupies the requested path.
@@ -347,10 +366,11 @@ fn create_link_file_inner(
         return Ok(Some(observed));
     }
 
-    // NTFS hard link publication is no-clobber. Do not fall back to a rename
-    // that could overwrite an unrelated shortcut.
-    fs::hard_link(&staged, destination)
-        .map_err(|e| format!("Kısayol güvenli yayımlanamadı: {e}"))?;
+    // Release the COM object before moving its staged file.
+    drop(persist);
+    drop(link);
+    publish_local_staged_shortcut(&staged, destination)?;
+    cleanup.0 = None;
     notify_shell_created(destination);
     Ok(None)
 }
@@ -607,6 +627,43 @@ mod tests {
         assert!(create_link_file(&exe, &link, "Test", None, None).is_err());
         assert_eq!(fs::read(&link).expect("unchanged"), bytes);
         fs::remove_dir_all(&root).expect("fixture cleanup");
+    }
+
+    #[test]
+    fn local_staging_move_is_no_clobber_and_leaves_no_second_link() {
+        use turkuaz_installer_domain::integrations::{
+            WindowsShortcutIntegration, WindowsShortcutLocation,
+        };
+        use turkuaz_installer_package_engine::pin_shortcut_observation;
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("ti-local-link-move-{nonce}"));
+        fs::create_dir(&root).unwrap();
+        let staged = root.join("staged.lnk");
+        let destination = root.join("Turkuaz.lnk");
+        fs::write(&staged, b"fixture link").unwrap();
+        fs::write(&destination, b"foreign link").unwrap();
+        assert!(publish_local_staged_shortcut(&staged, &destination).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"foreign link");
+        assert_eq!(fs::read(&staged).unwrap(), b"fixture link");
+        fs::remove_file(&destination).unwrap();
+        publish_local_staged_shortcut(&staged, &destination).unwrap();
+        assert!(!staged.exists());
+        let action = WindowsShortcutIntegration::new(
+            "launch",
+            "Turkuaz",
+            WindowsShortcutLocation::Desktop,
+            "App.exe",
+        )
+        .unwrap();
+        // The engine rejects reparse points and multiple hard links.
+        let observation = pin_shortcut_observation(&root, &action).unwrap().unwrap();
+        assert_eq!(observation.observation().size_bytes, 12);
+        drop(observation);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -919,9 +976,10 @@ mod tests {
         };
         use turkuaz_installer_operation_lock::FileOperationLockOptions;
         use turkuaz_installer_package_engine::{
-            IntegrationTargetEvidence, PackageExtractionLimits, ShortcutReceipt, ShortcutReceiptError,
-            ShortcutStatus, build_full_package_with_entry_point, pin_current_user_shortcut,
-            pin_published_integration_target, pin_shortcut_folder, resolve_current_user_shortcut_folder,
+            IntegrationTargetEvidence, PackageExtractionLimits, ShortcutReceipt,
+            ShortcutReceiptError, ShortcutStatus, build_full_package_with_entry_point,
+            pin_current_user_shortcut, pin_published_integration_target, pin_shortcut_folder,
+            resolve_current_user_shortcut_folder,
         };
 
         let nonce = SystemTime::now()
