@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin sirali islem kontrati
 // Modul - Rust Repository Contract
-// Version: 0.1.4
+// Version: 0.1.5
 // Aciklama: Eski sahiplik, yeni release, payload ve sonuc kanitlarini baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -142,6 +142,32 @@ impl ShortcutMaintenancePlan {
         self.old_version == self.desired.version
     }
 
+    pub fn replacement_receipt_sha256(&self) -> Option<&str> {
+        self.new_receipt_sha256.as_deref()
+    }
+
+    /// Bind the exact canonical receipt bytes before the old receipt can
+    /// be removed. The caller persists this pending intent before mutation.
+    pub fn begin_receipt_replacement(&mut self, bytes: &[u8]) -> Result<(), JournalError> {
+        if bytes.is_empty() || bytes.len() > 128 * 1024 {
+            return Err(invalid("invalid maintenance receipt size"));
+        }
+        self.begin_receipt_digest(format!("{:x}", Sha256::digest(bytes)))
+    }
+
+    fn begin_receipt_digest(&mut self, digest: String) -> Result<(), JournalError> {
+        self.validate()?;
+        if self.pending || self.next_step() != Some(MaintenanceStep::ReplaceReceipt) {
+            return Err(invalid("maintenance receipt intent is out of order"));
+        }
+        let mut candidate = self.clone();
+        candidate.pending = true;
+        candidate.new_receipt_sha256 = Some(digest);
+        candidate.validate()?;
+        *self = candidate;
+        Ok(())
+    }
+
     pub fn verify_replacement_receipt(&self, bytes: &[u8]) -> Result<(), JournalError> {
         if bytes.is_empty() || bytes.len() > 128 * 1024 {
             return Err(invalid("invalid maintenance receipt size"));
@@ -161,6 +187,11 @@ impl ShortcutMaintenancePlan {
         }
         let mut expected = previous.clone();
         if !previous.pending() {
+            if previous.next_step() == Some(MaintenanceStep::ReplaceReceipt) {
+                return self.new_receipt_sha256.clone().is_some_and(|digest| {
+                    expected.begin_receipt_digest(digest).is_ok() && expected == *self
+                });
+            }
             return expected.begin_next().is_ok() && expected == *self;
         }
         let evidence = match previous.next_step() {
@@ -225,6 +256,9 @@ impl ShortcutMaintenancePlan {
         let step = self
             .next_step()
             .ok_or(invalid("maintenance is already complete"))?;
+        if step == MaintenanceStep::ReplaceReceipt {
+            return Err(invalid("maintenance receipt requires a bound intent"));
+        }
         self.pending = true;
         Ok(step)
     }
@@ -246,7 +280,9 @@ impl ShortcutMaintenancePlan {
                 candidate.new_links.push(link);
             }
             (Some(MaintenanceStep::ReplaceReceipt), MaintenanceEvidence::ReceiptDigest(digest)) => {
-                candidate.new_receipt_sha256 = Some(digest);
+                if self.new_receipt_sha256.as_deref() != Some(digest.as_str()) {
+                    return Err(invalid("maintenance receipt confirmation differs from intent"));
+                }
             }
             (
                 Some(
@@ -309,7 +345,8 @@ impl ShortcutMaintenancePlan {
             || self.new_links.len()
                 != (self.confirmed_steps.saturating_sub(1) / 2).min(self.desired_actions.len())
             || self.new_receipt_sha256.is_some()
-                != (self.confirmed_steps >= self.desired_actions.len() * 2 + 2)
+                != (self.confirmed_steps >= self.desired_actions.len() * 2 + 2
+                    || (self.pending && self.next_step() == Some(MaintenanceStep::ReplaceReceipt)))
         {
             return Err(invalid("maintenance outcomes do not match progress"));
         }
@@ -417,13 +454,23 @@ pub(super) mod tests {
         };
         assert!(plan.confirm_next(link("3")).is_err());
         plan.confirm_next(link("6")).unwrap();
-        assert_eq!(plan.begin_next().unwrap(), MaintenanceStep::ReplaceReceipt);
+        assert_eq!(plan.next_step(), Some(MaintenanceStep::ReplaceReceipt));
+        assert!(plan.begin_next().is_err());
+        assert!(plan.begin_receipt_digest("e".repeat(64)).is_err());
+        let bytes = b"replacement receipt";
+        plan.begin_receipt_replacement(bytes).unwrap();
+        assert!(plan.verify_replacement_receipt(b"changed").is_err());
+        assert!(plan.verify_replacement_receipt(bytes).is_ok());
         assert!(
-            plan.confirm_next(MaintenanceEvidence::ReceiptDigest("e".repeat(64)))
+            plan.confirm_next(MaintenanceEvidence::ReceiptDigest("f".repeat(64)))
                 .is_err()
         );
-        plan.confirm_next(MaintenanceEvidence::ReceiptDigest("f".repeat(64)))
-            .unwrap();
+        assert!(plan.pending());
+        plan.confirm_next(MaintenanceEvidence::ReceiptDigest(format!(
+            "{:x}",
+            Sha256::digest(bytes)
+        )))
+        .unwrap();
         for step in [
             MaintenanceStep::ActivatePayload,
             MaintenanceStep::CommitInstalledState,

@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.49
+Version: 0.2.50
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -331,3 +331,7 @@ The explicit transfer candidate requires a fully confirmed inactive publication 
 ## Maintenance transfer acceptance evidence
 
 Recheck current user and Known Folder identity immediately before new-link publication and compare the live observation folder with the pinned destination. The acceptance fixture now compares every new link's identity, length and digest against the durable maintenance outcomes, not merely a freshly constructed receipt; a second transfer attempt must fail without invoking the publisher. This remains an intermediate checkpoint, not completed maintenance. Receipt replacement, activation and state commit are still gated. CI for this candidate is pending.
+
+## Draft replacement receipt intent
+
+The maintenance transfer now constructs the new canonical receipt from fresh pinned link records, verifies target hashes and each confirmed journal outcome, then persists the expected receipt SHA-256 before any receipt file mutation. Generic begin_next cannot reserve the receipt step without its digest, and confirmation cannot substitute a different digest. The repository regression test preserves the intent-before-result contract; the Windows fixture checks that the pending receipt intent differs from the still-present old receipt. Actual receipt replacement, recovery of this boundary, activation and installed-state transition remain unimplemented. This draft has not been compiled or tested and is not yet on the PR branch.

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.10
+// Version: 0.4.11
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -950,7 +950,12 @@ mod tests {
             let bytes = b"replacement receipt";
             let object = |id: &str| format!("{}:{}", "1".repeat(16), id.repeat(32));
             while !plan.is_complete() {
-                let step = plan.begin_next().unwrap();
+                let step = plan.next_step().unwrap();
+                if step == MaintenanceStep::ReplaceReceipt {
+                    plan.begin_receipt_replacement(bytes).unwrap();
+                } else {
+                    assert_eq!(plan.begin_next().unwrap(), step);
+                }
                 let pending = plan.clone();
                 let evidence = match step {
                     MaintenanceStep::PublishInactivePayload => {

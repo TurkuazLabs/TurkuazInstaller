@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin mutation oncesi dogrulama
 // Modul - Rust Windows Service
-// Version: 0.1.5
+// Version: 0.1.6
 // Aciklama: Verified artifact, installed state, receipt ve live link evidence
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -22,7 +22,8 @@ use turkuaz_installer_operation_journal::{
 use turkuaz_installer_operation_lock::acquire_package_lock;
 use turkuaz_installer_package_engine::{
     IntegrationTargetEvidence, PackageExtractionLimits, PinnedShortcutFolder,
-    PinnedShortcutObservation, ShortcutReceiptError, ShortcutStatus, current_user_sid_sha256,
+    PinnedShortcutObservation, ShortcutReceipt, ShortcutReceiptError, ShortcutStatus,
+    current_user_sid_sha256,
     inspect_integration_targets, pin_bound_shortcut_receipt, pin_current_user_shortcut_folder,
     pin_published_integration_target, pin_shortcut_folder, pin_shortcut_observation,
     prepare_recorded_shortcut_removal, stage_full_package,
@@ -161,7 +162,8 @@ impl InstallWorkflow {
     /// Explicitly transfer links after confirmed inactive preparation.
     /// Rebuild the signed evidence under the same package lock; persist
     /// every removal and publication intent before invoking its adapter.
-    /// Stops before receipt replacement. Interrupted transfers remain
+    /// Stops after reserving the exact replacement receipt digest, before
+    /// changing the receipt file. Interrupted transfers remain
     /// reserved and require dedicated recovery; never infer ownership.
     pub async fn transfer_prepared_shortcut_maintenance_candidate(
         &self,
@@ -598,6 +600,7 @@ impl InstallWorkflow {
                         );
                     }
                     let mut published_links = Vec::with_capacity(actions.len());
+                    let mut records = Vec::with_capacity(actions.len());
                     for (index, ((action, folder), removal)) in
                         actions.iter().zip(&folders).zip(removals).enumerate()
                     {
@@ -686,6 +689,7 @@ impl InstallWorkflow {
                             .checkpoint_shortcut_maintenance_required(plan.clone())
                             .await
                             .map_err(InstallWorkflowError::Journal)?;
+                        records.push(record);
                         published_links.push(link);
                     }
                     if plan.next_step() != Some(MaintenanceStep::ReplaceReceipt) || plan.pending() {
@@ -709,6 +713,43 @@ impl InstallWorkflow {
                     {
                         return Err(invalid("maintenance source changed during transfer"));
                     }
+                    let replacement = ShortcutReceipt::new(
+                        package,
+                        desired_release.version(),
+                        desired_release.artifact().digest(),
+                        desired_release.install().windows_integration(),
+                        records,
+                    )
+                    .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?;
+                    replacement
+                        .verify_target_evidence(&desired_targets)
+                        .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?;
+                    for (action, outcome) in actions.iter().zip(plan.new_links()) {
+                        let target = desired_targets
+                            .iter()
+                            .find(|item| item.relative_path == action.executable_relative_path())
+                            .ok_or_else(|| invalid("maintenance receipt target missing"))?;
+                        replacement
+                            .verify_confirmed_outcome(
+                                action,
+                                &target.sha256,
+                                &outcome.object_id,
+                                &turkuaz_installer_package_engine::ShortcutObservation {
+                                    sha256: outcome.sha256.clone(),
+                                    size_bytes: outcome.size_bytes,
+                                },
+                            )
+                            .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?;
+                    }
+                    let replacement_bytes = replacement
+                        .encode()
+                        .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?;
+                    plan.begin_receipt_replacement(&replacement_bytes)
+                        .map_err(journal_error)?;
+                    context
+                        .checkpoint_shortcut_maintenance_required(plan.clone())
+                        .await
+                        .map_err(InstallWorkflowError::Journal)?;
                     drop(published_links);
                 }
                 drop(new_guards);
