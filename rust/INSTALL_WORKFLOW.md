@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.23
+Version: 0.2.24
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -223,3 +223,7 @@ The existing installer operation context now exposes the dedicated shortcut chec
 ## Guarded Windows ShellLink publication fixture
 
 The package engine now pins a published executable against independently supplied stage evidence (exact path, size, SHA-256, regular single-link object and non-reparse ancestor handles). A separate retained folder guard exposes the object ID of an existing destination, including an OS-resolved current-user Known Folder. The existing real COM ShellLink regression uses both guards in an isolated directory, rejects a changed digest, verifies that the target cannot be overwritten while pinned, and checks the resulting shortcut folder ID. The guards do not reserve a vacant child name, authenticate stage provenance, or establish ownership of a link after an interrupted publication. The signed lifecycle gate remains closed; the production transaction, current-user identity binding and durable receipt completion still need integration. CI pending.
+
+## Initial shortcut publication transaction fixture
+
+The Windows workflow service preflights all prepared target/folder guards and destination collisions before creating a journal plan. Each adapter call follows a durable pending intent; the pinned result is bound to its exact action and saved before proceeding. The completed journal and receipt are checked before no-replacement receipt publication. The existing ShellLink CI test suite now includes a two-link COM fixture with an isolated journal, collision preservation, pending-before-write checks and receipt roundtrip. This is not production activation: effective-user binding, actual adapter publication provenance, state commit and recovery/finalization remain open. Failure preserves the checkpoint for diagnosis, not automatic retry or cleanup. CI pending.

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.13
+// Version: 0.1.14
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -644,6 +644,195 @@ mod tests {
         drop(pinned);
         drop(guarded_folder);
         drop(guarded_target);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn signed_shell_link_publication_persists_intent_outcome_and_receipt() {
+        use sha2::{Digest, Sha256};
+        use turkuaz_installer_domain::{
+            artifact_digest::ArtifactDigest,
+            artifacts::ArtifactDescriptor,
+            integrations::{
+                WindowsIntegrationPolicy, WindowsShortcutIntegration, WindowsShortcutLocation,
+            },
+            operation::{InstallerOperationPhase, InstallerOperationType},
+            package_id::PackageId,
+            package_policy::{PackageInstallMode, PackageRollbackPolicy},
+            release::{PackageInstallPolicy, PackageRelease},
+            release_channel::ReleaseChannel,
+            semantic_version::SemanticVersion,
+        };
+        use turkuaz_installer_install_workflow::shortcut_publication::{
+            PreparedShortcut, publish_initial_shortcuts,
+        };
+        use turkuaz_installer_operation_context::InstallerOperationContext;
+        use turkuaz_installer_operation_journal::{
+            JsonOperationJournalRepository, JsonOperationJournalRepositoryOptions,
+            ShortcutPlanIdentity,
+        };
+        use turkuaz_installer_package_engine::{
+            IntegrationTargetEvidence, ShortcutReceiptError, pin_published_integration_target,
+            pin_shortcut_folder, pin_shortcut_observation,
+        };
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("turkuaz-publication-{nonce}"));
+        let payload = root.join("payload");
+        let desktop = root.join("desktop");
+        let programs = root.join("programs");
+        let receipts = root.join("receipts");
+        let journal_dir = root.join("journal");
+        for folder in [&payload, &desktop, &programs, &receipts, &journal_dir] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let target = payload.join("App.exe");
+        fs::copy(std::env::current_exe().unwrap(), &target).unwrap();
+        let evidence = IntegrationTargetEvidence {
+            relative_path: "App.exe".to_owned(),
+            size_bytes: fs::metadata(&target).unwrap().len(),
+            sha256: format!("{:x}", Sha256::digest(fs::read(&target).unwrap())),
+        };
+        let target = pin_published_integration_target(&payload, &evidence).unwrap();
+        let desktop = pin_shortcut_folder(&desktop).unwrap();
+        let programs = pin_shortcut_folder(&programs).unwrap();
+        let receipts = pin_shortcut_folder(&receipts).unwrap();
+        let prepared = [
+            PreparedShortcut {
+                target: &target,
+                folder: &desktop,
+            },
+            PreparedShortcut {
+                target: &target,
+                folder: &programs,
+            },
+        ];
+        let package = PackageId::parse("qa.shortcuts").unwrap();
+        let version = SemanticVersion::parse("1.0.0").unwrap();
+        let digest = ArtifactDigest::parse_sha256(&"a".repeat(64)).unwrap();
+        let identity = ShortcutPlanIdentity {
+            artifact_sha256: digest.to_string(),
+            manifest_sha256: "b".repeat(64),
+            trust_policy_sha256: "c".repeat(64),
+            user_sid_sha256: "d".repeat(64),
+            publication_root_id: target.root_object_id().to_owned(),
+        };
+        let actions = [
+            WindowsShortcutIntegration::new(
+                "desktop",
+                "Turkuaz QA",
+                WindowsShortcutLocation::Desktop,
+                "App.exe",
+            )
+            .unwrap(),
+            WindowsShortcutIntegration::new(
+                "programs",
+                "Turkuaz QA",
+                WindowsShortcutLocation::StartMenu,
+                "App.exe",
+            )
+            .unwrap(),
+        ];
+        let release = PackageRelease::new(
+            package.clone(),
+            version.clone(),
+            ReleaseChannel::Stable,
+            ArtifactDescriptor::new("https://example.invalid/app.tzpkg", digest, 1, None).unwrap(),
+            PackageInstallPolicy::new(
+                PackageInstallMode::Full,
+                None,
+                vec![],
+                vec![],
+                Some(WindowsIntegrationPolicy::new(actions.to_vec(), vec![]).unwrap()),
+            ),
+            PackageRollbackPolicy::DISABLED,
+            None,
+        )
+        .unwrap();
+        let repository = JsonOperationJournalRepository::new(
+            JsonOperationJournalRepositoryOptions::new(&journal_dir).unwrap(),
+        );
+        let mut context = InstallerOperationContext::start_required(
+            package.clone(),
+            InstallerOperationType::Install,
+            Some(version.to_string()),
+            root.to_string_lossy().into_owned(),
+            Some(repository.clone()),
+        )
+        .await
+        .unwrap();
+        context
+            .checkpoint_required(InstallerOperationPhase::Applying)
+            .await
+            .unwrap();
+        let foreign = programs.path().join("Turkuaz QA.lnk");
+        fs::write(&foreign, b"foreign").unwrap();
+        assert!(
+            publish_initial_shortcuts(
+                &mut context,
+                &release,
+                identity.clone(),
+                &prepared,
+                &receipts,
+                |_, _| panic!("preflight must refuse collision"),
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(fs::read(&foreign).unwrap(), b"foreign");
+        assert_eq!(context.entry().phase, InstallerOperationPhase::Applying);
+        fs::remove_file(&foreign).unwrap();
+
+        let _com = ComApartment::enter().unwrap();
+        let mut calls = 0;
+        let published = publish_initial_shortcuts(
+            &mut context,
+            &release,
+            identity,
+            &prepared,
+            &receipts,
+            |action, item| {
+                let journal = fs::read(journal_dir.join("qa.shortcuts.json"))
+                    .map_err(ShortcutReceiptError::Io)?;
+                let value: serde_json::Value = serde_json::from_slice(&journal)
+                    .map_err(ShortcutReceiptError::Json)?;
+                assert_eq!(value["ShortcutPlan"]["Pending"], true);
+                assert_eq!(
+                    value["ShortcutPlan"]["Outcomes"].as_array().unwrap().len(),
+                    calls
+                );
+                let path = item.folder.path().join(format!("{}.lnk", action.name()));
+                create_link_file(item.target.path(), &path, action.name(), None, None)
+                    .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+                calls += 1;
+                pin_shortcut_observation(item.folder.path(), action)
+                    .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?
+                    .ok_or(ShortcutReceiptError::Invalid("published shortcut missing"))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(published.links.len(), 2);
+        assert_eq!(
+            fs::read(&published.receipt_path).unwrap(),
+            published.receipt.encode().unwrap()
+        );
+        assert!(context.complete_required().await.is_err());
+        let durable = repository.get(&package).await.unwrap().unwrap();
+        assert!(durable.shortcut_plan.unwrap().is_complete());
+        for folder in [&desktop, &programs] {
+            let path = folder.path().join("Turkuaz QA.lnk");
+            assert_eq!(&fs::read(path).unwrap()[..4], &[0x4c, 0, 0, 0]);
+        }
+        drop(published);
+        drop(receipts);
+        drop(programs);
+        drop(desktop);
+        drop(target);
         fs::remove_dir_all(root).unwrap();
     }
 

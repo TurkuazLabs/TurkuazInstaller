@@ -2897,6 +2897,7 @@ dependencies = [
  "turkuaz-installer-manifest-pipeline",
  "turkuaz-installer-manifest-trust-store",
  "turkuaz-installer-metadata",
+ "turkuaz-installer-operation-context",
  "turkuaz-installer-operation-journal",
  "turkuaz-installer-operation-lock",
  "turkuaz-installer-package-engine",
