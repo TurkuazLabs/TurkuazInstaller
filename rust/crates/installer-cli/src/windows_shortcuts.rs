@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.16
+// Version: 0.1.17
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -881,6 +881,257 @@ mod tests {
         drop(programs);
         drop(desktop);
         drop(target);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // Explicit CI-only acceptance: touches uniquely named test links in
+    // the runner's real current-user Desktop and Programs Known Folders.
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders() {
+        use std::io::Write;
+
+        use sha2::{Digest, Sha256};
+        use turkuaz_installer_artifact_validation::verify_staged_artifact;
+        use turkuaz_installer_deployment_activation::{
+            DeploymentActivationOptions, VersionedDeploymentStore,
+        };
+        use turkuaz_installer_domain::{
+            artifact_digest::ArtifactDigest,
+            artifacts::ArtifactDescriptor,
+            integrations::{
+                WindowsIntegrationPolicy, WindowsShortcutIntegration, WindowsShortcutLocation,
+            },
+            package_id::PackageId,
+            package_policy::{PackageInstallMode, PackageRollbackPolicy},
+            release::{PackageInstallPolicy, PackageRelease},
+            release_channel::ReleaseChannel,
+            semantic_version::SemanticVersion,
+        };
+        use turkuaz_installer_install_state_store::{
+            JsonInstallStateRepository, JsonInstallStateRepositoryOptions,
+        };
+        use turkuaz_installer_install_workflow::{
+            InstallWorkflow, InstallWorkflowError, InstallWorkflowOptions, VerifiedShortcutSource,
+        };
+        use turkuaz_installer_operation_journal::{
+            JsonOperationJournalRepository, JsonOperationJournalRepositoryOptions,
+        };
+        use turkuaz_installer_operation_lock::FileOperationLockOptions;
+        use turkuaz_installer_package_engine::{
+            PackageExtractionLimits, ShortcutReceipt, ShortcutReceiptError, ShortcutStatus,
+            build_full_package_with_entry_point, pin_current_user_shortcut, pin_shortcut_folder,
+            resolve_current_user_shortcut_folder,
+        };
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("ti-accept-{nonce}"));
+        let payload = root.join("source");
+        let target = root.join("target");
+        let receipt_dir = root.join("receipts");
+        for folder in [&payload, &target, &receipt_dir] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let fixture_exe = payload.join("App.exe");
+        fs::copy(std::env::current_exe().unwrap(), &fixture_exe).unwrap();
+        let package = PackageId::parse("qa.shortcut-acceptance").unwrap();
+        let version = SemanticVersion::parse("1.0.0").unwrap();
+        let archive = root.join("app.tzpkg");
+        let limits = PackageExtractionLimits::default();
+        build_full_package_with_entry_point(
+            &payload,
+            &package,
+            &version,
+            &archive,
+            Some("App.exe"),
+            limits,
+        )
+        .unwrap();
+        let archive_bytes = fs::read(&archive).unwrap();
+        let digest =
+            ArtifactDigest::parse_sha256(&format!("{:x}", Sha256::digest(&archive_bytes))).unwrap();
+        let descriptor = ArtifactDescriptor::new(
+            "https://example.invalid/app.tzpkg",
+            digest,
+            archive_bytes.len() as u64,
+            None,
+        )
+        .unwrap();
+        drop(archive_bytes);
+
+        let name = format!("Turkuaz QA {nonce}");
+        let actions = [
+            WindowsShortcutIntegration::new(
+                "desktop",
+                &name,
+                WindowsShortcutLocation::Desktop,
+                "App.exe",
+            )
+            .unwrap(),
+            WindowsShortcutIntegration::new(
+                "programs",
+                &name,
+                WindowsShortcutLocation::StartMenu,
+                "App.exe",
+            )
+            .unwrap(),
+        ];
+        let policy = WindowsIntegrationPolicy::new(actions.to_vec(), vec![]).unwrap();
+        let release = PackageRelease::new(
+            package.clone(),
+            version.clone(),
+            ReleaseChannel::Stable,
+            descriptor.clone(),
+            PackageInstallPolicy::new(
+                PackageInstallMode::Full,
+                None,
+                vec![],
+                vec![],
+                Some(policy.clone()),
+            ),
+            PackageRollbackPolicy::DISABLED,
+            None,
+        )
+        .unwrap();
+        let source = || VerifiedShortcutSource {
+            // Synthetic manifest/trust identity; this fixture tests the
+            // install service after release intake, not RSA verification.
+            manifest_sha256: ArtifactDigest::parse_sha256(&"b".repeat(64)).unwrap(),
+            trust_policy_sha256: ArtifactDigest::parse_sha256(&"c".repeat(64)).unwrap(),
+        };
+        let journal = JsonOperationJournalRepository::new(
+            JsonOperationJournalRepositoryOptions::new(root.join("journal")).unwrap(),
+        );
+        let state = JsonInstallStateRepository::new(
+            JsonInstallStateRepositoryOptions::new(root.join("state")).unwrap(),
+        );
+        let deployment = VersionedDeploymentStore::new(
+            DeploymentActivationOptions::new(target.join(".turkuaz-installer")).unwrap(),
+        );
+        let workflow = InstallWorkflow::new(
+            InstallWorkflowOptions::new(
+                FileOperationLockOptions::new(root.join("locks")).unwrap(),
+                Some(journal.clone()),
+                state.clone(),
+                deployment.clone(),
+                root.join("staging"),
+            )
+            .unwrap(),
+        );
+        let receipts = pin_shortcut_folder(&receipt_dir).unwrap();
+        let target_text = target.to_string_lossy();
+        for action in &actions {
+            assert!(pin_current_user_shortcut(action).unwrap().is_none());
+        }
+
+        // A foreign Start Menu link must stop the entire transaction before
+        // activation, journal creation, installed state or desktop writes.
+        let programs =
+            resolve_current_user_shortcut_folder(WindowsShortcutLocation::StartMenu).unwrap();
+        let collision = programs.join(format!("{name}.lnk"));
+        let mut foreign = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&collision)
+            .unwrap();
+        foreign.write_all(b"foreign QA link").unwrap();
+        drop(foreign);
+        let blocked = workflow
+            .install_initial_shortcuts_candidate(
+                verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                release.clone(),
+                source(),
+                &target_text,
+                limits,
+                &receipts,
+                |_, _| panic!("collision must prevent any publication"),
+            )
+            .await;
+        assert!(blocked.is_err());
+        assert_eq!(fs::read(&collision).unwrap(), b"foreign QA link");
+        fs::remove_file(&collision).unwrap();
+        assert!(pin_current_user_shortcut(&actions[0]).unwrap().is_none());
+        assert!(journal.get(&package).await.unwrap().is_none());
+        assert!(state.get(&package).await.unwrap().is_none());
+        assert!(deployment.current(&package).unwrap().is_none());
+
+        let active = workflow
+            .install_initial_shortcuts_candidate(
+                verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                release.clone(),
+                source(),
+                &target_text,
+                limits,
+                &receipts,
+                |action, item| {
+                    create_signed_link(item.target, item.folder, action)
+                        .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))
+                },
+            )
+            .await
+            .unwrap();
+        let installed = state.get(&package).await.unwrap().unwrap();
+        assert_eq!(installed.version(), &version);
+        assert_eq!(installed.target_path(), target_text.as_ref());
+        assert_eq!(
+            deployment.current(&package).unwrap().unwrap().directory(),
+            active.directory()
+        );
+        assert!(journal.get(&package).await.unwrap().is_none());
+        assert_eq!(
+            fs::read(active.directory().join("App.exe")).unwrap(),
+            fs::read(&fixture_exe).unwrap()
+        );
+        let bytes =
+            fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str()))).unwrap();
+        let receipt =
+            ShortcutReceipt::decode(&bytes, &package, &version, descriptor.digest(), &policy)
+                .unwrap();
+        for action in &actions {
+            let link = pin_current_user_shortcut(action).unwrap().unwrap();
+            assert_eq!(
+                link.classify(receipt.entry(action.id())),
+                ShortcutStatus::RecordedObjectMatch
+            );
+        }
+
+        // Repeat install must not recreate links or change committed state.
+        let repeated = workflow
+            .install_initial_shortcuts_candidate(
+                verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                release,
+                source(),
+                &target_text,
+                limits,
+                &receipts,
+                |_, _| panic!("installed package must not republish links"),
+            )
+            .await;
+        assert!(matches!(
+            repeated,
+            Err(InstallWorkflowError::AlreadyInstalled)
+        ));
+        assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
+        assert!(journal.get(&package).await.unwrap().is_none());
+
+        // Test cleanup is not production uninstall. Remove only the unique
+        // fixture names whose exact Windows object evidence still matches.
+        for action in &actions {
+            let folder = resolve_current_user_shortcut_folder(action.location()).unwrap();
+            let link = pin_current_user_shortcut(action).unwrap().unwrap();
+            assert_eq!(
+                link.classify(receipt.entry(action.id())),
+                ShortcutStatus::RecordedObjectMatch
+            );
+            drop(link);
+            let path = folder.join(format!("{name}.lnk"));
+            fs::remove_file(&path).unwrap();
+            notify_shell_removed(&path);
+        }
+        drop(receipts);
         fs::remove_dir_all(root).unwrap();
     }
 
