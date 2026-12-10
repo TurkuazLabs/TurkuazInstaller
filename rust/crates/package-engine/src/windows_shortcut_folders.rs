@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/windows_shortcut_folders.rs
 // Amac: Signed kisayol hedeflerini Windows Known Folder API ile cozumlemek
 // Modul - Rust Windows Adapter
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Yalnizca mevcut kullanici, salt okunur klasor ve nesne kaniti
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -78,6 +78,58 @@ pub fn resolve_current_user_shortcut_folder(
         ));
     }
     Ok(path)
+}
+
+/// A retained folder handle and its ancestors. This is not an exclusive
+/// reservation of a child filename and cannot authorize an overwrite.
+pub struct PinnedShortcutFolder {
+    path: PathBuf,
+    object_id: String,
+    _directories: std::collections::HashMap<PathBuf, std::fs::File>,
+}
+
+impl PinnedShortcutFolder {
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    pub fn object_id(&self) -> &str {
+        &self.object_id
+    }
+}
+
+/// Pin an already resolved directory; production callers must use the
+/// current user's OS Known Folder, not a manifest-supplied absolute path.
+pub fn pin_shortcut_folder(
+    folder: &std::path::Path,
+) -> Result<PinnedShortcutFolder, PackageEngineError> {
+    use crate::local_install_receipt::{pin_retention_ancestors, windows_file_identity};
+
+    if !folder.is_absolute() || folder.parent().is_none() {
+        return Err(PackageEngineError::InvalidPackage(
+            "shortcut folder must be an absolute non-root directory",
+        ));
+    }
+    let mut directories = std::collections::HashMap::new();
+    pin_retention_ancestors(folder, &mut directories)?;
+    let handle = directories
+        .get(folder)
+        .ok_or(PackageEngineError::InvalidPackage(
+            "shortcut folder pin missing",
+        ))?;
+    let object_id = windows_file_identity(handle)?;
+    Ok(PinnedShortcutFolder {
+        path: folder.to_path_buf(),
+        object_id,
+        _directories: directories,
+    })
+}
+
+pub fn pin_current_user_shortcut_folder(
+    location: WindowsShortcutLocation,
+) -> Result<PinnedShortcutFolder, PackageEngineError> {
+    let folder = resolve_current_user_shortcut_folder(location)?;
+    pin_shortcut_folder(&folder)
 }
 
 /// Resolve the logical shortcut location using Windows and then retain the

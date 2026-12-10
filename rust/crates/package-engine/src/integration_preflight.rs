@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/integration_preflight.rs
 // Amac: Signed Windows integration EXE hedeflerini payload icinde salt okunur dogrulamak
 // Modul - Rust Package Service
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Tam path, normal dosya ve SHA-256 kaniti; yazma yetkisi vermez
 // Bagimli Oldugu Katman: Service | Security
 
@@ -125,6 +125,100 @@ fn inspect_policy(
         );
     }
     Ok(targets.into_values().collect())
+}
+
+/// Windows evidence for a published integration target, retaining read-only
+/// file and ancestor handles. The caller supplies independently verified
+/// staged evidence and must establish the trusted publication root.
+#[cfg(windows)]
+pub struct PinnedIntegrationTarget {
+    path: PathBuf,
+    root_object_id: String,
+    evidence: IntegrationTargetEvidence,
+    _file: fs::File,
+    _directories: std::collections::HashMap<PathBuf, fs::File>,
+}
+
+#[cfg(windows)]
+impl PinnedIntegrationTarget {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn root_object_id(&self) -> &str {
+        &self.root_object_id
+    }
+
+    pub fn evidence(&self) -> &IntegrationTargetEvidence {
+        &self.evidence
+    }
+}
+
+/// @dev-id TI-SIGNED-TARGET-PIN-001
+/// Check the exact executable against staged evidence on its retained handle.
+/// Does not authenticate a caller-provided stage digest or grant write access.
+#[cfg(windows)]
+pub fn pin_published_integration_target(
+    root: &Path,
+    expected: &IntegrationTargetEvidence,
+) -> Result<PinnedIntegrationTarget, PackageEngineError> {
+    use std::{collections::HashMap, os::windows::fs::OpenOptionsExt};
+
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
+
+    use crate::local_install_receipt::{
+        pin_retention_ancestors, require_single_windows_link, windows_file_identity,
+    };
+
+    if !root.is_absolute()
+        || root.parent().is_none()
+        || expected.size_bytes == 0
+        || expected.size_bytes > MAX_TARGET_BYTES
+    {
+        return Err(invalid("invalid published integration target evidence"));
+    }
+    let mut directories = HashMap::new();
+    pin_retention_ancestors(root, &mut directories)?;
+    let root_object_id = windows_file_identity(
+        directories
+            .get(root)
+            .ok_or(invalid("publication root pin missing"))?,
+    )?;
+    let path = resolve_exact_file(root, &expected.relative_path)?;
+    let parent = path
+        .parent()
+        .ok_or(invalid("integration target parent missing"))?;
+    pin_retention_ancestors(parent, &mut directories)?;
+    if resolve_exact_file(root, &expected.relative_path)? != path {
+        return Err(invalid("integration target path changed"));
+    }
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path)
+        .map_err(PackageEngineError::Io)?;
+    let metadata = file.metadata().map_err(PackageEngineError::Io)?;
+    if !metadata.is_file() || is_link(&metadata) || metadata.len() != expected.size_bytes {
+        return Err(invalid("published integration target size or type changed"));
+    }
+    require_single_windows_link(&file)?;
+    let mut digest = Sha256::new();
+    let observed = io::copy(
+        &mut Read::by_ref(&mut file).take(expected.size_bytes + 1),
+        &mut digest,
+    )
+    .map_err(PackageEngineError::Io)?;
+    if observed != expected.size_bytes || format!("{:x}", digest.finalize()) != expected.sha256 {
+        return Err(invalid("published integration target digest changed"));
+    }
+    Ok(PinnedIntegrationTarget {
+        path,
+        root_object_id,
+        evidence: expected.clone(),
+        _file: file,
+        _directories: directories,
+    })
 }
 
 // Resolve exact stored names rather than accepting case-folded aliases or

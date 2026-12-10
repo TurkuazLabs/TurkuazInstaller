@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.22
+Version: 0.2.23
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -219,3 +219,7 @@ The existing read-only shortcut pin now captures the exact parent folder object 
 ## Required operation context integration checkpoints
 
 The existing installer operation context now exposes the dedicated shortcut checkpoint path, preserving its in-memory state until the package journal accepts the candidate. The initial plan, pending intent and confirmed outcome use the same operation ID and existing journal transition checks. A regression covers refusal before Applying, failed storage preserving pending intent, successful outcome persistence, stale progress rejection and generic completion refusal. The signed lifecycle mutation gate remains unchanged until the platform adapter and dedicated completion/recovery path are integrated. CI pending.
+
+## Guarded Windows ShellLink publication fixture
+
+The package engine now pins a published executable against independently supplied stage evidence (exact path, size, SHA-256, regular single-link object and non-reparse ancestor handles). A separate retained folder guard exposes the object ID of an existing destination, including an OS-resolved current-user Known Folder. The existing real COM ShellLink regression uses both guards in an isolated directory, rejects a changed digest, verifies that the target cannot be overwritten while pinned, and checks the resulting shortcut folder ID. The guards do not reserve a vacant child name, authenticate stage provenance, or establish ownership of a link after an interrupted publication. The signed lifecycle gate remains closed; the production transaction, current-user identity binding and durable receipt completion still need integration. CI pending.

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.12
+// Version: 0.1.13
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -570,7 +570,10 @@ mod tests {
             artifact_digest::ArtifactDigest,
             integrations::{WindowsShortcutIntegration, WindowsShortcutLocation},
         };
-        use turkuaz_installer_package_engine::{ShortcutStatus, pin_shortcut_observation};
+        use turkuaz_installer_package_engine::{
+            IntegrationTargetEvidence, ShortcutStatus, pin_published_integration_target,
+            pin_shortcut_folder, pin_shortcut_observation,
+        };
 
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -602,12 +605,35 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"foreign link");
         fs::remove_file(&path).unwrap();
 
-        // Exercise actual Windows COM ShellLink creation in an isolated fixture.
-        create_link_file(&target, &path, action.name(), None, None).unwrap();
+        // Exercise actual Windows COM ShellLink creation in an isolated fixture
+        // with the same target and parent guards required by signed publication.
+        let evidence = IntegrationTargetEvidence {
+            relative_path: action.executable_relative_path().to_owned(),
+            size_bytes: fs::metadata(&target).unwrap().len(),
+            sha256: target_hash,
+        };
+        let mut wrong = evidence.clone();
+        wrong.sha256 = "0".repeat(64);
+        assert!(pin_published_integration_target(&root, &wrong).is_err());
+        let guarded_target = pin_published_integration_target(&root, &evidence).unwrap();
+        let guarded_folder = pin_shortcut_folder(&root).unwrap();
+        assert_eq!(guarded_target.root_object_id(), guarded_folder.object_id());
+        assert_eq!(guarded_target.evidence(), &evidence);
+        assert!(fs::write(&target, b"changed").is_err());
+        let destination = guarded_folder.path().join(format!("{}.lnk", action.name()));
+        create_link_file(
+            guarded_target.path(),
+            &destination,
+            action.name(),
+            None,
+            None,
+        )
+        .unwrap();
         let bytes = fs::read(&path).unwrap();
         assert!(bytes.len() > 76);
         assert_eq!(&bytes[..4], &[0x4c, 0x00, 0x00, 0x00]);
         let pinned = pin_shortcut_observation(&root, &action).unwrap().unwrap();
+        assert_eq!(pinned.folder_object_id(), guarded_folder.object_id());
         let recorded = pinned.record(&action, &digest).unwrap();
         assert_eq!(
             pinned.classify(Some(&recorded)),
@@ -616,6 +642,8 @@ mod tests {
         assert!(create_link_file(&target, &path, action.name(), None, None).is_err());
         assert_eq!(fs::read(&path).unwrap(), bytes);
         drop(pinned);
+        drop(guarded_folder);
+        drop(guarded_target);
         fs::remove_dir_all(root).unwrap();
     }
 

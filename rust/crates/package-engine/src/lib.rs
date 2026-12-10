@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/lib.rs
 // Amac: Verified Turkuaz package archive'larini uygulamadan once guvenli staging alanina cikarmak
 // Modul - Rust Library
-// Version: 1.0.19
+// Version: 1.0.20
 // Aciklama: ZIP-slip, Windows path collision, symlink, duplicate entry ve archive bomb sinirlarini uygular
 // Bagimli Oldugu Katman: Service | Tool
 
@@ -29,6 +29,8 @@ pub use cloudmersive_adapter::{
     CLOUDMERSIVE_KEY_ENV, CloudmersiveScanner, MAX_CLOUD_SCAN_FILE_BYTES,
 };
 pub use integration_preflight::{IntegrationTargetEvidence, inspect_integration_targets};
+#[cfg(windows)]
+pub use integration_preflight::{PinnedIntegrationTarget, pin_published_integration_target};
 pub use local_install_receipt::{
     LOCAL_INSTALL_RECEIPT_FILE_NAME, LOCAL_INSTALL_RUNNING_APPLICATION_ERROR,
     LocalUninstallSummary, uninstall_local_install,
@@ -73,7 +75,8 @@ pub use unsigned_setup::{
 };
 #[cfg(windows)]
 pub use windows_shortcut_folders::{
-    pin_current_user_shortcut, resolve_current_user_shortcut_folder,
+    PinnedShortcutFolder, pin_current_user_shortcut, pin_current_user_shortcut_folder,
+    pin_shortcut_folder, resolve_current_user_shortcut_folder,
 };
 pub use wizard_config::{MAX_WIZARD_CONFIG_BYTES, WizardConfig, WizardPageId, WizardPageSettings};
 
