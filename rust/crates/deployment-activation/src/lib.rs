@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/lib.rs
 // Amac: Kurulum payload'ini immutable surum dizinine yayinlayip etkin surumu atomik secmek
 // Modul - Rust Library
-// Version: 0.3.7
+// Version: 0.3.8
 // Aciklama: Yeni deployment hazirlanirken etkin surum isaretcisini korur
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -471,6 +471,25 @@ impl VersionedDeploymentStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(DeploymentActivationError::Io(error)),
         }
+    }
+
+    /// A missing active pointer is not proof of a removed package root.
+    /// Check both internally resolved paths without following a reparse point.
+    pub fn uninstall_roots_absent(
+        &self,
+        package_id: &PackageId,
+    ) -> Result<bool, DeploymentActivationError> {
+        for path in [
+            self.package_root(package_id),
+            self.uninstall_quarantine(package_id),
+        ] {
+            match fs::symlink_metadata(path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(DeploymentActivationError::Io(error)),
+                Ok(_) => return Ok(false),
+            }
+        }
+        Ok(true)
     }
 
     /// Restore a quarantined package if uninstall could not remove installed state.

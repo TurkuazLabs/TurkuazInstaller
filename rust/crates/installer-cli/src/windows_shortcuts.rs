@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.23
+// Version: 0.1.24
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -946,22 +946,32 @@ mod tests {
     #[tokio::test]
     #[ignore = "uses actual Windows current-user Known Folders"]
     async fn first_install_candidate_acceptance_uses_real_known_folders() {
-        first_install_acceptance_fixture(false, false).await;
+        first_install_acceptance_fixture(false, false, false).await;
     }
 
     #[tokio::test]
     #[ignore = "uses actual Windows current-user Known Folders"]
     async fn first_install_candidate_acceptance_uses_real_known_folders_after_interruption() {
-        first_install_acceptance_fixture(true, false).await;
+        first_install_acceptance_fixture(true, false, false).await;
     }
 
     #[tokio::test]
     #[ignore = "uses actual Windows current-user Known Folders"]
     async fn first_install_candidate_acceptance_uses_real_known_folders_after_quarantine() {
-        first_install_acceptance_fixture(true, true).await;
+        first_install_acceptance_fixture(true, true, false).await;
     }
 
-    async fn first_install_acceptance_fixture(interrupted: bool, quarantined: bool) {
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_after_payload_removal() {
+        first_install_acceptance_fixture(true, true, true).await;
+    }
+
+    async fn first_install_acceptance_fixture(
+        interrupted: bool,
+        quarantined: bool,
+        payload_removed: bool,
+    ) {
         use std::io::Write;
 
         use sha2::{Digest, Sha256};
@@ -1308,10 +1318,7 @@ mod tests {
                 .unwrap();
                 let count = if quarantined { actions.len() } else { 1 };
                 for (index, action) in actions.iter().take(count).enumerate() {
-                    assert_eq!(
-                        plan.begin_next().unwrap(),
-                        ShortcutRemovalStep::Link(index)
-                    );
+                    assert_eq!(plan.begin_next().unwrap(), ShortcutRemovalStep::Link(index));
                     context
                         .checkpoint_shortcut_removal_required(plan.clone())
                         .await
@@ -1340,11 +1347,51 @@ mod tests {
                         ShortcutRemovalStep::QuarantinePayload
                     );
                     context
-                        .checkpoint_shortcut_removal_required(plan)
+                        .checkpoint_shortcut_removal_required(plan.clone())
                         .await
                         .unwrap();
                     drop(root_guard);
                     deployment.begin_uninstall(&package, &version).unwrap();
+                    if payload_removed {
+                        use turkuaz_installer_install_state_store::ShortcutRemovalAnchor;
+                        plan.confirm_next().unwrap();
+                        context
+                            .checkpoint_shortcut_removal_required(plan.clone())
+                            .await
+                            .unwrap();
+                        assert_eq!(
+                            plan.begin_next().unwrap(),
+                            ShortcutRemovalStep::RemoveInstalledState
+                        );
+                        context
+                            .checkpoint_shortcut_removal_required(plan.clone())
+                            .await
+                            .unwrap();
+                        state
+                            .retain_shortcut_removal_anchor(&ShortcutRemovalAnchor {
+                                state: installed.clone(),
+                                operation_id: context.entry().operation_id,
+                                plan_sha256: ArtifactDigest::parse_sha256(plan.plan_sha256())
+                                    .unwrap(),
+                            })
+                            .await
+                            .unwrap();
+                        state.delete_bound_shortcut_state(&installed).await.unwrap();
+                        plan.confirm_next().unwrap();
+                        context
+                            .checkpoint_shortcut_removal_required(plan.clone())
+                            .await
+                            .unwrap();
+                        assert_eq!(
+                            plan.begin_next().unwrap(),
+                            ShortcutRemovalStep::RemovePayload
+                        );
+                        context
+                            .checkpoint_shortcut_removal_required(plan)
+                            .await
+                            .unwrap();
+                        deployment.finish_uninstall(&package).unwrap();
+                    }
                 }
             }
             assert!(pin_current_user_shortcut(&actions[0]).unwrap().is_none());
@@ -1352,7 +1399,7 @@ mod tests {
                 pin_current_user_shortcut(&actions[1]).unwrap().is_none(),
                 quarantined
             );
-            if quarantined {
+            if quarantined && !payload_removed {
                 let audit = deployment
                     .verify_uninstall_quarantine(&package)
                     .unwrap()
@@ -1363,9 +1410,76 @@ mod tests {
                 assert!(deployment.verify_uninstall_quarantine(&package).is_err());
                 fs::remove_file(extra).unwrap();
             }
-            assert!(
+            if payload_removed {
+                assert!(deployment.uninstall_roots_absent(&package).unwrap());
+                assert!(state.get(&package).await.unwrap().is_none());
+                let mut wrong_source = source();
+                wrong_source.manifest_sha256 =
+                    ArtifactDigest::parse_sha256(&"d".repeat(64)).unwrap();
+                assert!(
+                    workflow
+                        .finish_removed_shortcut_payload_candidate(
+                            &release,
+                            wrong_source,
+                            &target_text,
+                            &receipts,
+                        )
+                        .await
+                        .is_err()
+                );
+                assert!(receipt_path.exists());
                 workflow
-                    .uninstall_initial_shortcuts_candidate(
+                    .finish_removed_shortcut_payload_candidate(
+                        &release,
+                        source(),
+                        &target_text,
+                        &receipts,
+                    )
+                    .await
+                    .unwrap()
+            } else {
+                assert!(
+                    workflow
+                        .uninstall_initial_shortcuts_candidate(
+                            &release,
+                            source(),
+                            &target_text,
+                            guards(),
+                            &receipts,
+                        )
+                        .await
+                        .is_err()
+                );
+                let mut wrong_source = source();
+                wrong_source.manifest_sha256 = ArtifactDigest::parse_sha256(&"d".repeat(64)).unwrap();
+                assert!(
+                    workflow
+                        .resume_initial_shortcuts_uninstall_candidate(
+                            &release,
+                            wrong_source,
+                            &target_text,
+                            guards(),
+                            &receipts,
+                        )
+                        .await
+                        .is_err()
+                );
+                assert_eq!(
+                    pin_current_user_shortcut(&actions[1]).unwrap().is_none(),
+                    quarantined
+                );
+                assert!(
+                    journal
+                        .get(&package)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .shortcut_removal_plan
+                        .unwrap()
+                        .pending()
+                );
+                workflow
+                    .resume_initial_shortcuts_uninstall_candidate(
                         &release,
                         source(),
                         &target_text,
@@ -1373,46 +1487,8 @@ mod tests {
                         &receipts,
                     )
                     .await
-                    .is_err()
-            );
-            let mut wrong_source = source();
-            wrong_source.manifest_sha256 = ArtifactDigest::parse_sha256(&"d".repeat(64)).unwrap();
-            assert!(
-                workflow
-                    .resume_initial_shortcuts_uninstall_candidate(
-                        &release,
-                        wrong_source,
-                        &target_text,
-                        guards(),
-                        &receipts,
-                    )
-                    .await
-                    .is_err()
-            );
-            assert_eq!(
-                pin_current_user_shortcut(&actions[1]).unwrap().is_none(),
-                quarantined
-            );
-            assert!(
-                journal
-                    .get(&package)
-                    .await
                     .unwrap()
-                    .unwrap()
-                    .shortcut_removal_plan
-                    .unwrap()
-                    .pending()
-            );
-            workflow
-                .resume_initial_shortcuts_uninstall_candidate(
-                    &release,
-                    source(),
-                    &target_text,
-                    guards(),
-                    &receipts,
-                )
-                .await
-                .unwrap()
+            }
         } else {
             workflow
                 .uninstall_initial_shortcuts_candidate(
@@ -1431,6 +1507,13 @@ mod tests {
         assert!(plan.is_complete());
         assert!(journal.get(&package).await.unwrap().is_none());
         assert!(state.get(&package).await.unwrap().is_none());
+        assert!(
+            state
+                .get_shortcut_removal_anchor(&package)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(deployment.current(&package).unwrap().is_none());
         assert!(!deployment.has_uninstall_quarantine(&package).unwrap());
         assert!(!active.directory().exists());

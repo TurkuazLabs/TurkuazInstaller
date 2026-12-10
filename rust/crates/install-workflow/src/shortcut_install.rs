@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_install.rs
 // Amac: Ilk signed kisayol adayini tek package lock altinda calistirmak
 // Modul - Rust Windows Service
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Stage, activation, journaled publication ve state commit
 // Bagimli Oldugu Katman: Service | Adapter | Security
 
@@ -77,6 +77,16 @@ impl InstallWorkflow {
         let _lease = acquire_package_lock(&self.options.lock, package)
             .map_err(InstallWorkflowError::Lock)?;
         self.require_no_uninstall_quarantine(package)?;
+        if self
+            .options
+            .state
+            .get_shortcut_removal_anchor(package)
+            .await
+            .map_err(InstallWorkflowError::State)?
+            .is_some()
+        {
+            return Err(InstallWorkflowError::UninstallHasPendingOperation);
+        }
         if self
             .options
             .state

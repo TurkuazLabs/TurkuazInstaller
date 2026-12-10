@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/lib.rs
 // Amac: Verified full package'i stage edip versioned deployment ve installed state akisina baglamak
 // Modul - Rust Library
-// Version: 0.3.9
+// Version: 0.3.10
 // Aciklama: Package-scoped lock altinda install/update state gecislerini orkestre eder
 // Bagimli Oldugu Katman: Service
 
@@ -280,6 +280,16 @@ impl InstallWorkflow {
         let _lock_lease = acquire_package_lock(&self.options.lock, &package_id)
             .map_err(InstallWorkflowError::Lock)?;
         self.require_no_uninstall_quarantine(&package_id)?;
+        if self
+            .options
+            .state
+            .get_shortcut_removal_anchor(&package_id)
+            .await
+            .map_err(InstallWorkflowError::State)?
+            .is_some()
+        {
+            return Err(InstallWorkflowError::UninstallHasPendingOperation);
+        }
         let previous_state = self
             .options
             .state

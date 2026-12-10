@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.38
+Version: 0.2.39
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -287,3 +287,7 @@ The deployment reader now resolves an internally selected quarantine root using 
 ## Durable installed-state removal anchor
 
 Before the ordinary installed record is removed, the dedicated workflow retains an exclusive-create, bounded, synced and read-back verified snapshot in the private state repository, with the removal operation ID and immutable plan digest. Ordinary state save refuses a retained anchor; listing excludes the separate extension. Explicit resume can use this evidence only with an intact independently checked quarantine, matching receipt, release, user and reconstructed plan, at a pending state removal or payload-removal boundary. State absence alone does not authorize deletion. The anchor remains until complete journal retirement, then exact-snapshot cleanup is attempted. A partial anchor or an orphan after journal retirement blocks ordinary state save and requires dedicated cleanup; absent or partially removed payload and final receipt-stage replay remain unsupported. This is local consistency evidence, not protection against a writer controlling the private repository. Repository tests cover conflicting anchors, state removal, reservation and cleanup. New recovery path is not yet covered by a Windows interruption acceptance fixture. CI pending.
+
+## Late removal recovery after payload absence
+
+An explicit candidate reconciles a pending payload-removal result only if both internally resolved deployment roots and ordinary state are absent. It validates the retained anchor, immutable plan, operation ID, independently supplied release and manifest/trust digests, user, receipt folder and every manifest action. Confirmed removed links must remain absent. It verifies and removes the bound receipt by handle or accepts absence only after a durable receipt-removal intent, then retires the exact complete journal and anchor. Ordinary install and shortcut install now reject retained anchors before staging. The Windows fixture simulates payload deletion before its result checkpoint and checks wrong-manifest refusal and complete cleanup. Partial quarantine deletion and orphan anchors without a journal remain blocked. The prior three formatting diagnostics are applied; CI pending and no production CLI activation.
