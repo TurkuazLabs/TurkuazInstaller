@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.30
+// Version: 0.1.31
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1413,7 +1413,31 @@ mod tests {
                 );
                 assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
                 assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
-                // Test-only teardown: remove exact original links by handle,
+                fs::remove_file(candidate.join("unexpected.txt")).unwrap();
+                let transferred = workflow
+                    .transfer_prepared_shortcut_maintenance_candidate(
+                        request().await,
+                        source(),
+                        source(),
+                        |action, item| {
+                            create_signed_link(item.target, item.folder, action)
+                                .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let transferred_plan = transferred.shortcut_maintenance_plan.as_ref().unwrap();
+                assert_eq!(transferred.operation_id, entry.operation_id);
+                assert_eq!(transferred_plan.confirmed_steps(), 1 + 2 * actions.len());
+                assert!(!transferred_plan.pending());
+                assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
+                assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
+                assert_eq!(
+                    fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
+                        .unwrap(),
+                    bytes
+                );
+                // Test-only teardown: remove exact newly published links by handle,
                 // then dispose the isolated temporary repository as a whole.
                 // Never retire the unfinished journal using production APIs.
                 use turkuaz_installer_package_engine::{
@@ -1422,16 +1446,12 @@ mod tests {
                 for action in &actions {
                     let folder = pin_current_user_shortcut_folder(action.location()).unwrap();
                     let link = pin_current_user_shortcut(action).unwrap().unwrap();
-                    assert_eq!(
-                        link.classify(receipt.entry(action.id())),
-                        ShortcutStatus::RecordedObjectMatch
-                    );
+                    let old = receipt.entry(action.id()).unwrap();
+                    assert_ne!(link.object_id(), old.windows_object_id().unwrap());
+                    let digest = ArtifactDigest::parse_sha256(old.target_sha256()).unwrap();
+                    let recorded = link.record(action, &digest).unwrap();
                     drop(link);
-                    prepare_recorded_shortcut_removal(
-                        &folder,
-                        action,
-                        receipt.entry(action.id()).unwrap(),
-                    )
+                    prepare_recorded_shortcut_removal(&folder, action, &recorded)
                     .unwrap()
                     .unwrap()
                     .remove()

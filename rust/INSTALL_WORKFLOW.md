@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.47
+Version: 0.2.48
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -323,3 +323,7 @@ The shared Windows preflight now optionally reserves a typed maintenance operati
 ## Draft preparation recovery boundary
 
 Explicit maintenance preparation resume reconstructs immutable old/new signed evidence under the package lock and compares the exact plan before reusing its operation ID. An initial unstarted plan can persist its first intent and prepare; an already pending publication is only verified, never copied over or deleted. A confirmed publication must still match the recorded Windows root identity and independent staged files. Later link or receipt steps are refused. The Windows acceptance fixture extends the preparation scenario with wrong manifest rejection, same-operation verified resume, and tampered candidate rejection. Pending missing/partial publication remains blocked; no actual shortcut transfer or activation is enabled. This draft has not run in CI.
+
+## Draft maintenance link transfer boundary
+
+The explicit transfer candidate requires a fully confirmed inactive publication and independently reconstructed old/new evidence under the package lock. It drops read-only link observations, acquires exact owned-object deletion handles for all old links before mutation, then persists each removal intent/result and no-clobber publication intent/result. Fresh link identity is checked against a pinned observation of its destination and the desired target guard. It stops before receipt replacement: the old installed state, receipt and active deployment are unchanged. A pending or partially completed link transfer is deliberately not replayed automatically; recovery, receipt replacement, activation and final state commit remain outstanding. The existing maintenance acceptance fixture exercises real current-user link transfer and isolated test-only cleanup. CI not run for this draft.
