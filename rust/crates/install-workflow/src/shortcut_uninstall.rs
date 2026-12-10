@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall.rs
 // Amac: Signed kisayol kaldirma adayini tek package lock altinda tamamlamak
 // Modul - Rust Windows Service
-// Version: 0.1.6
+// Version: 0.1.7
 // Aciklama: Bound receipt, tum hedefler icin on kontrol ve durable intent
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -605,7 +605,10 @@ impl InstallWorkflow {
             plan_sha256: ArtifactDigest::parse_sha256(plan.plan_sha256())
                 .map_err(|_| invalid("shortcut removal plan digest is invalid"))?,
         };
-        if retained.as_ref().is_some_and(|previous| previous != &anchor) {
+        if retained
+            .as_ref()
+            .is_some_and(|previous| previous != &anchor)
+        {
             return Err(invalid("shortcut removal anchor evidence changed"));
         }
         // Windows denies directory renames while these target/ancestor
@@ -624,7 +627,8 @@ impl InstallWorkflow {
                 && matches!(
                     plan.next_step(),
                     Some(
-                        ShortcutRemovalStep::RemoveInstalledState | ShortcutRemovalStep::RemovePayload
+                        ShortcutRemovalStep::RemoveInstalledState
+                            | ShortcutRemovalStep::RemovePayload
                     )
                 )
             {
