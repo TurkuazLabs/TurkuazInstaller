@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/lib.rs
 // Amac: Kurulum payload'ini immutable surum dizinine yayinlayip etkin surumu atomik secmek
 // Modul - Rust Library
-// Version: 0.3.6
+// Version: 0.3.7
 // Aciklama: Yeni deployment hazirlanirken etkin surum isaretcisini korur
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -518,9 +518,18 @@ impl VersionedDeploymentStore {
         &self,
         package_id: &PackageId,
     ) -> Result<Option<ActiveDeployment>, DeploymentActivationError> {
-        let package_root = self.package_root(package_id);
-        match fs::symlink_metadata(&package_root) {
-            Ok(metadata) if metadata.file_type().is_dir() => {}
+        Self::read_active_at(package_id, &self.package_root(package_id))
+    }
+
+    // The caller selects only an internally resolved package or quarantine
+    // root. A manifest or journal cannot supply an arbitrary filesystem path.
+    fn read_active_at(
+        package_id: &PackageId,
+        package_root: &Path,
+    ) -> Result<Option<ActiveDeployment>, DeploymentActivationError> {
+        match fs::symlink_metadata(package_root) {
+            Ok(metadata)
+                if metadata.file_type().is_dir() && !integrity::is_reparse_point(&metadata) => {}
             Ok(_) => {
                 return Err(DeploymentActivationError::InvalidLayout(
                     "package deployment root is not a real directory",
@@ -530,10 +539,11 @@ impl VersionedDeploymentStore {
             Err(error) => return Err(DeploymentActivationError::Io(error)),
         }
         let versions_root = package_root.join("versions");
-        ensure_existing_directory(&versions_root)?;
+        integrity::ensure_existing_real_directory(&versions_root)?;
         let active_path = package_root.join(ACTIVE_FILE);
         match fs::symlink_metadata(&active_path) {
-            Ok(metadata) if metadata.file_type().is_file() => {}
+            Ok(metadata)
+                if metadata.file_type().is_file() && !integrity::is_reparse_point(&metadata) => {}
             Ok(_) => {
                 return Err(DeploymentActivationError::InvalidLayout(
                     "active deployment record is not a regular file",
@@ -592,10 +602,9 @@ impl VersionedDeploymentStore {
         if &recorded_package != package_id {
             return Err(DeploymentActivationError::ActiveDeploymentMismatch);
         }
-        let directory = self.deployment_directory(package_id, &directory_key);
-        ensure_existing_directory(&directory)?;
-        let previous_directory =
-            previous_directory_key.map(|key| self.deployment_directory(package_id, &key));
+        let directory = versions_root.join(&directory_key);
+        integrity::ensure_existing_real_directory(&directory)?;
+        let previous_directory = previous_directory_key.map(|key| versions_root.join(key));
         Ok(Some(ActiveDeployment {
             package_id: recorded_package,
             version,

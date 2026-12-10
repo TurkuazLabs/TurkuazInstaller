@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.22
+// Version: 0.1.23
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -946,16 +946,22 @@ mod tests {
     #[tokio::test]
     #[ignore = "uses actual Windows current-user Known Folders"]
     async fn first_install_candidate_acceptance_uses_real_known_folders() {
-        first_install_acceptance_fixture(false).await;
+        first_install_acceptance_fixture(false, false).await;
     }
 
     #[tokio::test]
     #[ignore = "uses actual Windows current-user Known Folders"]
     async fn first_install_candidate_acceptance_uses_real_known_folders_after_interruption() {
-        first_install_acceptance_fixture(true).await;
+        first_install_acceptance_fixture(true, false).await;
     }
 
-    async fn first_install_acceptance_fixture(interrupted: bool) {
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_after_quarantine() {
+        first_install_acceptance_fixture(true, true).await;
+    }
+
+    async fn first_install_acceptance_fixture(interrupted: bool, quarantined: bool) {
         use std::io::Write;
 
         use sha2::{Digest, Sha256};
@@ -1203,8 +1209,20 @@ mod tests {
             size_bytes: fs::metadata(&fixture_exe).unwrap().len(),
             sha256: format!("{:x}", Sha256::digest(fs::read(&fixture_exe).unwrap())),
         };
-        let guards =
-            || vec![pin_published_integration_target(active.directory(), &evidence).unwrap()];
+        let guards = || {
+            let directory = if deployment.has_uninstall_quarantine(&package).unwrap() {
+                deployment
+                    .verify_uninstall_quarantine(&package)
+                    .unwrap()
+                    .unwrap()
+                    .active()
+                    .directory()
+                    .to_path_buf()
+            } else {
+                active.directory().to_path_buf()
+            };
+            vec![pin_published_integration_target(&directory, &evidence).unwrap()]
+        };
         let foreign_path = target.join("unrelated.txt");
         fs::write(&foreign_path, b"preserve unrelated file").unwrap();
         // A tampered receipt must stop before any link or journal changes.
@@ -1231,7 +1249,7 @@ mod tests {
             use turkuaz_installer_operation_context::InstallerOperationContext;
             use turkuaz_installer_operation_journal::{
                 ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity, ShortcutRemovalItem,
-                ShortcutRemovalPlan,
+                ShortcutRemovalPlan, ShortcutRemovalStep,
             };
             use turkuaz_installer_operation_lock::acquire_package_lock;
             use turkuaz_installer_package_engine::{
@@ -1288,24 +1306,63 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                plan.begin_next().unwrap();
-                context
-                    .checkpoint_shortcut_removal_required(plan)
-                    .await
+                let count = if quarantined { actions.len() } else { 1 };
+                for (index, action) in actions.iter().take(count).enumerate() {
+                    assert_eq!(
+                        plan.begin_next().unwrap(),
+                        ShortcutRemovalStep::Link(index)
+                    );
+                    context
+                        .checkpoint_shortcut_removal_required(plan.clone())
+                        .await
+                        .unwrap();
+                    let folder = pin_current_user_shortcut_folder(action.location()).unwrap();
+                    prepare_recorded_shortcut_removal(
+                        &folder,
+                        action,
+                        receipt.entry(action.id()).unwrap(),
+                    )
+                    .unwrap()
+                    .unwrap()
+                    .remove()
                     .unwrap();
-                let folder = pin_current_user_shortcut_folder(actions[0].location()).unwrap();
-                prepare_recorded_shortcut_removal(
-                    &folder,
-                    &actions[0],
-                    receipt.entry(actions[0].id()).unwrap(),
-                )
-                .unwrap()
-                .unwrap()
-                .remove()
-                .unwrap();
+                    if quarantined {
+                        plan.confirm_next().unwrap();
+                        context
+                            .checkpoint_shortcut_removal_required(plan.clone())
+                            .await
+                            .unwrap();
+                    }
+                }
+                if quarantined {
+                    assert_eq!(
+                        plan.begin_next().unwrap(),
+                        ShortcutRemovalStep::QuarantinePayload
+                    );
+                    context
+                        .checkpoint_shortcut_removal_required(plan)
+                        .await
+                        .unwrap();
+                    drop(root_guard);
+                    deployment.begin_uninstall(&package, &version).unwrap();
+                }
             }
             assert!(pin_current_user_shortcut(&actions[0]).unwrap().is_none());
-            assert!(pin_current_user_shortcut(&actions[1]).unwrap().is_some());
+            assert_eq!(
+                pin_current_user_shortcut(&actions[1]).unwrap().is_none(),
+                quarantined
+            );
+            if quarantined {
+                let audit = deployment
+                    .verify_uninstall_quarantine(&package)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(audit.active().version(), &version);
+                let extra = audit.active().directory().join("foreign.txt");
+                fs::write(&extra, b"unexpected payload file").unwrap();
+                assert!(deployment.verify_uninstall_quarantine(&package).is_err());
+                fs::remove_file(extra).unwrap();
+            }
             assert!(
                 workflow
                     .uninstall_initial_shortcuts_candidate(
@@ -1332,7 +1389,10 @@ mod tests {
                     .await
                     .is_err()
             );
-            assert!(pin_current_user_shortcut(&actions[1]).unwrap().is_some());
+            assert_eq!(
+                pin_current_user_shortcut(&actions[1]).unwrap().is_none(),
+                quarantined
+            );
             assert!(
                 journal
                     .get(&package)

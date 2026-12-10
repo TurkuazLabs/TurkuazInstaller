@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.36
+Version: 0.2.37
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -279,3 +279,7 @@ The existing Windows acceptance candidate now executes link removal, managed dep
 ## Explicit early shortcut uninstall recovery
 
 The dedicated Windows candidate now supports explicit resume of a reserved removal while the original installed state, active payload and bound receipt still exist. It independently reconstructs every item and the release/user/root/receipt identity, checks the immutable evidence against the saved plan, refuses a reappeared confirmed link, and reconciles a pending link only against exact guarded ownership or verified absence. Ordinary uninstall still refuses a pending journal. Recovery at or after a pending quarantine move remains blocked. The existing Windows CI filter now matches both fresh and interrupted acceptance fixtures; the interruption fixture removes one real link after persisting intent but before confirming the result, checks wrong manifest refusal, then resumes the full uninstall. This simulates the checkpoint boundary, not actual process termination or power loss. Generic recovery reports removal counts but does not mutate files. Applied both formatting diagnostics from CI #48636361773. New CI pending; no production entry point enabled.
+
+## Verified quarantine-boundary recovery
+
+The deployment reader now resolves an internally selected quarantine root using the same typed active record and bounded inventory comparison as live deployment. It refuses a simultaneously present live root and reparse directory/record inputs. Explicit shortcut uninstall recovery may reconcile a pending quarantine move or a confirmed move while the original bound installed state and receipt remain. It revalidates the quarantined payload, independently supplied executable guards, current user and receipt, and reconstructs the original plan; all already confirmed links must remain absent. Quarantine movement is not repeated if already observed and validated. The Windows fixture adds a third checkpoint simulation after the real move and before result confirmation, checks inventory rejection of an added file, then resumes. State-absent and later partial deletion recovery remain blocked, and the existing private deployment-root contract remains necessary; no production CLI activation. CI pending.

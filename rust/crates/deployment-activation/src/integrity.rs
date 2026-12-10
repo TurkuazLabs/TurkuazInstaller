@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.9
+// Version: 0.1.10
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -138,6 +138,40 @@ impl VersionedDeploymentStore {
         }))
     }
 
+    /// Read-only audit of a package that was already moved to quarantine.
+    /// Reject a simultaneously present live package root. The caller must
+    /// separately establish signed provenance and retained object identity.
+    pub fn verify_uninstall_quarantine(
+        &self,
+        package_id: &PackageId,
+    ) -> Result<Option<DeploymentIntegrityReport>, DeploymentActivationError> {
+        match fs::symlink_metadata(self.package_root(package_id)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(DeploymentActivationError::Io(error)),
+            Ok(_) => return Err(DeploymentActivationError::ActiveDeploymentMismatch),
+        }
+        let quarantine = self.uninstall_quarantine(package_id);
+        let Some(active) = Self::read_active_at(package_id, &quarantine)? else {
+            if self.has_uninstall_quarantine(package_id)? {
+                return Err(DeploymentActivationError::InvalidLayout(
+                    "quarantine has no active deployment record",
+                ));
+            }
+            return Ok(None);
+        };
+        let verified_file_count = Self::verified_directory_files_at(
+            &quarantine,
+            package_id,
+            active.version(),
+            active.directory(),
+        )?
+        .len();
+        Ok(Some(DeploymentIntegrityReport {
+            active,
+            verified_file_count,
+        }))
+    }
+
     /// Verify a selected publication against its own local integrity inventory.
     /// The caller must resolve the directory inside the trusted package root.
     pub(super) fn verify_directory_inventory(
@@ -157,7 +191,21 @@ impl VersionedDeploymentStore {
         version: &SemanticVersion,
         directory: &Path,
     ) -> Result<Vec<InventoryEntry>, DeploymentActivationError> {
-        let inventory = read_inventory(self, package_id, version, directory)?;
+        Self::verified_directory_files_at(
+            &self.package_root(package_id),
+            package_id,
+            version,
+            directory,
+        )
+    }
+
+    fn verified_directory_files_at(
+        package_root: &Path,
+        package_id: &PackageId,
+        version: &SemanticVersion,
+        directory: &Path,
+    ) -> Result<Vec<InventoryEntry>, DeploymentActivationError> {
+        let inventory = read_inventory(package_root, package_id, version, directory)?;
         let mut expected_files = inventory.files;
         expected_files.sort();
 
@@ -303,18 +351,17 @@ pub(super) fn write_inventory(
 }
 
 fn read_inventory(
-    store: &VersionedDeploymentStore,
+    package_root: &Path,
     package_id: &PackageId,
     version: &SemanticVersion,
     directory: &Path,
 ) -> Result<DeploymentInventory, DeploymentActivationError> {
-    let package_root = store.package_root(package_id);
     let inventory_root = package_root.join(INVENTORY_DIRECTORY);
     ensure_existing_real_directory(&inventory_root)?;
     let directory_key = directory.file_name().and_then(|name| name.to_str()).ok_or(
         DeploymentActivationError::InvalidInventory("deployment directory name is invalid"),
     )?;
-    let path = inventory_path(&package_root, directory_key);
+    let path = inventory_path(package_root, directory_key);
     let metadata = fs::symlink_metadata(&path).map_err(DeploymentActivationError::Io)?;
     if is_reparse_point(&metadata)
         || !metadata.file_type().is_file()
@@ -582,7 +629,7 @@ fn validate_inventory_path(path: &str) -> Result<(), DeploymentActivationError> 
     Ok(())
 }
 
-fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+pub(super) fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -595,7 +642,7 @@ fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     }
 }
 
-fn ensure_existing_real_directory(path: &Path) -> Result<(), DeploymentActivationError> {
+pub(super) fn ensure_existing_real_directory(path: &Path) -> Result<(), DeploymentActivationError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_dir() && !is_reparse_point(&metadata) => Ok(()),
         Ok(_) => Err(DeploymentActivationError::InvalidInventory(

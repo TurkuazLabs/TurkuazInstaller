@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall.rs
 // Amac: Signed kisayol kaldirma adayini tek package lock altinda tamamlamak
 // Modul - Rust Windows Service
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Bound receipt, tum hedefler icin on kontrol ve durable intent
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -36,7 +36,7 @@ impl InstallWorkflow {
     /// bind the receipt to installed state and the independently verified
     /// release/target guards, then execute the complete journaled removal.
     /// The private receipt directory must be outside the managed package root.
-    /// Failures retain the reserved journal; only explicit early replay is supported.
+    /// Failures retain the reserved journal; explicit replay is bounded.
     /// Never invoke this as automatic cleanup or expose it in the CLI.
     pub async fn uninstall_initial_shortcuts_candidate(
         &self,
@@ -57,9 +57,9 @@ impl InstallWorkflow {
         .await
     }
 
-    /// Explicit recovery while the original active payload, installed state
-    /// and bound receipt still exist. Does not replay quarantine or later
-    /// pending steps, or create a journal when no interruption exists.
+    /// Explicit recovery while the original installed state, bound receipt
+    /// and verified live or quarantined payload still exist. Does not
+    /// resume after state removal or create a missing recovery journal.
     pub async fn resume_initial_shortcuts_uninstall_candidate(
         &self,
         release: &PackageRelease,
@@ -100,7 +100,14 @@ impl InstallWorkflow {
         let package = release.package_id();
         let _lease = acquire_package_lock(&self.options.lock, package)
             .map_err(InstallWorkflowError::Lock)?;
-        self.require_no_uninstall_quarantine(package)?;
+        let quarantined = self
+            .options
+            .deployment
+            .has_uninstall_quarantine(package)
+            .map_err(InstallWorkflowError::Activation)?;
+        if !resume {
+            self.require_no_uninstall_quarantine(package)?;
+        }
         let installed = self
             .options
             .state
@@ -140,23 +147,32 @@ impl InstallWorkflow {
                     .shortcut_removal_plan
                     .as_ref()
                     .ok_or_else(|| invalid("shortcut removal recovery plan missing"))?;
+                let safe_boundary = if quarantined {
+                    (plan.next_step() == Some(ShortcutRemovalStep::QuarantinePayload)
+                        && plan.pending())
+                        || plan.next_step() == Some(ShortcutRemovalStep::RemoveInstalledState)
+                } else {
+                    matches!(
+                        plan.next_step(),
+                        Some(ShortcutRemovalStep::Link(_) | ShortcutRemovalStep::QuarantinePayload)
+                    )
+                };
                 if entry.target_path != target_path
                     || entry.version.as_deref() != Some(release.version().to_string().as_str())
-                    || !(matches!(plan.next_step(), Some(ShortcutRemovalStep::Link(_)))
-                        || (plan.next_step() == Some(ShortcutRemovalStep::QuarantinePayload)
-                            && !plan.pending()))
+                    || !safe_boundary
                 {
                     return Err(invalid("shortcut removal recovery boundary is unsafe"));
                 }
             }
             (true, None) => return Err(invalid("shortcut removal recovery journal missing")),
         }
-        let report = self
-            .options
-            .deployment
-            .verify_current(package)
-            .map_err(InstallWorkflowError::Activation)?
-            .ok_or(InstallWorkflowError::ActiveAndInstalledStateMismatch)?;
+        let report = if quarantined {
+            self.options.deployment.verify_uninstall_quarantine(package)
+        } else {
+            self.options.deployment.verify_current(package)
+        }
+        .map_err(InstallWorkflowError::Activation)?
+        .ok_or(InstallWorkflowError::ActiveAndInstalledStateMismatch)?;
         let active = report.active();
         if active.version() != installed.version() || active.previous_version().is_some() {
             return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
@@ -307,17 +323,19 @@ impl InstallWorkflow {
         if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user {
             return Err(invalid("shortcut uninstall user identity changed"));
         }
-        let current = self
-            .options
-            .deployment
-            .verify_current(package)
-            .map_err(InstallWorkflowError::Activation)?
-            .ok_or(InstallWorkflowError::ActiveAndInstalledStateMismatch)?;
+        let current = if quarantined {
+            self.options.deployment.verify_uninstall_quarantine(package)
+        } else {
+            self.options.deployment.verify_current(package)
+        }
+        .map_err(InstallWorkflowError::Activation)?
+        .ok_or(InstallWorkflowError::ActiveAndInstalledStateMismatch)?;
         if current.active() != active {
             return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
         }
         // Windows denies directory renames while these target/ancestor
         // handles are retained. The package lock stays held.
+        let initial_root_id = root.object_id().to_owned();
         drop(targets);
         drop(root);
 
@@ -326,32 +344,47 @@ impl InstallWorkflow {
             ShortcutRemovalStep::RemoveInstalledState,
             ShortcutRemovalStep::RemovePayload,
         ] {
-            if plan.begin_next().map_err(journal_error)? != expected {
-                return Err(invalid("unexpected shortcut uninstall step"));
+            if expected == ShortcutRemovalStep::QuarantinePayload
+                && plan.next_step() == Some(ShortcutRemovalStep::RemoveInstalledState)
+                && quarantined
+            {
+                // This move was already durably confirmed and reverified.
+                continue;
             }
-            context
-                .checkpoint_shortcut_removal_required(plan.clone())
-                .await
-                .map_err(InstallWorkflowError::Journal)?;
+            if plan.pending() {
+                if plan.next_step() != Some(expected) {
+                    return Err(invalid("unexpected pending payload removal step"));
+                }
+            } else {
+                if plan.begin_next().map_err(journal_error)? != expected {
+                    return Err(invalid("unexpected shortcut uninstall step"));
+                }
+                context
+                    .checkpoint_shortcut_removal_required(plan.clone())
+                    .await
+                    .map_err(InstallWorkflowError::Journal)?;
+            }
             match expected {
                 ShortcutRemovalStep::QuarantinePayload => {
-                    self.options
-                        .deployment
-                        .begin_uninstall(package, installed.version())
-                        .map_err(InstallWorkflowError::Activation)?;
-                    if self
+                    if !quarantined {
+                        self.options
+                            .deployment
+                            .begin_uninstall(package, installed.version())
+                            .map_err(InstallWorkflowError::Activation)?;
+                    }
+                    let moved = self
                         .options
                         .deployment
-                        .current(package)
+                        .verify_uninstall_quarantine(package)
                         .map_err(InstallWorkflowError::Activation)?
-                        .is_some()
-                        || !self
-                            .options
-                            .deployment
-                            .has_uninstall_quarantine(package)
-                            .map_err(InstallWorkflowError::Activation)?
+                        .ok_or_else(|| invalid("payload quarantine postcondition failed"))?;
+                    let moved_root = pin_shortcut_folder(moved.active().directory())
+                        .map_err(InstallWorkflowError::Package)?;
+                    if moved.active().version() != installed.version()
+                        || moved.active().previous_version().is_some()
+                        || moved_root.object_id() != initial_root_id
                     {
-                        return Err(invalid("payload quarantine postcondition failed"));
+                        return Err(invalid("quarantined publication identity changed"));
                     }
                 }
                 ShortcutRemovalStep::RemoveInstalledState => {
