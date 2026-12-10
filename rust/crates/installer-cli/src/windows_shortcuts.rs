@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.20
+// Version: 0.1.21
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1187,24 +1187,27 @@ mod tests {
         assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
         assert!(journal.get(&package).await.unwrap().is_none());
 
-        // Exercise the real journaled link phase, not path-based cleanup.
+        // Exercise the complete journaled uninstall, not path-based cleanup.
         let evidence = IntegrationTargetEvidence {
             relative_path: "App.exe".to_owned(),
             size_bytes: fs::metadata(&fixture_exe).unwrap().len(),
             sha256: format!("{:x}", Sha256::digest(fs::read(&fixture_exe).unwrap())),
         };
-        let target_guard = pin_published_integration_target(active.directory(), &evidence).unwrap();
-        let guards = [target_guard];
+        let guards = || {
+            vec![pin_published_integration_target(active.directory(), &evidence).unwrap()]
+        };
+        let foreign_path = target.join("unrelated.txt");
+        fs::write(&foreign_path, b"preserve unrelated file").unwrap();
         // A tampered receipt must stop before any link or journal changes.
         let receipt_path = receipt_dir.join(format!("shortcut-{}.json", package.as_str()));
         fs::write(&receipt_path, b"changed receipt").unwrap();
         assert!(
             workflow
-                .remove_initial_shortcut_links_candidate(
+                .uninstall_initial_shortcuts_candidate(
                     &release,
                     source(),
                     &target_text,
-                    &guards,
+                    guards(),
                     &receipts,
                 )
                 .await
@@ -1216,41 +1219,32 @@ mod tests {
         }
         fs::write(&receipt_path, &bytes).unwrap();
         let removal = workflow
-            .remove_initial_shortcut_links_candidate(
+            .uninstall_initial_shortcuts_candidate(
                 &release,
                 source(),
                 &target_text,
-                &guards,
+                guards(),
                 &receipts,
             )
             .await
             .unwrap();
         let plan = removal.shortcut_removal_plan.as_ref().unwrap();
-        assert_eq!(plan.confirmed_steps(), actions.len());
+        assert_eq!(plan.confirmed_steps(), actions.len() + 4);
         assert!(!plan.pending());
-        assert!(!plan.is_complete());
-        assert_eq!(
-            journal
-                .get(&package)
-                .await
-                .unwrap()
-                .unwrap()
-                .shortcut_removal_plan
-                .as_ref(),
-            Some(plan)
-        );
-        assert!(journal.delete(&package).await.is_err());
-        assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
-        assert!(active.directory().join("App.exe").exists());
-        assert_eq!(fs::read(&receipt_path).unwrap(), bytes);
+        assert!(plan.is_complete());
+        assert!(journal.get(&package).await.unwrap().is_none());
+        assert!(state.get(&package).await.unwrap().is_none());
+        assert!(deployment.current(&package).unwrap().is_none());
+        assert!(!deployment.has_uninstall_quarantine(&package).unwrap());
+        assert!(!active.directory().exists());
+        assert!(!receipt_path.exists());
+        assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
         for action in &actions {
             assert!(pin_current_user_shortcut(action).unwrap().is_none());
             let folder = resolve_current_user_shortcut_folder(action.location()).unwrap();
             notify_shell_removed(&folder.join(format!("{name}.lnk")));
         }
-        // Only the isolated test workspace is disposed here. The candidate
-        // has not removed package payload/state/receipt or retired its journal.
-        drop(guards);
+        // Only the isolated test source and unrelated fixture remain here.
         drop(receipts);
         fs::remove_dir_all(root).unwrap();
     }

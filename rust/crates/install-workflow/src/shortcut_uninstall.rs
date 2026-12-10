@@ -1,11 +1,11 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall.rs
-// Amac: Signed kisayol kaldirma adayinin ilk mutation adimlarini calistirmak
+// Amac: Signed kisayol kaldirma adayini tek package lock altinda tamamlamak
 // Modul - Rust Windows Service
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Bound receipt, tum hedefler icin on kontrol ve durable intent
 // Bagimli Oldugu Katman: Service | Repo | Security
 
-use std::io;
+use std::{fs, io};
 
 use turkuaz_installer_domain::{integrations::WindowsShortcutLocation, release::PackageRelease};
 use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJournalError};
@@ -16,8 +16,8 @@ use turkuaz_installer_operation_journal::{
 use turkuaz_installer_operation_lock::acquire_package_lock;
 use turkuaz_installer_package_engine::{
     PinnedIntegrationTarget, PinnedShortcutFolder, current_user_sid_sha256,
-    pin_bound_shortcut_receipt, pin_current_user_shortcut_folder, pin_shortcut_folder,
-    pin_shortcut_observation, prepare_recorded_shortcut_removal,
+    pin_current_user_shortcut_folder, pin_shortcut_folder, pin_shortcut_observation,
+    prepare_bound_shortcut_receipt_removal, prepare_recorded_shortcut_removal,
 };
 
 use crate::{InstallWorkflow, InstallWorkflowError, VerifiedShortcutSource};
@@ -34,16 +34,16 @@ impl InstallWorkflow {
     /// @dev-id TIZ-SHORTCUT-UNINSTALL-LINKS-010
     /// Explicit candidate only. Preflight every link under the package lock,
     /// bind the receipt to installed state and the independently verified
-    /// release/target guards, then execute only the journaled link steps.
-    /// A successful return is NOT a completed uninstall: payload, state and
-    /// receipt are deliberately retained for the dedicated continuation.
-    /// Never invoke this as an automatic cleanup or expose it in the CLI.
-    pub async fn remove_initial_shortcut_links_candidate(
+    /// release/target guards, then execute the complete journaled removal.
+    /// The private receipt directory must be outside the managed package root.
+    /// Failures retain the reserved journal; dedicated replay is not enabled.
+    /// Never invoke this as automatic cleanup or expose it in the CLI.
+    pub async fn uninstall_initial_shortcuts_candidate(
         &self,
         release: &PackageRelease,
         source: VerifiedShortcutSource,
         target_path: &str,
-        targets: &[PinnedIntegrationTarget],
+        targets: Vec<PinnedIntegrationTarget>,
         receipt_folder: &PinnedShortcutFolder,
     ) -> Result<JournalEntry, InstallWorkflowError> {
         let policy = release.install();
@@ -105,7 +105,7 @@ impl InstallWorkflow {
         let root =
             pin_shortcut_folder(active.directory()).map_err(InstallWorkflowError::Package)?;
         let mut evidence = Vec::with_capacity(targets.len());
-        for target in targets {
+        for target in &targets {
             if target.root_object_id() != root.object_id() {
                 return Err(invalid(
                     "shortcut target belongs to a different publication",
@@ -113,8 +113,9 @@ impl InstallWorkflow {
             }
             evidence.push(target.evidence().clone());
         }
-        let receipt = pin_bound_shortcut_receipt(receipt_folder, release, binding.receipt_sha256())
-            .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?;
+        let receipt =
+            prepare_bound_shortcut_receipt_removal(receipt_folder, release, binding.receipt_sha256())
+                .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?;
         receipt
             .receipt()
             .verify_target_evidence(&evidence)
@@ -210,13 +211,139 @@ impl InstallWorkflow {
                 .await
                 .map_err(InstallWorkflowError::Journal)?;
         }
-        // The reserved journal intentionally remains, including after a
-        // fully successful link phase. No payload or state mutation here.
-        if plan.next_step() != Some(ShortcutRemovalStep::QuarantinePayload) || plan.pending() {
-            return Err(invalid(
-                "shortcut removal plan did not reach payload boundary",
-            ));
+        // Recheck the publication before releasing guards for the same-volume
+        // quarantine move. Caller owns the private deployment/state roots.
+        if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user {
+            return Err(invalid("shortcut uninstall user identity changed"));
         }
+        let current = self
+            .options
+            .deployment
+            .verify_current(package)
+            .map_err(InstallWorkflowError::Activation)?
+            .ok_or(InstallWorkflowError::ActiveAndInstalledStateMismatch)?;
+        if current.active() != active {
+            return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
+        }
+        // Windows denies directory renames while these target/ancestor
+        // handles are retained. The package lock stays held.
+        drop(targets);
+        drop(root);
+
+        for expected in [
+            ShortcutRemovalStep::QuarantinePayload,
+            ShortcutRemovalStep::RemoveInstalledState,
+            ShortcutRemovalStep::RemovePayload,
+        ] {
+            if plan.begin_next().map_err(journal_error)? != expected {
+                return Err(invalid("unexpected shortcut uninstall step"));
+            }
+            context
+                .checkpoint_shortcut_removal_required(plan.clone())
+                .await
+                .map_err(InstallWorkflowError::Journal)?;
+            match expected {
+                ShortcutRemovalStep::QuarantinePayload => {
+                    self.options
+                        .deployment
+                        .begin_uninstall(package, installed.version())
+                        .map_err(InstallWorkflowError::Activation)?;
+                    if self
+                        .options
+                        .deployment
+                        .current(package)
+                        .map_err(InstallWorkflowError::Activation)?
+                        .is_some()
+                        || !self
+                            .options
+                            .deployment
+                            .has_uninstall_quarantine(package)
+                            .map_err(InstallWorkflowError::Activation)?
+                    {
+                        return Err(invalid("payload quarantine postcondition failed"));
+                    }
+                }
+                ShortcutRemovalStep::RemoveInstalledState => {
+                    self.options
+                        .state
+                        .delete_bound_shortcut_state(&installed)
+                        .await
+                        .map_err(InstallWorkflowError::State)?;
+                    if self
+                        .options
+                        .state
+                        .get(package)
+                        .await
+                        .map_err(InstallWorkflowError::State)?
+                        .is_some()
+                    {
+                        return Err(invalid("installed state removal postcondition failed"));
+                    }
+                }
+                ShortcutRemovalStep::RemovePayload => {
+                    self.options
+                        .deployment
+                        .finish_uninstall(package)
+                        .map_err(InstallWorkflowError::Activation)?;
+                    if self
+                        .options
+                        .deployment
+                        .has_uninstall_quarantine(package)
+                        .map_err(InstallWorkflowError::Activation)?
+                    {
+                        return Err(invalid("payload removal postcondition failed"));
+                    }
+                }
+                _ => return Err(invalid("unexpected payload removal step")),
+            }
+            plan.confirm_next().map_err(journal_error)?;
+            context
+                .checkpoint_shortcut_removal_required(plan.clone())
+                .await
+                .map_err(InstallWorkflowError::Journal)?;
+        }
+        if plan.begin_next().map_err(journal_error)? != ShortcutRemovalStep::RemoveReceipt {
+            return Err(invalid("unexpected shortcut receipt removal step"));
+        }
+        context
+            .checkpoint_shortcut_removal_required(plan.clone())
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
+        receipt.remove().map_err(InstallWorkflowError::Package)?;
+        let receipt_path = receipt_folder
+            .path()
+            .join(format!("shortcut-{}.json", package.as_str()));
+        match fs::symlink_metadata(receipt_path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(InstallWorkflowError::Io(error)),
+            Ok(_) => return Err(invalid("shortcut receipt removal postcondition failed")),
+        }
+        plan.confirm_next().map_err(journal_error)?;
+        context
+            .checkpoint_shortcut_removal_required(plan.clone())
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
+        // Recheck link absence before retiring the exact journal snapshot.
+        for (index, action) in integration.shortcuts().iter().enumerate() {
+            let folder = pin_current_user_shortcut_folder(action.location())
+                .map_err(InstallWorkflowError::Package)?;
+            if folder.object_id() != folders[index].object_id()
+                || pin_shortcut_observation(folder.path(), action)
+                    .map_err(InstallWorkflowError::Package)?
+                    .is_some()
+            {
+                return Err(invalid("shortcut uninstall final postcondition failed"));
+            }
+        }
+        if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user {
+            return Err(invalid("shortcut uninstall user identity changed"));
+        }
+        journal
+            .finish_shortcut_removal_checkpoint(context.entry())
+            .await
+            .map_err(|error| {
+                InstallWorkflowError::CommittedJournalCleanup(RequiredJournalError::Storage(error))
+            })?;
         Ok(context.entry().clone())
     }
 }

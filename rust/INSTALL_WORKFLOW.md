@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.34
+Version: 0.2.35
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -271,3 +271,7 @@ The first-install lifecycle acceptance now exercises the real link-removal porti
 ## Windows local shortcut publication regression repair
 
 CI #48613869153 passed the real signed first-install and journaled link-removal acceptance but failed the local registration Desktop opt-out case because an owned shortcut did not satisfy the single-link check. The former local publication path created a hard link and relied on best-effort staging deletion. The local ShellLink adapter now releases COM references and uses MoveFileExW with write-through, without REPLACE_EXISTING or COPY_ALLOWED. A successful move leaves no second staging name. Tests cover collision preservation, single-link object observation and immediate registry ownership capture. This addresses a plausible cause of the reported failure; repeat Windows CI is required to establish the actual fix. Both exact formatting diagnostics from that run were applied. No removal of package payload/state/receipt was enabled, and no ownership checks were relaxed.
+
+## Complete first-install shortcut uninstall candidate
+
+The existing Windows acceptance candidate now executes link removal, managed deployment quarantine, exact installed-state deletion, quarantine removal, verified-handle receipt deletion and exact complete journal retirement under one package lock. The receipt is preflighted with DELETE access and kept open until its final disposition. Windows target/root handles are released before moving the managed package root; this uses the existing private deployment root and quarantine contract, not an independently verified handle-based recursive deletion protocol. Failed operations preserve their reserved journal. The real Known Folder test now checks complete removal, modified-receipt refusal and preservation of an unrelated file outside the managed package root. State and journal tests cover exact-snapshot removal. Dedicated interrupted-removal replay and production entry-point wiring remain open; no release or general CLI activation. CI pending.

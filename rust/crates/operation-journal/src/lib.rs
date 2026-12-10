@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.6
+// Version: 0.4.7
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -406,6 +406,45 @@ impl JsonOperationJournalRepository {
             ));
         }
         self.save_document(entry).await
+    }
+
+    /// Caller holds the package lock and verifies all removal postconditions.
+    /// Retire only the exact complete durable snapshot, never a pending step.
+    pub async fn finish_shortcut_removal_checkpoint(
+        &self,
+        expected: &JournalEntry,
+    ) -> Result<(), JournalError> {
+        validate_shortcut_removal_entry(expected)?;
+        if !expected
+            .shortcut_removal_plan
+            .as_ref()
+            .is_some_and(ShortcutRemovalPlan::is_complete)
+        {
+            return Err(JournalError::InvalidEntry(
+                "shortcut removal is not complete",
+            ));
+        }
+        let durable = self
+            .get(&expected.package_id)
+            .await?
+            .ok_or(JournalError::InvalidEntry(
+                "shortcut removal journal missing",
+            ))?;
+        let expected_document = serde_json::to_vec(&JournalDocument::from_entry(expected))
+            .map_err(JournalError::Json)?;
+        let durable_document = serde_json::to_vec(&JournalDocument::from_entry(&durable))
+            .map_err(JournalError::Json)?;
+        if expected_document != durable_document {
+            return Err(JournalError::InvalidEntry(
+                "shortcut removal journal changed",
+            ));
+        }
+        fs::remove_file(self.path_for(&expected.package_id))
+            .await
+            .map_err(JournalError::Io)?;
+        sync_directory(self.options.root_directory())
+            .await
+            .map_err(JournalError::Io)
     }
 
     async fn save_document(&self, entry: &JournalEntry) -> Result<(), JournalError> {
@@ -1042,6 +1081,47 @@ mod tests {
                     .is_err()
             );
             assert!(repository.delete(&entry.package_id).await.is_err());
+            assert!(
+                repository
+                    .finish_shortcut_removal_checkpoint(&stored)
+                    .await
+                    .is_err()
+            );
+            while !stored.shortcut_removal_plan.as_ref().unwrap().is_complete() {
+                stored
+                    .shortcut_removal_plan
+                    .as_mut()
+                    .unwrap()
+                    .begin_next()
+                    .unwrap();
+                repository
+                    .save_shortcut_removal_checkpoint(&stored)
+                    .await
+                    .unwrap();
+                stored
+                    .shortcut_removal_plan
+                    .as_mut()
+                    .unwrap()
+                    .confirm_next()
+                    .unwrap();
+                repository
+                    .save_shortcut_removal_checkpoint(&stored)
+                    .await
+                    .unwrap();
+            }
+            let mut stale = stored.clone();
+            stale.operation_id = Uuid::new_v4();
+            assert!(
+                repository
+                    .finish_shortcut_removal_checkpoint(&stale)
+                    .await
+                    .is_err()
+            );
+            repository
+                .finish_shortcut_removal_checkpoint(&stored)
+                .await
+                .unwrap();
+            assert!(repository.get(&entry.package_id).await.unwrap().is_none());
         });
         std::fs::remove_dir_all(root).unwrap();
     }

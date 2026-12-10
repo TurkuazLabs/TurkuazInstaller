@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/shortcut_receipt.rs
 // Amac: Signed Windows kisayol kayitlarini release ve manifest action ile baglamak
 // Modul - Rust Package Evidence
-// Version: 0.1.8
+// Version: 0.1.9
 // Aciklama: Bounded JSON ve salt okunur mevcut durum siniflandirmasi
 // Bagimli Oldugu Katman: Service | Security
 
@@ -739,6 +739,42 @@ pub fn pin_bound_shortcut_receipt(
     release: &turkuaz_installer_domain::release::PackageRelease,
     expected_digest: &ArtifactDigest,
 ) -> Result<PinnedShortcutReceipt, ShortcutReceiptError> {
+    pin_bound_receipt_with_access(folder, release, expected_digest, false)
+}
+
+/// Owns a DELETE-capable receipt handle; dropping does not delete.
+#[cfg(windows)]
+pub struct PreparedShortcutReceiptRemoval(PinnedShortcutReceipt);
+
+#[cfg(windows)]
+impl PreparedShortcutReceiptRemoval {
+    pub fn receipt(&self) -> &ShortcutReceipt {
+        self.0.receipt()
+    }
+
+    pub fn remove(self) -> Result<(), crate::PackageEngineError> {
+        crate::local_install_receipt::remove_verified_windows_handle(self.0._file)
+    }
+}
+
+/// The verified receipt remains locked until its final journaled disposition.
+#[cfg(windows)]
+pub fn prepare_bound_shortcut_receipt_removal(
+    folder: &crate::PinnedShortcutFolder,
+    release: &turkuaz_installer_domain::release::PackageRelease,
+    expected_digest: &ArtifactDigest,
+) -> Result<PreparedShortcutReceiptRemoval, ShortcutReceiptError> {
+    pin_bound_receipt_with_access(folder, release, expected_digest, true)
+        .map(PreparedShortcutReceiptRemoval)
+}
+
+#[cfg(windows)]
+fn pin_bound_receipt_with_access(
+    folder: &crate::PinnedShortcutFolder,
+    release: &turkuaz_installer_domain::release::PackageRelease,
+    expected_digest: &ArtifactDigest,
+    delete_access: bool,
+) -> Result<PinnedShortcutReceipt, ShortcutReceiptError> {
     use std::{
         io::Read,
         os::windows::fs::{MetadataExt, OpenOptionsExt},
@@ -752,12 +788,17 @@ pub fn pin_bound_shortcut_receipt(
     let path = folder
         .path()
         .join(format!("shortcut-{}.json", release.package_id().as_str()));
-    let mut file = fs::OpenOptions::new()
+    const GENERIC_READ_ACCESS: u32 = 0x8000_0000;
+    const DELETE_ACCESS: u32 = 0x0001_0000;
+    let mut options = fs::OpenOptions::new();
+    options
         .read(true)
         .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .map_err(ShortcutReceiptError::Io)?;
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    if delete_access {
+        options.access_mode(GENERIC_READ_ACCESS | DELETE_ACCESS);
+    }
+    let mut file = options.open(path).map_err(ShortcutReceiptError::Io)?;
     let metadata = file.metadata().map_err(ShortcutReceiptError::Io)?;
     if !metadata.is_file()
         || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0

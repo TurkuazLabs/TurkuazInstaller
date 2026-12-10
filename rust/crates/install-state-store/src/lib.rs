@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-state-store/src/lib.rs
 // Amac: Kurulu package state kayitlarini kalici JSON dosyalarinda yonetmek
 // Modul - Rust Library
-// Version: 0.3.1
+// Version: 0.3.2
 // Aciklama: Bounded okuma, deterministik listeleme ve atomik state guncellemesi saglar
 // Bagimli Oldugu Katman: Repo
 
@@ -226,6 +226,24 @@ impl JsonInstallStateRepository {
         }
     }
 
+    /// Caller holds the package lock and has durably recorded the verified
+    /// uninstall intent. Never remove a different or ordinary state record.
+    pub async fn delete_bound_shortcut_state(
+        &self,
+        expected: &InstalledPackageState,
+    ) -> Result<(), InstallStateStoreError> {
+        if expected.shortcut_evidence().is_none()
+            || self.get(expected.package_id()).await?.as_ref() != Some(expected)
+        {
+            return Err(InstallStateStoreError::InvalidState(
+                "shortcut installed state changed before removal",
+            ));
+        }
+        fs::remove_file(self.path_for(expected.package_id()))
+            .await
+            .map_err(InstallStateStoreError::Io)
+    }
+
     fn path_for(&self, package_id: &PackageId) -> PathBuf {
         self.options
             .root_directory()
@@ -362,7 +380,16 @@ mod shortcut_state_tests {
         assert_eq!(repo.get(&package).await.unwrap(), Some(bound.clone()));
         assert!(repo.save(&plain).await.is_err());
         assert!(repo.delete(&package).await.is_err());
-        assert_eq!(repo.get(&package).await.unwrap(), Some(bound));
+        assert!(repo.delete_bound_shortcut_state(&plain).await.is_err());
+        let changed = plain.with_shortcut_evidence(InstalledShortcutEvidence::new(
+            digest("d"),
+            digest("b"),
+            digest("c"),
+        ));
+        assert!(repo.delete_bound_shortcut_state(&changed).await.is_err());
+        assert_eq!(repo.get(&package).await.unwrap(), Some(bound.clone()));
+        repo.delete_bound_shortcut_state(&bound).await.unwrap();
+        assert!(repo.get(&package).await.unwrap().is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 }
