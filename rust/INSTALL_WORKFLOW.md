@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.42
+Version: 0.2.43
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -303,3 +303,7 @@ The Windows workflow now has a read-only maintenance candidate that checks exact
 ## Draft shortcut maintenance transition contract
 
 A separate typed maintenance plan describes an inactive verified publication, alternating exact old-link disposition and new-link publication, replacement receipt, activation and installed-state commit. It binds the old removal evidence and release version, desired signed identity and unchanged action declarations to an immutable digest. Each step requires a separate pending intent and typed confirmation; object reuse, mismatched evidence, receipt digest reuse and malformed progress are rejected. The contract is not yet part of JournalEntry or the repository writer. Inactive publication and actual replacement still need implementation; the model does not authorize mutation. Draft commit is deliberately not attached to the active PR branch while the preflight CI is pending; tests are unexecuted.
+
+## Draft maintenance journal reservation
+
+The proposed maintenance plan is now connected to the typed package journal and operation context in the draft candidate. The same reserved integration phase excludes ordinary writes/deletion and mixed retention/install/removal plans. A dedicated writer accepts only initial empty progress or a reproducible single begin/confirm transition with unchanged operation identity. Final retirement requires complete exact durable snapshot and replacement receipt bytes matching the recorded digest. The new repository test exercises each boundary, skipped intents, rollback of progress, incorrect operation ID and changed receipt. No live file mutations or production entry point are enabled. The draft is not yet attached to the active PR; tests have not run.

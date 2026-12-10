@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-context/src/lib.rs
 // Amac: Installer operation journal checkpoint yasam dongusunu koordine etmek
 // Modul - Rust Library
-// Version: 0.3.3
+// Version: 0.3.4
 // Aciklama: Typed workflow phase ve reboot resume sozlesmesini uygular
 // Bagimli Oldugu Katman: Service
 
@@ -14,7 +14,7 @@ use turkuaz_installer_domain::{
 };
 use turkuaz_installer_operation_journal::{
     JournalEntry, JournalError, JsonOperationJournalRepository, ShortcutCreationPlan,
-    ShortcutRemovalPlan,
+    ShortcutMaintenancePlan, ShortcutRemovalPlan,
 };
 use uuid::Uuid;
 
@@ -118,6 +118,7 @@ impl InstallerOperationContext {
             retention_plan: None,
             shortcut_plan: None,
             shortcut_removal_plan: None,
+            shortcut_maintenance_plan: None,
         };
         Self { entry, journal }
     }
@@ -253,6 +254,56 @@ impl InstallerOperationContext {
             .as_ref()
             .ok_or(RequiredJournalError::MissingRepository)?
             .save_shortcut_removal_checkpoint(&next)
+            .await
+            .map_err(RequiredJournalError::Storage)?;
+        self.entry = next;
+        Ok(())
+    }
+
+    /// @dev-id TIZ-SHORTCUT-MAINTENANCE-CONTEXT-010
+    /// Start a reserved update or repair before any mutation.
+    /// Caller holds the package lock and establishes signed provenance.
+    pub async fn start_shortcut_maintenance_required(
+        package_id: PackageId,
+        target_path: String,
+        journal: Option<JsonOperationJournalRepository>,
+        plan: ShortcutMaintenancePlan,
+    ) -> Result<Self, RequiredJournalError> {
+        let operation = if plan.is_repair() {
+            InstallerOperationType::Repair
+        } else {
+            InstallerOperationType::Update
+        };
+        let mut context = Self::new_context(
+            package_id,
+            operation,
+            Some(plan.desired_version().to_owned()),
+            target_path,
+            journal,
+        );
+        context.entry.phase = InstallerOperationPhase::ApplyingIntegrations;
+        context.entry.shortcut_maintenance_plan = Some(plan);
+        context
+            .journal
+            .as_ref()
+            .ok_or(RequiredJournalError::MissingRepository)?
+            .save_shortcut_maintenance_checkpoint(&context.entry)
+            .await
+            .map_err(RequiredJournalError::Storage)?;
+        Ok(context)
+    }
+
+    pub async fn checkpoint_shortcut_maintenance_required(
+        &mut self,
+        plan: ShortcutMaintenancePlan,
+    ) -> Result<(), RequiredJournalError> {
+        let mut next = self.entry.clone();
+        next.updated_at_utc = OffsetDateTime::now_utc();
+        next.shortcut_maintenance_plan = Some(plan);
+        self.journal
+            .as_ref()
+            .ok_or(RequiredJournalError::MissingRepository)?
+            .save_shortcut_maintenance_checkpoint(&next)
             .await
             .map_err(RequiredJournalError::Storage)?;
         self.entry = next;

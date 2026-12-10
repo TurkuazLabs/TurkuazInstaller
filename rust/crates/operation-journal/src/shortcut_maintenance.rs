@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin sirali islem kontrati
 // Modul - Rust Repository Contract
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Eski sahiplik, yeni release, payload ve sonuc kanitlarini baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -106,6 +106,57 @@ impl ShortcutMaintenancePlan {
 
     pub fn plan_sha256(&self) -> &str {
         &self.plan_sha256
+    }
+
+    pub fn desired_version(&self) -> &str {
+        &self.desired.version
+    }
+
+    pub fn is_repair(&self) -> bool {
+        self.old_version == self.desired.version
+    }
+
+    pub fn verify_replacement_receipt(&self, bytes: &[u8]) -> Result<(), JournalError> {
+        if bytes.is_empty() || bytes.len() > 128 * 1024 {
+            return Err(invalid("invalid maintenance receipt size"));
+        }
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        if self.new_receipt_sha256.as_deref() != Some(digest.as_str()) {
+            return Err(invalid("maintenance replacement receipt mismatch"));
+        }
+        Ok(())
+    }
+
+    /// Reproduce exactly one transition from the old durable snapshot.
+    /// Earlier recorded object identities and digests cannot be rewritten.
+    pub(super) fn follows(&self, previous: &Self) -> bool {
+        if self == previous {
+            return true;
+        }
+        let mut expected = previous.clone();
+        if !previous.pending() {
+            return expected.begin_next().is_ok() && expected == *self;
+        }
+        let evidence = match previous.next_step() {
+            Some(MaintenanceStep::PublishInactivePayload) => {
+                self.publication_root_id
+                    .clone()
+                    .map(MaintenanceEvidence::PublicationRoot)
+            }
+            Some(MaintenanceStep::PublishNewLink(index)) => {
+                self.new_links
+                    .get(index)
+                    .cloned()
+                    .map(MaintenanceEvidence::Link)
+            }
+            Some(MaintenanceStep::ReplaceReceipt) => self
+                .new_receipt_sha256
+                .clone()
+                .map(MaintenanceEvidence::ReceiptDigest),
+            Some(_) => Some(MaintenanceEvidence::VerifiedPostcondition),
+            None => None,
+        };
+        evidence.is_some_and(|value| expected.confirm_next(value).is_ok() && expected == *self)
     }
 
     pub fn pending(&self) -> bool {
@@ -280,7 +331,7 @@ impl ShortcutMaintenancePlan {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::shortcut_removal::tests::fixture;
 
@@ -288,7 +339,7 @@ mod tests {
         format!("{}:{}", "1".repeat(16), byte.repeat(32))
     }
 
-    fn plan() -> ShortcutMaintenancePlan {
+    pub(crate) fn plan() -> ShortcutMaintenancePlan {
         let old = fixture();
         let actions = old
             .items()

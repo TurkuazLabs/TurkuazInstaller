@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.8
+// Version: 0.4.9
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -118,6 +118,7 @@ pub struct JournalEntry {
     pub retention_plan: Option<RetentionCleanupPlan>,
     pub shortcut_plan: Option<ShortcutCreationPlan>,
     pub shortcut_removal_plan: Option<ShortcutRemovalPlan>,
+    pub shortcut_maintenance_plan: Option<ShortcutMaintenancePlan>,
 }
 
 #[derive(Debug, Clone)]
@@ -237,6 +238,7 @@ impl JsonOperationJournalRepository {
     pub async fn save(&self, entry: &JournalEntry) -> Result<(), JournalError> {
         if entry.shortcut_plan.is_some()
             || entry.shortcut_removal_plan.is_some()
+            || entry.shortcut_maintenance_plan.is_some()
             || entry.phase == InstallerOperationPhase::ApplyingIntegrations
             || self
                 .get(&entry.package_id)
@@ -275,6 +277,7 @@ impl JsonOperationJournalRepository {
         validate_retention_entry(entry)?;
         validate_shortcut_entry(entry)?;
         validate_shortcut_removal_entry(entry)?;
+        validate_shortcut_maintenance_entry(entry)?;
         match self.get(&entry.package_id).await? {
             None if entry.phase == InstallerOperationPhase::Started => {}
             Some(previous)
@@ -451,6 +454,81 @@ impl JsonOperationJournalRepository {
             .map_err(JournalError::Io)
     }
 
+    /// @dev-id TIZ-SHORTCUT-MAINTENANCE-JOURNAL-010
+    /// Reserve the integration phase before any mutation. Caller holds
+    /// the package lock and independently establishes ownership evidence.
+    pub async fn save_shortcut_maintenance_checkpoint(
+        &self,
+        entry: &JournalEntry,
+    ) -> Result<(), JournalError> {
+        validate_shortcut_maintenance_entry(entry)?;
+        let plan = entry
+            .shortcut_maintenance_plan
+            .as_ref()
+            .ok_or(JournalError::InvalidEntry("shortcut maintenance plan missing"))?;
+        let permitted = match self.get(&entry.package_id).await? {
+            None => plan.confirmed_steps() == 0 && !plan.pending(),
+            Some(previous) => {
+                previous.operation == entry.operation
+                    && previous.phase == entry.phase
+                    && previous.operation_id == entry.operation_id
+                    && previous.version == entry.version
+                    && previous.target_path == entry.target_path
+                    && previous.started_at_utc == entry.started_at_utc
+                    && previous.updated_at_utc <= entry.updated_at_utc
+                    && previous
+                        .shortcut_maintenance_plan
+                        .as_ref()
+                        .is_some_and(|old| plan.follows(old))
+            }
+        };
+        if !permitted {
+            return Err(JournalError::InvalidEntry(
+                "shortcut maintenance checkpoint conflicts with durable state",
+            ));
+        }
+        self.save_document(entry).await
+    }
+
+    /// The caller must independently verify active payload, exact bound state
+    /// and live links. Only a complete, unchanged snapshot can be retired.
+    pub async fn finish_shortcut_maintenance_checkpoint(
+        &self,
+        expected: &JournalEntry,
+        receipt_bytes: &[u8],
+    ) -> Result<(), JournalError> {
+        validate_shortcut_maintenance_entry(expected)?;
+        let plan = expected
+            .shortcut_maintenance_plan
+            .as_ref()
+            .ok_or(JournalError::InvalidEntry("shortcut maintenance plan missing"))?;
+        if !plan.is_complete() {
+            return Err(JournalError::InvalidEntry(
+                "shortcut maintenance is not complete",
+            ));
+        }
+        plan.verify_replacement_receipt(receipt_bytes)?;
+        let durable = self
+            .get(&expected.package_id)
+            .await?
+            .ok_or(JournalError::InvalidEntry("shortcut maintenance journal missing"))?;
+        let expected_document = serde_json::to_vec(&JournalDocument::from_entry(expected))
+            .map_err(JournalError::Json)?;
+        let durable_document = serde_json::to_vec(&JournalDocument::from_entry(&durable))
+            .map_err(JournalError::Json)?;
+        if expected_document != durable_document {
+            return Err(JournalError::InvalidEntry(
+                "shortcut maintenance journal changed",
+            ));
+        }
+        fs::remove_file(self.path_for(&expected.package_id))
+            .await
+            .map_err(JournalError::Io)?;
+        sync_directory(self.options.root_directory())
+            .await
+            .map_err(JournalError::Io)
+    }
+
     async fn save_document(&self, entry: &JournalEntry) -> Result<(), JournalError> {
         let document = JournalDocument::from_entry(entry);
         let bytes = serde_json::to_vec_pretty(&document).map_err(JournalError::Json)?;
@@ -602,6 +680,8 @@ struct JournalDocument {
     shortcut_plan: Option<ShortcutCreationPlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shortcut_removal_plan: Option<ShortcutRemovalPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shortcut_maintenance_plan: Option<ShortcutMaintenancePlan>,
 }
 
 impl JournalDocument {
@@ -620,6 +700,7 @@ impl JournalDocument {
             retention_plan: entry.retention_plan.clone(),
             shortcut_plan: entry.shortcut_plan.clone(),
             shortcut_removal_plan: entry.shortcut_removal_plan.clone(),
+            shortcut_maintenance_plan: entry.shortcut_maintenance_plan.clone(),
         }
     }
 
@@ -639,10 +720,12 @@ impl JournalDocument {
             retention_plan: self.retention_plan,
             shortcut_plan: self.shortcut_plan,
             shortcut_removal_plan: self.shortcut_removal_plan,
+            shortcut_maintenance_plan: self.shortcut_maintenance_plan,
         };
         validate_retention_entry(&entry)?;
         validate_shortcut_entry(&entry)?;
         validate_shortcut_removal_entry(&entry)?;
+        validate_shortcut_maintenance_entry(&entry)?;
         Ok(entry)
     }
 }
@@ -652,6 +735,7 @@ fn validate_shortcut_entry(entry: &JournalEntry) -> Result<(), JournalError> {
         if entry.operation != InstallerOperationType::Install
             || entry.phase != InstallerOperationPhase::ApplyingIntegrations
             || entry.shortcut_removal_plan.is_some()
+            || entry.shortcut_maintenance_plan.is_some()
             || entry.operation_id.is_nil()
             || entry.target_path.trim().is_empty()
             || entry.retention_plan.is_some()
@@ -678,6 +762,7 @@ fn validate_shortcut_removal_entry(entry: &JournalEntry) -> Result<(), JournalEr
             || entry.target_path.trim().is_empty()
             || entry.retention_plan.is_some()
             || entry.shortcut_plan.is_some()
+            || entry.shortcut_maintenance_plan.is_some()
             || entry.pending_prerequisite_id.is_some()
             || entry.failure.is_some()
             || entry.version.as_deref().is_none_or(|value| {
@@ -686,6 +771,33 @@ fn validate_shortcut_removal_entry(entry: &JournalEntry) -> Result<(), JournalEr
         {
             return Err(JournalError::InvalidEntry(
                 "invalid shortcut removal journal identity",
+            ));
+        }
+        plan.validate()?;
+    }
+    Ok(())
+}
+
+fn validate_shortcut_maintenance_entry(entry: &JournalEntry) -> Result<(), JournalError> {
+    if let Some(plan) = &entry.shortcut_maintenance_plan {
+        let operation = if plan.is_repair() {
+            InstallerOperationType::Repair
+        } else {
+            InstallerOperationType::Update
+        };
+        if entry.operation != operation
+            || entry.phase != InstallerOperationPhase::ApplyingIntegrations
+            || entry.operation_id.is_nil()
+            || entry.target_path.trim().is_empty()
+            || entry.version.as_deref() != Some(plan.desired_version())
+            || entry.retention_plan.is_some()
+            || entry.shortcut_plan.is_some()
+            || entry.shortcut_removal_plan.is_some()
+            || entry.failure.is_some()
+            || entry.pending_prerequisite_id.is_some()
+        {
+            return Err(JournalError::InvalidEntry(
+                "invalid shortcut maintenance journal identity",
             ));
         }
         plan.validate()?;
@@ -794,7 +906,108 @@ mod tests {
             retention_plan: None,
             shortcut_plan: None,
             shortcut_removal_plan: None,
+            shortcut_maintenance_plan: None,
         }
+    }
+
+    #[test]
+    fn maintenance_journal_reserves_exact_progress_and_receipt() {
+        use sha2::{Digest, Sha256};
+
+        let root = temporary_directory();
+        let repository = JsonOperationJournalRepository::new(
+            JsonOperationJournalRepositoryOptions::new(&root).unwrap(),
+        );
+        block_on(async {
+            let mut entry = sample_entry("qa.maintenance");
+            let mut plan = shortcut_maintenance::tests::plan();
+            entry.operation = InstallerOperationType::Update;
+            entry.version = Some(plan.desired_version().to_owned());
+            entry.phase = InstallerOperationPhase::ApplyingIntegrations;
+            entry.shortcut_maintenance_plan = Some(plan.clone());
+            let original = entry.clone();
+            let mut wrong_operation = entry.clone();
+            wrong_operation.operation = InstallerOperationType::Repair;
+            assert!(
+                repository
+                    .save_shortcut_maintenance_checkpoint(&wrong_operation)
+                    .await
+                    .is_err()
+            );
+            repository
+                .save_shortcut_maintenance_checkpoint(&entry)
+                .await
+                .unwrap();
+            assert!(repository.save(&entry).await.is_err());
+            assert!(repository.delete(&entry.package_id).await.is_err());
+            let bytes = b"replacement receipt";
+            let object = |id: &str| format!("{}:{}", "1".repeat(16), id.repeat(32));
+            while !plan.is_complete() {
+                let step = plan.begin_next().unwrap();
+                let pending = plan.clone();
+                let evidence = match step {
+                    MaintenanceStep::PublishInactivePayload => {
+                        MaintenanceEvidence::PublicationRoot(object("5"))
+                    }
+                    MaintenanceStep::PublishNewLink(_) => {
+                        MaintenanceEvidence::Link(ShortcutOutcome {
+                            object_id: object("6"),
+                            sha256: "a".repeat(64),
+                            size_bytes: 100,
+                        })
+                    }
+                    MaintenanceStep::ReplaceReceipt => {
+                        MaintenanceEvidence::ReceiptDigest(format!("{:x}", Sha256::digest(bytes)))
+                    }
+                    _ => MaintenanceEvidence::VerifiedPostcondition,
+                };
+                plan.confirm_next(evidence).unwrap();
+                entry.shortcut_maintenance_plan = Some(plan.clone());
+                // A result cannot skip the preceding durable intent.
+                assert!(
+                    repository
+                        .save_shortcut_maintenance_checkpoint(&entry)
+                        .await
+                        .is_err()
+                );
+                entry.shortcut_maintenance_plan = Some(pending);
+                repository
+                    .save_shortcut_maintenance_checkpoint(&entry)
+                    .await
+                    .unwrap();
+                entry.shortcut_maintenance_plan = Some(plan.clone());
+                repository
+                    .save_shortcut_maintenance_checkpoint(&entry)
+                    .await
+                    .unwrap();
+            }
+            assert!(
+                repository
+                    .save_shortcut_maintenance_checkpoint(&original)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                repository
+                    .finish_shortcut_maintenance_checkpoint(&entry, b"changed")
+                    .await
+                    .is_err()
+            );
+            let mut stale = entry.clone();
+            stale.operation_id = Uuid::new_v4();
+            assert!(
+                repository
+                    .finish_shortcut_maintenance_checkpoint(&stale, bytes)
+                    .await
+                    .is_err()
+            );
+            repository
+                .finish_shortcut_maintenance_checkpoint(&entry, bytes)
+                .await
+                .unwrap();
+            assert!(repository.get(&entry.package_id).await.unwrap().is_none());
+        });
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
