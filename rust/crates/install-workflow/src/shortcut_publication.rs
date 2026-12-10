@@ -80,9 +80,9 @@ pub async fn publish_current_user_initial_shortcuts(
         .iter()
         .zip(&folders)
     {
-        let mut matching = targets.iter().filter(|target| {
-            target.evidence().relative_path == action.executable_relative_path()
-        });
+        let mut matching = targets
+            .iter()
+            .filter(|target| target.evidence().relative_path == action.executable_relative_path());
         let target = matching
             .next()
             .ok_or(invalid("shortcut target guard missing"))?;

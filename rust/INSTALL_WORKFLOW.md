@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.28
+Version: 0.2.29
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -243,3 +243,7 @@ Windows preparation now derives a SHA-256 digest from the binary process-token u
 ## Confirmed first-install state commit and journal retirement
 
 The workflow now provides a dedicated Windows finalization service under the existing package lock. It requires independently verified release identity, retained target guards, matching first active deployment, current user, live Known Folder links and exact receipt bytes confirmed by the journal. It refuses a conflicting installed state; if absent it writes the expected state, reads it back, and retires only the exact matching complete journal snapshot. Pending or unconfirmed receipts, mismatched bytes and stale operation IDs cannot use the retirement writer. Regression coverage exercises journal retirement refusals and receipt digest mismatch. The generic recovery path and production install gate stay unchanged until the caller, full lifecycle support and end-to-end acceptance are wired. No new CLI entry point. CI pending; the Windows finalization service still needs real lifecycle acceptance.
+
+## Single-lock first-install integration candidate
+
+The Windows workflow now contains an integration candidate that rejects existing state, active publications, receipt collisions and existing Known Folder links before staging. It inspects executable evidence from the verified stage, activates a fresh publication, pins each published target, executes journaled shortcut publication, and commits the installed state and exact confirmed journal under the same package lock. The finalization service has a private already-locked continuation to avoid recursive lock acquisition. Failure leaves durable recovery evidence instead of guessing shortcut ownership. The candidate is not invoked from CLI or setup; current signed intake must supply a verified manifest/trust snapshot, and lifecycle removal/repair/recovery and end-to-end acceptance remain required. CI pending. The prior CI formatting diagnostics have been applied.

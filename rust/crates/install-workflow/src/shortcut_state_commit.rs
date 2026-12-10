@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_state_commit.rs
 // Amac: Tamamlanmis ilk signed kisayol kurulumunun state ve journal gecisini yapmak
 // Modul - Rust Windows Service
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Package lock, aktif root, kullanici, EXE ve receipt kaniti
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -54,6 +54,27 @@ impl InstallWorkflow {
         targets: &[PinnedIntegrationTarget],
         receipt_folder: &PinnedShortcutFolder,
     ) -> Result<ActiveDeployment, InstallWorkflowError> {
+        let _lease = acquire_package_lock(&self.options.lock, release.package_id())
+            .map_err(InstallWorkflowError::Lock)?;
+        self.finish_confirmed_shortcut_install_locked(
+            release,
+            identity,
+            target_path,
+            targets,
+            receipt_folder,
+        )
+        .await
+    }
+
+    /// Internal transaction continuation; the package lock is already held.
+    pub(super) async fn finish_confirmed_shortcut_install_locked(
+        &self,
+        release: &PackageRelease,
+        identity: &ShortcutPlanIdentity,
+        target_path: &str,
+        targets: &[PinnedIntegrationTarget],
+        receipt_folder: &PinnedShortcutFolder,
+    ) -> Result<ActiveDeployment, InstallWorkflowError> {
         let policy = release.install();
         if !policy.prerequisites().is_empty()
             || !policy.preserve_paths().is_empty()
@@ -63,8 +84,6 @@ impl InstallWorkflow {
             return Err(InstallWorkflowError::UnsupportedWindowsIntegrations);
         }
         let package = release.package_id();
-        let _lease = acquire_package_lock(&self.options.lock, package)
-            .map_err(InstallWorkflowError::Lock)?;
         self.require_no_uninstall_quarantine(package)?;
         let journal = self
             .options

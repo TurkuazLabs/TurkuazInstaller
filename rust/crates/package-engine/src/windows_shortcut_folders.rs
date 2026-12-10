@@ -22,8 +22,12 @@ pub fn current_user_sid_sha256() -> Result<String, PackageEngineError> {
     use sha2::{Digest, Sha256};
     use windows_sys::Win32::{
         Foundation::{CloseHandle, ERROR_NO_TOKEN, GetLastError, HANDLE},
-        Security::{GetLengthSid, GetTokenInformation, IsValidSid, TOKEN_QUERY, TOKEN_USER, TokenUser},
-        System::Threading::{GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken},
+        Security::{
+            GetLengthSid, GetTokenInformation, IsValidSid, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        },
+        System::Threading::{
+            GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
+        },
     };
 
     struct Token(HANDLE);
@@ -83,9 +87,11 @@ pub fn current_user_sid_sha256() -> Result<String, PackageEngineError> {
     let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
     let sid = user.User.Sid;
     let start = buffer.as_ptr() as usize;
-    let offset = (sid as usize).checked_sub(start).ok_or(
-        PackageEngineError::InvalidPackage("user SID is outside the token buffer"),
-    )?;
+    let offset = (sid as usize)
+        .checked_sub(start)
+        .ok_or(PackageEngineError::InvalidPackage(
+            "user SID is outside the token buffer",
+        ))?;
     // A SID has an eight-byte header and at most 15 four-byte subauthorities.
     if offset < std::mem::size_of::<TOKEN_USER>() || offset > written.saturating_sub(8) {
         return Err(PackageEngineError::InvalidPackage(
@@ -96,7 +102,9 @@ pub fn current_user_sid_sha256() -> Result<String, PackageEngineError> {
     let subauthorities = unsafe { *sid.cast::<u8>().add(1) } as usize;
     let sid_len = 8 + 4 * subauthorities;
     if subauthorities > 15 || sid_len > written - offset {
-        return Err(PackageEngineError::InvalidPackage("invalid user SID length"));
+        return Err(PackageEngineError::InvalidPackage(
+            "invalid user SID length",
+        ));
     }
     // SAFETY: the full SID buffer was bounds-checked above.
     if unsafe { IsValidSid(sid) } == 0 || unsafe { GetLengthSid(sid) } as usize != sid_len {
