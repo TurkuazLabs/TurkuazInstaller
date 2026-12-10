@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall.rs
 // Amac: Signed kisayol kaldirma adayini tek package lock altinda tamamlamak
 // Modul - Rust Windows Service
-// Version: 0.1.5
+// Version: 0.1.6
 // Aciklama: Bound receipt, tum hedefler icin on kontrol ve durable intent
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -31,6 +31,14 @@ fn invalid(message: &'static str) -> InstallWorkflowError {
 
 fn journal_error(error: JournalError) -> InstallWorkflowError {
     InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+}
+
+fn require_absent_receipt(path: &std::path::Path) -> Result<(), InstallWorkflowError> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(InstallWorkflowError::Io(error)),
+        Ok(_) => Err(invalid("shortcut receipt remains after removal")),
+    }
 }
 
 impl InstallWorkflow {
@@ -298,6 +306,7 @@ impl InstallWorkflow {
         {
             return Err(invalid("late shortcut removal final evidence changed"));
         }
+        require_absent_receipt(&path)?;
         journal
             .finish_shortcut_removal_checkpoint(context.entry())
             .await
@@ -743,9 +752,27 @@ impl InstallWorkflow {
                 return Err(invalid("shortcut uninstall final postcondition failed"));
             }
         }
-        if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user {
-            return Err(invalid("shortcut uninstall user identity changed"));
+        if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user
+            || !self
+                .options
+                .deployment
+                .uninstall_roots_absent(package)
+                .map_err(InstallWorkflowError::Activation)?
+            || self
+                .options
+                .state
+                .get(package)
+                .await
+                .map_err(InstallWorkflowError::State)?
+                .is_some()
+        {
+            return Err(invalid("shortcut uninstall final evidence changed"));
         }
+        require_absent_receipt(
+            &receipt_folder
+                .path()
+                .join(format!("shortcut-{}.json", package.as_str())),
+        )?;
         journal
             .finish_shortcut_removal_checkpoint(context.entry())
             .await

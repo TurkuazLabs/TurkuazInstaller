@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.39
+Version: 0.2.40
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -291,3 +291,7 @@ Before the ordinary installed record is removed, the dedicated workflow retains 
 ## Late removal recovery after payload absence
 
 An explicit candidate reconciles a pending payload-removal result only if both internally resolved deployment roots and ordinary state are absent. It validates the retained anchor, immutable plan, operation ID, independently supplied release and manifest/trust digests, user, receipt folder and every manifest action. Confirmed removed links must remain absent. It verifies and removes the bound receipt by handle or accepts absence only after a durable receipt-removal intent, then retires the exact complete journal and anchor. Ordinary install and shortcut install now reject retained anchors before staging. The Windows fixture simulates payload deletion before its result checkpoint and checks wrong-manifest refusal and complete cleanup. Partial quarantine deletion and orphan anchors without a journal remain blocked. The prior three formatting diagnostics are applied; CI pending and no production CLI activation.
+
+## Final removal postcondition and interruption matrix
+
+Both fresh and late candidate removal paths now recheck receipt absence immediately before retiring the complete journal. Fresh removal also rechecks both managed roots and ordinary state. The Windows Known Folder acceptance fixture uses a typed interruption boundary and adds two scenarios: after ordinary installed-state deletion before confirmation, and after receipt deletion before confirmation. The existing CI filter selects all six acceptance cases. Each must keep the reserved evidence through the interruption and finish with no journal, anchor, managed roots, ordinary state or links while preserving the unrelated fixture. These are simulated checkpoints, not physical power-loss tests. Orphan anchors after journal retirement and partial quarantine deletion remain fail-closed; the private repository contract is unchanged. CI pending.

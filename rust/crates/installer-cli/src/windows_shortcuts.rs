@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.24
+// Version: 0.1.25
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -946,32 +946,61 @@ mod tests {
     #[tokio::test]
     #[ignore = "uses actual Windows current-user Known Folders"]
     async fn first_install_candidate_acceptance_uses_real_known_folders() {
-        first_install_acceptance_fixture(false, false, false).await;
+        first_install_acceptance_fixture(RemovalBoundary::Normal).await;
     }
 
     #[tokio::test]
     #[ignore = "uses actual Windows current-user Known Folders"]
     async fn first_install_candidate_acceptance_uses_real_known_folders_after_interruption() {
-        first_install_acceptance_fixture(true, false, false).await;
+        first_install_acceptance_fixture(RemovalBoundary::Link).await;
     }
 
     #[tokio::test]
     #[ignore = "uses actual Windows current-user Known Folders"]
     async fn first_install_candidate_acceptance_uses_real_known_folders_after_quarantine() {
-        first_install_acceptance_fixture(true, true, false).await;
+        first_install_acceptance_fixture(RemovalBoundary::Quarantine).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_after_state_removal() {
+        first_install_acceptance_fixture(RemovalBoundary::InstalledState).await;
     }
 
     #[tokio::test]
     #[ignore = "uses actual Windows current-user Known Folders"]
     async fn first_install_candidate_acceptance_uses_real_known_folders_after_payload_removal() {
-        first_install_acceptance_fixture(true, true, true).await;
+        first_install_acceptance_fixture(RemovalBoundary::Payload).await;
     }
 
-    async fn first_install_acceptance_fixture(
-        interrupted: bool,
-        quarantined: bool,
-        payload_removed: bool,
-    ) {
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_after_receipt_removal() {
+        first_install_acceptance_fixture(RemovalBoundary::Receipt).await;
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum RemovalBoundary {
+        Normal,
+        Link,
+        Quarantine,
+        InstalledState,
+        Payload,
+        Receipt,
+    }
+
+    async fn first_install_acceptance_fixture(boundary: RemovalBoundary) {
+        let interrupted = boundary != RemovalBoundary::Normal;
+        let quarantined = interrupted && boundary != RemovalBoundary::Link;
+        let state_removed = matches!(
+            boundary,
+            RemovalBoundary::InstalledState | RemovalBoundary::Payload | RemovalBoundary::Receipt
+        );
+        let payload_removed = matches!(
+            boundary,
+            RemovalBoundary::Payload | RemovalBoundary::Receipt
+        );
+        let receipt_removed = boundary == RemovalBoundary::Receipt;
         use std::io::Write;
 
         use sha2::{Digest, Sha256};
@@ -1352,7 +1381,7 @@ mod tests {
                         .unwrap();
                     drop(root_guard);
                     deployment.begin_uninstall(&package, &version).unwrap();
-                    if payload_removed {
+                    if state_removed {
                         use turkuaz_installer_install_state_store::ShortcutRemovalAnchor;
                         plan.confirm_next().unwrap();
                         context
@@ -1377,20 +1406,45 @@ mod tests {
                             .await
                             .unwrap();
                         state.delete_bound_shortcut_state(&installed).await.unwrap();
-                        plan.confirm_next().unwrap();
-                        context
-                            .checkpoint_shortcut_removal_required(plan.clone())
-                            .await
-                            .unwrap();
-                        assert_eq!(
-                            plan.begin_next().unwrap(),
-                            ShortcutRemovalStep::RemovePayload
-                        );
-                        context
-                            .checkpoint_shortcut_removal_required(plan)
-                            .await
-                            .unwrap();
-                        deployment.finish_uninstall(&package).unwrap();
+                        if payload_removed {
+                            plan.confirm_next().unwrap();
+                            context
+                                .checkpoint_shortcut_removal_required(plan.clone())
+                                .await
+                                .unwrap();
+                            assert_eq!(
+                                plan.begin_next().unwrap(),
+                                ShortcutRemovalStep::RemovePayload
+                            );
+                            context
+                                .checkpoint_shortcut_removal_required(plan.clone())
+                                .await
+                                .unwrap();
+                            deployment.finish_uninstall(&package).unwrap();
+                            if receipt_removed {
+                                plan.confirm_next().unwrap();
+                                context
+                                    .checkpoint_shortcut_removal_required(plan.clone())
+                                    .await
+                                    .unwrap();
+                                assert_eq!(
+                                    plan.begin_next().unwrap(),
+                                    ShortcutRemovalStep::RemoveReceipt
+                                );
+                                context
+                                    .checkpoint_shortcut_removal_required(plan)
+                                    .await
+                                    .unwrap();
+                                turkuaz_installer_package_engine::prepare_bound_shortcut_receipt_removal(
+                                    &receipts,
+                                    &release,
+                                    binding.receipt_sha256(),
+                                )
+                                .unwrap()
+                                .remove()
+                                .unwrap();
+                            }
+                        }
                     }
                 }
             }
@@ -1399,6 +1453,16 @@ mod tests {
                 pin_current_user_shortcut(&actions[1]).unwrap().is_none(),
                 quarantined
             );
+            if state_removed {
+                assert!(state.get(&package).await.unwrap().is_none());
+                assert!(
+                    state
+                        .get_shortcut_removal_anchor(&package)
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
+            }
             if quarantined && !payload_removed {
                 let audit = deployment
                     .verify_uninstall_quarantine(&package)
@@ -1427,7 +1491,14 @@ mod tests {
                         .await
                         .is_err()
                 );
-                assert!(receipt_path.exists());
+                assert_eq!(receipt_path.exists(), !receipt_removed);
+                assert!(
+                    state
+                        .get_shortcut_removal_anchor(&package)
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
                 workflow
                     .finish_removed_shortcut_payload_candidate(
                         &release,
