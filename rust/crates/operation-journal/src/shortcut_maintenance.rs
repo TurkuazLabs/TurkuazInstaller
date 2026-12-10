@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin sirali islem kontrati
 // Modul - Rust Repository Contract
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Eski sahiplik, yeni release, payload ve sonuc kanitlarini baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -127,6 +127,11 @@ impl ShortcutMaintenancePlan {
 
     pub fn publication_root_id(&self) -> Option<&str> {
         self.publication_root_id.as_deref()
+    }
+
+    /// Confirmed replacement objects, in the immutable action order.
+    pub fn new_links(&self) -> &[ShortcutOutcome] {
+        &self.new_links
     }
 
     pub fn desired_version(&self) -> &str {

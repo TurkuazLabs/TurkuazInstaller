@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.31
+// Version: 0.1.32
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1427,6 +1427,13 @@ mod tests {
                     .await
                     .unwrap();
                 let transferred_plan = transferred.shortcut_maintenance_plan.as_ref().unwrap();
+                let durable = journal.get(&package).await.unwrap().unwrap();
+                assert_eq!(durable.operation_id, transferred.operation_id);
+                assert_eq!(
+                    durable.shortcut_maintenance_plan.as_ref(),
+                    Some(transferred_plan)
+                );
+                assert_eq!(transferred_plan.new_links().len(), actions.len());
                 assert_eq!(transferred.operation_id, entry.operation_id);
                 assert_eq!(transferred_plan.confirmed_steps(), 1 + 2 * actions.len());
                 assert!(!transferred_plan.pending());
@@ -1437,17 +1444,33 @@ mod tests {
                         .unwrap(),
                     bytes
                 );
+                // Replaying a completed transfer must not call the adapter.
+                assert!(
+                    workflow
+                        .transfer_prepared_shortcut_maintenance_candidate(
+                            request().await,
+                            source(),
+                            source(),
+                            |_, _| panic!("completed transfer must not publish again"),
+                        )
+                        .await
+                        .is_err()
+                );
                 // Test-only teardown: remove exact newly published links by handle,
                 // then dispose the isolated temporary repository as a whole.
                 // Never retire the unfinished journal using production APIs.
                 use turkuaz_installer_package_engine::{
                     pin_current_user_shortcut_folder, prepare_recorded_shortcut_removal,
                 };
-                for action in &actions {
+                for (action, outcome) in actions.iter().zip(transferred_plan.new_links()) {
                     let folder = pin_current_user_shortcut_folder(action.location()).unwrap();
                     let link = pin_current_user_shortcut(action).unwrap().unwrap();
                     let old = receipt.entry(action.id()).unwrap();
                     assert_ne!(link.object_id(), old.windows_object_id().unwrap());
+                    assert_eq!(link.object_id(), outcome.object_id);
+                    assert_eq!(link.folder_object_id(), folder.object_id());
+                    assert_eq!(link.observation().sha256, outcome.sha256);
+                    assert_eq!(link.observation().size_bytes, outcome.size_bytes);
                     let digest = ArtifactDigest::parse_sha256(old.target_sha256()).unwrap();
                     let recorded = link.record(action, &digest).unwrap();
                     drop(link);

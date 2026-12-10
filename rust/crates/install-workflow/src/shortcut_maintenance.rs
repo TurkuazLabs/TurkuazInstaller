@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin mutation oncesi dogrulama
 // Modul - Rust Windows Service
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Verified artifact, installed state, receipt ve live link evidence
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -502,7 +502,8 @@ impl InstallWorkflow {
                         .ok_or_else(|| invalid("maintenance recovery plan missing"))?;
                     plan.verify_initial_evidence(&initial).map_err(journal_error)?;
                     let context = InstallerOperationContext::resume_shortcut_maintenance_required(
-                        entry, journal.clone(),
+                        entry,
+                        journal.clone(),
                     )
                     .await
                     .map_err(InstallWorkflowError::Journal)?;
@@ -531,14 +532,18 @@ impl InstallWorkflow {
                     self.options
                         .deployment
                         .prepare_maintenance_publication(
-                            &stage, &active, context.entry().operation_id,
+                            &stage,
+                            &active,
+                            context.entry().operation_id,
                         )
                         .map_err(InstallWorkflowError::Activation)?
                 } else {
                     self.options
                         .deployment
                         .verify_maintenance_publication(
-                            &stage, &active, context.entry().operation_id,
+                            &stage,
+                            &active,
+                            context.entry().operation_id,
                         )
                         .map_err(InstallWorkflowError::Activation)?
                 };
@@ -640,6 +645,14 @@ impl InstallWorkflow {
                             .checkpoint_shortcut_maintenance_required(plan.clone())
                             .await
                             .map_err(InstallWorkflowError::Journal)?;
+                        let current_folder = pin_current_user_shortcut_folder(action.location())
+                            .map_err(InstallWorkflowError::Package)?;
+                        if current_folder.object_id() != folder.object_id()
+                            || current_user_sid_sha256().map_err(InstallWorkflowError::Package)?
+                                != user
+                        {
+                            return Err(invalid("maintenance publication destination changed"));
+                        }
                         if plan.begin_next().map_err(journal_error)?
                             != MaintenanceStep::PublishNewLink(index)
                         {
@@ -660,7 +673,8 @@ impl InstallWorkflow {
                         let live = pin_shortcut_observation(folder.path(), action)
                             .map_err(InstallWorkflowError::Package)?
                             .ok_or_else(|| invalid("maintenance published link missing"))?;
-                        if live.classify(Some(&record)) != ShortcutStatus::RecordedObjectMatch
+                        if live.folder_object_id() != folder.object_id()
+                            || live.classify(Some(&record)) != ShortcutStatus::RecordedObjectMatch
                             || current_user_sid_sha256().map_err(InstallWorkflowError::Package)?
                                 != user
                         {

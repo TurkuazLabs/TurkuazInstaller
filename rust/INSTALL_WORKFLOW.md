@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.48
+Version: 0.2.49
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -327,3 +327,7 @@ Explicit maintenance preparation resume reconstructs immutable old/new signed ev
 ## Draft maintenance link transfer boundary
 
 The explicit transfer candidate requires a fully confirmed inactive publication and independently reconstructed old/new evidence under the package lock. It drops read-only link observations, acquires exact owned-object deletion handles for all old links before mutation, then persists each removal intent/result and no-clobber publication intent/result. Fresh link identity is checked against a pinned observation of its destination and the desired target guard. It stops before receipt replacement: the old installed state, receipt and active deployment are unchanged. A pending or partially completed link transfer is deliberately not replayed automatically; recovery, receipt replacement, activation and final state commit remain outstanding. The existing maintenance acceptance fixture exercises real current-user link transfer and isolated test-only cleanup. CI not run for this draft.
+
+## Maintenance transfer acceptance evidence
+
+Recheck current user and Known Folder identity immediately before new-link publication and compare the live observation folder with the pinned destination. The acceptance fixture now compares every new link's identity, length and digest against the durable maintenance outcomes, not merely a freshly constructed receipt; a second transfer attempt must fail without invoking the publisher. This remains an intermediate checkpoint, not completed maintenance. Receipt replacement, activation and state commit are still gated. CI for this candidate is pending.
