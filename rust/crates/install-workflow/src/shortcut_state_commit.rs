@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_state_commit.rs
 // Amac: Tamamlanmis ilk signed kisayol kurulumunun state ve journal gecisini yapmak
 // Modul - Rust Windows Service
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Package lock, aktif root, kullanici, EXE ve receipt kaniti
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -12,7 +12,11 @@ use std::{
 };
 
 use turkuaz_installer_deployment_activation::ActiveDeployment;
-use turkuaz_installer_domain::{release::PackageRelease, state::InstalledPackageState};
+use turkuaz_installer_domain::{
+    artifact_digest::ArtifactDigest,
+    release::PackageRelease,
+    state::{InstalledPackageState, InstalledShortcutEvidence},
+};
 use turkuaz_installer_operation_context::RequiredJournalError;
 use turkuaz_installer_operation_journal::ShortcutPlanIdentity;
 use turkuaz_installer_operation_lock::acquire_package_lock;
@@ -161,12 +165,24 @@ impl InstallWorkflow {
         let (_receipt, _links) =
             verify_initial_shortcut_live_completion(&entry, release, identity, &bytes, &evidence)
                 .map_err(evidence_error)?;
+        let receipt_digest = ArtifactDigest::parse_sha256(
+            plan.receipt_sha256()
+                .ok_or_else(|| invalid("shortcut receipt digest missing"))?,
+        )
+        .map_err(|_| invalid("shortcut receipt digest invalid"))?;
+        let user_digest = ArtifactDigest::parse_sha256(&identity.user_sid_sha256)
+            .map_err(|_| invalid("shortcut user digest invalid"))?;
         let expected = InstalledPackageState::new(
             package.clone(),
             release.version().clone(),
             release.channel(),
             target_path,
-        );
+        )
+        .with_shortcut_evidence(InstalledShortcutEvidence::new(
+            receipt_digest,
+            user_digest,
+            release.artifact().digest().clone(),
+        ));
         match self
             .options
             .state

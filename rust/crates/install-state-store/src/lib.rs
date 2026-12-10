@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-state-store/src/lib.rs
 // Amac: Kurulu package state kayitlarini kalici JSON dosyalarinda yonetmek
 // Modul - Rust Library
-// Version: 0.3.0
+// Version: 0.3.1
 // Aciklama: Bounded okuma, deterministik listeleme ve atomik state guncellemesi saglar
 // Bagimli Oldugu Katman: Repo
 
@@ -17,8 +17,11 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
 };
 use turkuaz_installer_domain::{
-    package_id::PackageId, release_channel::ReleaseChannel, semantic_version::SemanticVersion,
-    state::InstalledPackageState,
+    artifact_digest::ArtifactDigest,
+    package_id::PackageId,
+    release_channel::ReleaseChannel,
+    semantic_version::SemanticVersion,
+    state::{InstalledPackageState, InstalledShortcutEvidence},
 };
 use uuid::Uuid;
 
@@ -166,6 +169,13 @@ impl JsonInstallStateRepository {
     /// @contract Serializes the existing PascalCase/numeric-enum JSON shape and atomically replaces the package file.
     /// @depends Tokio filesystem, serde JSON, and Community domain types.
     pub async fn save(&self, state: &InstalledPackageState) -> Result<(), InstallStateStoreError> {
+        if let Some(previous) = self.get(state.package_id()).await? {
+            if previous.shortcut_evidence().is_some() && previous != *state {
+                return Err(InstallStateStoreError::InvalidState(
+                    "shortcut installation requires dedicated state transition",
+                ));
+            }
+        }
         fs::create_dir_all(self.options.root_directory())
             .await
             .map_err(InstallStateStoreError::Io)?;
@@ -200,6 +210,15 @@ impl JsonInstallStateRepository {
     }
 
     pub async fn delete(&self, package_id: &PackageId) -> Result<(), InstallStateStoreError> {
+        if self
+            .get(package_id)
+            .await?
+            .is_some_and(|state| state.shortcut_evidence().is_some())
+        {
+            return Err(InstallStateStoreError::InvalidState(
+                "shortcut installation requires dedicated state removal",
+            ));
+        }
         match fs::remove_file(self.path_for(package_id)).await {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -249,6 +268,16 @@ struct StateDocument {
     version: String,
     channel: i32,
     target_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shortcut_evidence: Option<ShortcutEvidenceDocument>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+struct ShortcutEvidenceDocument {
+    receipt_sha256: String,
+    user_sid_sha256: String,
+    artifact_sha256: String,
 }
 
 impl StateDocument {
@@ -261,6 +290,13 @@ impl StateDocument {
                 ReleaseChannel::Beta => 1,
             },
             target_path: state.target_path().to_owned(),
+            shortcut_evidence: state
+                .shortcut_evidence()
+                .map(|evidence| ShortcutEvidenceDocument {
+                    receipt_sha256: evidence.receipt_sha256().to_string(),
+                    user_sid_sha256: evidence.user_sid_sha256().to_string(),
+                    artifact_sha256: evidence.artifact_sha256().to_string(),
+                }),
         }
     }
 
@@ -279,11 +315,55 @@ impl StateDocument {
             }
         };
 
-        Ok(InstalledPackageState::new(
-            package_id,
-            version,
-            channel,
-            &self.target_path,
-        ))
+        let mut state = InstalledPackageState::new(package_id, version, channel, &self.target_path);
+        if let Some(evidence) = self.shortcut_evidence {
+            let parse = |value: &str| {
+                ArtifactDigest::parse_sha256(value).map_err(|_| {
+                    InstallStateStoreError::InvalidState("invalid shortcut evidence digest")
+                })
+            };
+            state = state.with_shortcut_evidence(InstalledShortcutEvidence::new(
+                parse(&evidence.receipt_sha256)?,
+                parse(&evidence.user_sid_sha256)?,
+                parse(&evidence.artifact_sha256)?,
+            ));
+        }
+        Ok(state)
+    }
+}
+
+#[cfg(test)]
+mod shortcut_state_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shortcut_evidence_roundtrips_and_blocks_ordinary_state_loss() {
+        let root = std::env::temp_dir().join(format!("ti-state-{}", Uuid::new_v4()));
+        let repo = JsonInstallStateRepository::new(
+            JsonInstallStateRepositoryOptions::new(&root).unwrap(),
+        );
+        let package = PackageId::parse("qa.shortcut-state").unwrap();
+        let plain = InstalledPackageState::new(
+            package.clone(),
+            SemanticVersion::parse("1.0.0").unwrap(),
+            ReleaseChannel::Stable,
+            "target",
+        );
+        let digest = |c: &str| ArtifactDigest::parse_sha256(&c.repeat(64)).unwrap();
+        repo.save(&plain).await.unwrap();
+        assert_eq!(repo.get(&package).await.unwrap(), Some(plain.clone()));
+        let bound = plain
+            .clone()
+            .with_shortcut_evidence(InstalledShortcutEvidence::new(
+                digest("a"),
+                digest("b"),
+                digest("c"),
+            ));
+        repo.save(&bound).await.unwrap();
+        assert_eq!(repo.get(&package).await.unwrap(), Some(bound.clone()));
+        assert!(repo.save(&plain).await.is_err());
+        assert!(repo.delete(&package).await.is_err());
+        assert_eq!(repo.get(&package).await.unwrap(), Some(bound));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

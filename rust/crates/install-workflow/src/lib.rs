@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/lib.rs
 // Amac: Verified full package'i stage edip versioned deployment ve installed state akisina baglamak
 // Modul - Rust Library
-// Version: 0.3.7
+// Version: 0.3.8
 // Aciklama: Package-scoped lock altinda install/update state gecislerini orkestre eder
 // Bagimli Oldugu Katman: Service
 
@@ -305,6 +305,9 @@ impl InstallWorkflow {
                 return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
             }
             (InstallerOperationType::Update, Some(state), Some(active)) => {
+                if state.shortcut_evidence().is_some() {
+                    return Err(InstallWorkflowError::UnsupportedWindowsIntegrations);
+                }
                 if state.version() != active.version() {
                     return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
                 }
@@ -456,6 +459,9 @@ impl InstallWorkflow {
             .await
             .map_err(InstallWorkflowError::State)?
             .ok_or(InstallWorkflowError::NotInstalled)?;
+        if installed.shortcut_evidence().is_some() {
+            return Err(InstallWorkflowError::UnsupportedWindowsIntegrations);
+        }
         if !installed.target_path().eq_ignore_ascii_case(target_path) {
             return Err(InstallWorkflowError::TargetPathChanged);
         }
@@ -564,6 +570,9 @@ impl InstallWorkflow {
             .await
             .map_err(InstallWorkflowError::State)?
             .ok_or(InstallWorkflowError::NotInstalled)?;
+        if installed.shortcut_evidence().is_some() {
+            return Err(InstallWorkflowError::UnsupportedWindowsIntegrations);
+        }
         if !installed.target_path().eq_ignore_ascii_case(target_path) {
             return Err(InstallWorkflowError::TargetPathChanged);
         }
@@ -661,6 +670,9 @@ impl InstallWorkflow {
             .map_err(InstallWorkflowError::Activation)?
             .ok_or(InstallWorkflowError::ActiveAndInstalledStateMismatch)?;
 
+        if current_state.shortcut_evidence().is_some() {
+            return Err(InstallWorkflowError::UnsupportedWindowsIntegrations);
+        }
         if current_state.version() != current_active.version() {
             return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
         }

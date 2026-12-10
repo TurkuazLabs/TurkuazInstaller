@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.30
+Version: 0.2.31
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -255,3 +255,7 @@ A dedicated ignored-by-default Windows test now builds a fixture TZPKG with a re
 ## Verified shortcut removal preflight
 
 The package engine reuses its existing Windows handle-disposition primitive. A separate preparation API opens a recorded shortcut with read/DELETE access, denies write/delete sharing, retains folder ancestors, and requires exact action, size, digest and Windows object ID. Missing recorded links are treated as absent; byte-only legacy receipts, replacements and hard links fail closed. Dropping a prepared handle does not delete the file. The explicit removal method disposes only that retained handle, without reopening its name. The existing shortcut_receipt Windows test group covers sharing, same-byte replacement, hard links, drop without deletion and repeat absence. The caller still needs trusted receipt provenance, current-user scope, the package lock and durable removal planning. Production uninstall remains gated for signed integration candidates; this primitive does not perform package uninstall or recover interrupted removal. Applied all four formatting corrections reported by CI #48608404867. New CI pending.
+
+## Installed shortcut ownership binding
+
+Successful candidate finalization now retains the exact receipt, user SID and artifact SHA-256 digests in the installed-state document before retiring the operation journal. Legacy plain state still decodes. Ordinary state overwrite/removal, update, repair, rollback and uninstall refuse a bound installation, and generic journal recovery cannot rewrite it. The Windows first-install acceptance fixture checks this binding and refusal, then exercises verified-handle removal for its own unique links instead of path-based deletion. State roundtrip and refusal tests cover the new persisted field. This deliberately does not yet implement transactional package uninstall: receipt provenance, durable removal progress and coordinated package/state retirement still need a dedicated lifecycle path. CI pending.

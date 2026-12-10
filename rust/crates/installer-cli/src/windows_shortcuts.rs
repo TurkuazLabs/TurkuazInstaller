@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.17
+// Version: 0.1.18
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1074,6 +1074,8 @@ mod tests {
             .await
             .unwrap();
         let installed = state.get(&package).await.unwrap().unwrap();
+        let binding = installed.shortcut_evidence().unwrap();
+        assert_eq!(binding.artifact_sha256(), descriptor.digest());
         assert_eq!(installed.version(), &version);
         assert_eq!(installed.target_path(), target_text.as_ref());
         assert_eq!(
@@ -1090,6 +1092,16 @@ mod tests {
         let receipt =
             ShortcutReceipt::decode(&bytes, &package, &version, descriptor.digest(), &policy)
                 .unwrap();
+        assert_eq!(
+            binding.receipt_sha256().as_str(),
+            format!("{:x}", Sha256::digest(&bytes))
+        );
+        assert!(matches!(
+            workflow.uninstall(&package, &target_text).await,
+            Err(InstallWorkflowError::UnsupportedWindowsIntegrations)
+        ));
+        assert!(deployment.current(&package).unwrap().is_some());
+        assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
         for action in &actions {
             let link = pin_current_user_shortcut(action).unwrap().unwrap();
             assert_eq!(
@@ -1121,14 +1133,18 @@ mod tests {
         // fixture names whose exact Windows object evidence still matches.
         for action in &actions {
             let folder = resolve_current_user_shortcut_folder(action.location()).unwrap();
-            let link = pin_current_user_shortcut(action).unwrap().unwrap();
-            assert_eq!(
-                link.classify(receipt.entry(action.id())),
-                ShortcutStatus::RecordedObjectMatch
-            );
-            drop(link);
+            let guard = pin_shortcut_folder(&folder).unwrap();
+            turkuaz_installer_package_engine::prepare_recorded_shortcut_removal(
+                &guard,
+                action,
+                receipt.entry(action.id()).unwrap(),
+            )
+            .unwrap()
+            .unwrap()
+            .remove()
+            .unwrap();
             let path = folder.join(format!("{name}.lnk"));
-            fs::remove_file(&path).unwrap();
+            assert!(!path.exists());
             notify_shell_removed(&path);
         }
         drop(receipts);

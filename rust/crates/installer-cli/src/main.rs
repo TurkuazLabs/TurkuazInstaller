@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.45
+// Version: 0.2.46
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -1414,6 +1414,17 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
             format!(
                 "Integration checkpoint requires dedicated recovery. No files or state were changed.{detail}"
             ),
+        )
+        .into());
+    }
+
+    if installed
+        .as_ref()
+        .is_some_and(|state| state.shortcut_evidence().is_some())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Recorded shortcut installation requires dedicated recovery. No files or state were changed.",
         )
         .into());
     }
