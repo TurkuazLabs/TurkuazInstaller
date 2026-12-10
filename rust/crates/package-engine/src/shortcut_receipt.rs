@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/shortcut_receipt.rs
 // Amac: Signed Windows kisayol kayitlarini release ve manifest action ile baglamak
 // Modul - Rust Package Evidence
-// Version: 0.1.6
+// Version: 0.1.7
 // Aciklama: Bounded JSON ve salt okunur mevcut durum siniflandirmasi
 // Bagimli Oldugu Katman: Service | Security
 
@@ -608,6 +608,17 @@ pub fn pin_shortcut_observation(
     known_folder: &std::path::Path,
     action: &WindowsShortcutIntegration,
 ) -> Result<Option<PinnedShortcutObservation>, crate::PackageEngineError> {
+    pin_shortcut_with_access(known_folder, action, false)
+}
+
+/// Read-only observations never expose a DELETE-capable handle. Only the
+/// removal preflight below uses this private alternate access mode.
+#[cfg(windows)]
+fn pin_shortcut_with_access(
+    known_folder: &Path,
+    action: &WindowsShortcutIntegration,
+    delete_access: bool,
+) -> Result<Option<PinnedShortcutObservation>, crate::PackageEngineError> {
     use std::{
         collections::HashMap,
         fs,
@@ -639,12 +650,17 @@ pub fn pin_shortcut_observation(
         ))?;
     let folder_object_id = windows_file_identity(folder)?;
     let destination = known_folder.join(format!("{}.lnk", action.name()));
-    let mut file = match fs::OpenOptions::new()
+    const GENERIC_READ_ACCESS: u32 = 0x8000_0000;
+    const DELETE_ACCESS: u32 = 0x0001_0000;
+    let mut options = fs::OpenOptions::new();
+    options
         .read(true)
         .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(destination)
-    {
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    if delete_access {
+        options.access_mode(GENERIC_READ_ACCESS | DELETE_ACCESS);
+    }
+    let mut file = match options.open(destination) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(PackageEngineError::Io(error)),
@@ -682,6 +698,61 @@ pub fn pin_shortcut_observation(
         _file: file,
         _directories: directories,
     }))
+}
+
+/// A removal preflight retains the exact verified object with DELETE
+/// access and denies concurrent writes/deletes. Dropping it never removes
+/// a file. Callers must verify signed release, receipt provenance, user and
+/// Known Folder identity and hold the package lock before using this API.
+#[cfg(windows)]
+pub struct PreparedShortcutRemoval {
+    observation: PinnedShortcutObservation,
+}
+
+#[cfg(windows)]
+impl PreparedShortcutRemoval {
+    /// Dispose only the retained file object, never reopen a path.
+    pub fn remove(self) -> Result<(), crate::PackageEngineError> {
+        let PinnedShortcutObservation {
+            _file,
+            _directories,
+            ..
+        } = self.observation;
+        let result = crate::local_install_receipt::remove_verified_windows_handle(_file);
+        drop(_directories);
+        result
+    }
+}
+
+/// @dev-id TI-SIGNED-LINK-REMOVE-010
+/// Missing recorded links are idempotently absent. An unrelated or altered
+/// object, legacy bytes-only receipt, hard link or sharing violation fails
+/// closed. The caller must independently authenticate the recorded entry
+/// and folder; this primitive cannot establish ownership on its own.
+#[cfg(windows)]
+pub fn prepare_recorded_shortcut_removal(
+    folder: &crate::PinnedShortcutFolder,
+    action: &WindowsShortcutIntegration,
+    recorded: &RecordedShortcut,
+) -> Result<Option<PreparedShortcutRemoval>, crate::PackageEngineError> {
+    use crate::PackageEngineError;
+
+    if !recorded.matches_action(action) || recorded.windows_object_id.is_none() {
+        return Err(PackageEngineError::InvalidPackage(
+            "shortcut removal requires exact recorded object evidence",
+        ));
+    }
+    let Some(observation) = pin_shortcut_with_access(folder.path(), action, true)? else {
+        return Ok(None);
+    };
+    if observation.folder_object_id() != folder.object_id()
+        || observation.classify(Some(recorded)) != ShortcutStatus::RecordedObjectMatch
+    {
+        return Err(PackageEngineError::InvalidPackage(
+            "shortcut removal refused a changed or foreign object",
+        ));
+    }
+    Ok(Some(PreparedShortcutRemoval { observation }))
 }
 
 #[cfg(test)]
@@ -867,6 +938,61 @@ mod tests {
         fs::rename(&moved, &path).unwrap();
         fs::hard_link(&path, &moved).unwrap();
         assert!(pin_shortcut_observation(&root, &action).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn removal_preflight_preserves_replacement_and_disposes_only_recorded_handle() {
+        let root = std::env::temp_dir().join(format!("turkuaz-remove-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let folder = crate::pin_shortcut_folder(&root).unwrap();
+        let action = WindowsShortcutIntegration::new(
+            "launch",
+            "Turkuaz",
+            WindowsShortcutLocation::Desktop,
+            "app.exe",
+        )
+        .unwrap();
+        let path = root.join("Turkuaz.lnk");
+        let moved = root.join("original.lnk");
+        let digest = ArtifactDigest::parse_sha256(&"a".repeat(64)).unwrap();
+        fs::write(&path, b"fixture link").unwrap();
+        let original = pin_shortcut_observation(&root, &action).unwrap().unwrap();
+        let record = original.record(&action, &digest).unwrap();
+        let legacy = RecordedShortcut::new(&action, &digest, original.observation()).unwrap();
+        assert!(prepare_recorded_shortcut_removal(&folder, &action, &legacy).is_err());
+        assert!(prepare_recorded_shortcut_removal(&folder, &action, &record).is_err());
+        drop(original);
+
+        fs::rename(&path, &moved).unwrap();
+        fs::copy(&moved, &path).unwrap();
+        assert!(prepare_recorded_shortcut_removal(&folder, &action, &record).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"fixture link");
+        fs::remove_file(&path).unwrap();
+        fs::rename(&moved, &path).unwrap();
+        fs::hard_link(&path, &moved).unwrap();
+        assert!(prepare_recorded_shortcut_removal(&folder, &action, &record).is_err());
+        fs::remove_file(&moved).unwrap();
+        let prepared = prepare_recorded_shortcut_removal(&folder, &action, &record)
+            .unwrap()
+            .unwrap();
+        assert!(fs::rename(&path, &moved).is_err());
+        assert!(fs::write(&path, b"changed").is_err());
+        drop(prepared);
+        assert_eq!(fs::read(&path).unwrap(), b"fixture link");
+        prepare_recorded_shortcut_removal(&folder, &action, &record)
+            .unwrap()
+            .unwrap()
+            .remove()
+            .unwrap();
+        assert!(!path.exists());
+        assert!(
+            prepare_recorded_shortcut_removal(&folder, &action, &record)
+                .unwrap()
+                .is_none()
+        );
+        drop(folder);
         fs::remove_dir_all(root).unwrap();
     }
 

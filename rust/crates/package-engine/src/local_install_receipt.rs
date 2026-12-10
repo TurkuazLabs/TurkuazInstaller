@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.16
+// Version: 0.1.17
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -824,7 +824,7 @@ pub(super) fn require_single_windows_link(file: &fs::File) -> Result<(), Package
 }
 
 #[cfg(windows)]
-fn remove_verified_windows_handle(handle: fs::File) -> Result<(), PackageEngineError> {
+pub(super) fn remove_verified_windows_handle(handle: fs::File) -> Result<(), PackageEngineError> {
     use std::os::windows::io::AsRawHandle;
 
     let disposition = WindowsFileDispositionInfo { delete_file: 1 };

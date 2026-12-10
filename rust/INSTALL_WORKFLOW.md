@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.29
+Version: 0.2.30
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -251,3 +251,7 @@ The Windows workflow now contains an integration candidate that rejects existing
 ## Real Known Folder first-install acceptance candidate
 
 A dedicated ignored-by-default Windows test now builds a fixture TZPKG with a real executable, validates the artifact, and calls the single-lock first-install service with the existing COM publisher. It runs explicitly in Windows CI, using unique test link names in the runner's actual Desktop and Programs Known Folders. It rejects a foreign Start Menu collision before any deployment/state/journal mutation, checks the active executable, committed state, retired journal and both exact receipt/object matches, then rejects a repeated install. Test-only cleanup is not an uninstall implementation. The fixture uses synthetic manifest/trust digests and does not verify RSA intake in this test; existing signing tests remain separate. No user-visible CLI option is enabled. CI pending.
+
+## Verified shortcut removal preflight
+
+The package engine reuses its existing Windows handle-disposition primitive. A separate preparation API opens a recorded shortcut with read/DELETE access, denies write/delete sharing, retains folder ancestors, and requires exact action, size, digest and Windows object ID. Missing recorded links are treated as absent; byte-only legacy receipts, replacements and hard links fail closed. Dropping a prepared handle does not delete the file. The explicit removal method disposes only that retained handle, without reopening its name. The existing shortcut_receipt Windows test group covers sharing, same-byte replacement, hard links, drop without deletion and repeat absence. The caller still needs trusted receipt provenance, current-user scope, the package lock and durable removal planning. Production uninstall remains gated for signed integration candidates; this primitive does not perform package uninstall or recover interrupted removal. Applied all four formatting corrections reported by CI #48608404867. New CI pending.

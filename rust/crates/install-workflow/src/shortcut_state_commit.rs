@@ -120,14 +120,17 @@ impl InstallWorkflow {
         if active.version() != release.version() || active.previous_version().is_some() {
             return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
         }
-        let root = pin_shortcut_folder(active.directory()).map_err(InstallWorkflowError::Package)?;
+        let root =
+            pin_shortcut_folder(active.directory()).map_err(InstallWorkflowError::Package)?;
         if root.object_id() != identity.publication_root_id {
             return Err(invalid("shortcut active root identity changed"));
         }
         let mut evidence = Vec::with_capacity(targets.len());
         for target in targets {
             if target.root_object_id() != root.object_id() {
-                return Err(invalid("shortcut target belongs to a different publication"));
+                return Err(invalid(
+                    "shortcut target belongs to a different publication",
+                ));
             }
             evidence.push(target.evidence().clone());
         }

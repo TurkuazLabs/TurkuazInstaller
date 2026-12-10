@@ -20,9 +20,8 @@ use turkuaz_installer_operation_journal::ShortcutPlanIdentity;
 use turkuaz_installer_operation_lock::acquire_package_lock;
 use turkuaz_installer_package_engine::{
     PackageExtractionLimits, PinnedShortcutFolder, PinnedShortcutObservation, ShortcutReceiptError,
-    current_user_sid_sha256, inspect_integration_targets,
-    pin_current_user_shortcut_folder, pin_published_integration_target, pin_shortcut_observation,
-    stage_full_package,
+    current_user_sid_sha256, inspect_integration_targets, pin_current_user_shortcut_folder,
+    pin_published_integration_target, pin_shortcut_observation, stage_full_package,
 };
 use uuid::Uuid;
 
@@ -136,10 +135,10 @@ impl InstallWorkflow {
             .checkpoint_required(InstallerOperationPhase::Staging)
             .await
             .map_err(InstallWorkflowError::Journal)?;
-        let stage_path = self
-            .options
-            .staging_root
-            .join(format!("{}-{}", package.as_str(), Uuid::new_v4()));
+        let stage_path =
+            self.options
+                .staging_root
+                .join(format!("{}-{}", package.as_str(), Uuid::new_v4()));
         let result = async {
             let stage = stage_full_package(artifact, &release, &stage_path, limits)
                 .await
