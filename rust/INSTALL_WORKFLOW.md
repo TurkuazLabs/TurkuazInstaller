@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.46
+Version: 0.2.47
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -319,3 +319,7 @@ Windows CI #48645873898 compiled the development binaries but failed compiling t
 ## Journal-bound inactive maintenance preparation candidate
 
 The shared Windows preflight now optionally reserves a typed maintenance operation from independently supplied old/new manifest digests, exact old link ownership, staged target hashes, current user and publication identity. It holds the package lock and read guards from preflight through journal reservation, durable publication intent, operation-scoped inactive copy, new target pinning and result checkpoint. It does not change active.json, installed state, shortcut links or receipt. A failed preparation leaves the reserved journal and any inactive candidate for later dedicated recovery. A seventh real Known Folder acceptance case exercises the integrated preparation, checks the unchanged old live state and exact journal, then performs isolated test-only teardown. Generic recovery reports the maintenance step count and still refuses mutation. This draft is not attached to the active PR while the dependency correction CI is pending; tests have not run. Link replacement, activation, state transition and recovery are not implemented by this step.
+
+## Draft preparation recovery boundary
+
+Explicit maintenance preparation resume reconstructs immutable old/new signed evidence under the package lock and compares the exact plan before reusing its operation ID. An initial unstarted plan can persist its first intent and prepare; an already pending publication is only verified, never copied over or deleted. A confirmed publication must still match the recorded Windows root identity and independent staged files. Later link or receipt steps are refused. The Windows acceptance fixture extends the preparation scenario with wrong manifest rejection, same-operation verified resume, and tampered candidate rejection. Pending missing/partial publication remains blocked; no actual shortcut transfer or activation is enabled. This draft has not run in CI.

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-context/src/lib.rs
 // Amac: Installer operation journal checkpoint yasam dongusunu koordine etmek
 // Modul - Rust Library
-// Version: 0.3.4
+// Version: 0.3.5
 // Aciklama: Typed workflow phase ve reboot resume sozlesmesini uygular
 // Bagimli Oldugu Katman: Service
 
@@ -291,6 +291,33 @@ impl InstallerOperationContext {
             .await
             .map_err(RequiredJournalError::Storage)?;
         Ok(context)
+    }
+
+    /// Caller holds the package lock and independently verifies the plan.
+    /// Never create a missing operation or advance a stale snapshot.
+    pub async fn resume_shortcut_maintenance_required(
+        entry: JournalEntry,
+        journal: JsonOperationJournalRepository,
+    ) -> Result<Self, RequiredJournalError> {
+        let durable = journal
+            .get(&entry.package_id)
+            .await
+            .map_err(RequiredJournalError::Storage)?
+            .ok_or(RequiredJournalError::PendingOperation)?;
+        if durable.operation_id != entry.operation_id
+            || durable.shortcut_maintenance_plan != entry.shortcut_maintenance_plan
+            || entry.shortcut_maintenance_plan.is_none()
+        {
+            return Err(RequiredJournalError::PendingOperation);
+        }
+        journal
+            .save_shortcut_maintenance_checkpoint(&entry)
+            .await
+            .map_err(RequiredJournalError::Storage)?;
+        Ok(Self {
+            entry,
+            journal: Some(journal),
+        })
     }
 
     pub async fn checkpoint_shortcut_maintenance_required(

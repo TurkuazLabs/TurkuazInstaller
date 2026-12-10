@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin mutation oncesi dogrulama
 // Modul - Rust Windows Service
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Verified artifact, installed state, receipt ve live link evidence
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -57,6 +57,10 @@ fn invalid(message: &'static str) -> InstallWorkflowError {
     InstallWorkflowError::Io(io::Error::new(io::ErrorKind::InvalidData, message))
 }
 
+fn journal_error(error: turkuaz_installer_operation_journal::JournalError) -> InstallWorkflowError {
+    InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+}
+
 async fn inspect_verified_artifact(
     artifact: VerifiedArtifact,
     release: &PackageRelease,
@@ -93,7 +97,7 @@ impl InstallWorkflow {
         &self,
         request: ShortcutMaintenanceRequest<'_>,
     ) -> Result<ShortcutMaintenanceCheck, InstallWorkflowError> {
-        self.check_or_prepare_shortcut_maintenance(request, None)
+        self.check_or_prepare_shortcut_maintenance(request, None, false)
             .await
             .map(|(check, _)| check)
     }
@@ -112,16 +116,38 @@ impl InstallWorkflow {
         self.check_or_prepare_shortcut_maintenance(
             request,
             Some((current_source, desired_source)),
+            false,
         )
         .await?
         .1
         .ok_or_else(|| invalid("maintenance preparation did not reserve a journal"))
     }
 
+    /// Resume only the initial publication boundary. A pending copy is
+    /// confirmed only if the complete operation-scoped candidate already
+    /// exists and independently matches verified bytes. Never overwrite
+    /// or delete a partial candidate and never touch existing shortcuts.
+    pub async fn resume_shortcut_maintenance_preparation_candidate(
+        &self,
+        request: ShortcutMaintenanceRequest<'_>,
+        current_source: VerifiedShortcutSource,
+        desired_source: VerifiedShortcutSource,
+    ) -> Result<JournalEntry, InstallWorkflowError> {
+        self.check_or_prepare_shortcut_maintenance(
+            request,
+            Some((current_source, desired_source)),
+            true,
+        )
+        .await?
+        .1
+        .ok_or_else(|| invalid("maintenance preparation journal missing"))
+    }
+
     async fn check_or_prepare_shortcut_maintenance(
         &self,
         request: ShortcutMaintenanceRequest<'_>,
         sources: Option<(VerifiedShortcutSource, VerifiedShortcutSource)>,
+        resume: bool,
     ) -> Result<(ShortcutMaintenanceCheck, Option<JournalEntry>), InstallWorkflowError> {
         let ShortcutMaintenanceRequest {
             kind,
@@ -184,11 +210,11 @@ impl InstallWorkflow {
             .ok_or(InstallWorkflowError::Journal(
                 RequiredJournalError::MissingRepository,
             ))?;
-        if journal
+        let pending = journal
             .get(package)
             .await
-            .map_err(|error| InstallWorkflowError::Journal(RequiredJournalError::Storage(error)))?
-            .is_some()
+            .map_err(journal_error)?;
+        if pending.is_some() != resume
             || self
                 .options
                 .state
@@ -198,6 +224,18 @@ impl InstallWorkflow {
                 .is_some()
         {
             return Err(InstallWorkflowError::RepairHasPendingOperation);
+        }
+        if let Some(entry) = &pending {
+            let plan = entry
+                .shortcut_maintenance_plan
+                .as_ref()
+                .ok_or_else(|| invalid("maintenance recovery plan missing"))?;
+            if entry.target_path != target_path
+                || plan.confirmed_steps() > 1
+                || (plan.confirmed_steps() == 1 && plan.pending())
+            {
+                return Err(invalid("maintenance preparation recovery boundary changed"));
+            }
         }
         let state = self
             .options
@@ -360,10 +398,21 @@ impl InstallWorkflow {
                 }
             }
             let entry = if let Some((old_source, new_source)) = sources {
-                if self.options.deployment.current(package)
-                    .map_err(InstallWorkflowError::Activation)?.as_ref() != Some(&active)
-                    || self.options.state.get(package).await
-                        .map_err(InstallWorkflowError::State)?.as_ref() != Some(&state)
+                if self
+                    .options
+                    .deployment
+                    .current(package)
+                    .map_err(InstallWorkflowError::Activation)?
+                    .as_ref()
+                    != Some(&active)
+                    || self
+                        .options
+                        .state
+                        .get(package)
+                        .await
+                        .map_err(InstallWorkflowError::State)?
+                        .as_ref()
+                        != Some(&state)
                 {
                     return Err(invalid("maintenance source changed before reservation"));
                 }
@@ -389,8 +438,8 @@ impl InstallWorkflow {
                     receipt_folder.object_id().to_owned(),
                     old_items,
                 )
-                .map_err(|error| InstallWorkflowError::Journal(RequiredJournalError::Storage(error)))?;
-                let mut plan = ShortcutMaintenancePlan::new(
+                .map_err(journal_error)?;
+                let initial = ShortcutMaintenancePlan::new(
                     old,
                     current_release.version().to_string(),
                     ShortcutMaintenanceRelease {
@@ -401,27 +450,54 @@ impl InstallWorkflow {
                     },
                     desired_actions,
                 )
-                .map_err(|error| InstallWorkflowError::Journal(RequiredJournalError::Storage(error)))?;
-                let mut context = InstallerOperationContext::start_shortcut_maintenance_required(
-                    package.clone(),
-                    target_path.to_owned(),
-                    self.options.journal.clone(),
-                    plan.clone(),
-                )
-                .await
-                .map_err(InstallWorkflowError::Journal)?;
-                if plan.begin_next().map_err(|error| {
-                    InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
-                })? != MaintenanceStep::PublishInactivePayload {
-                    return Err(invalid("unexpected maintenance preparation step"));
-                }
-                context
-                    .checkpoint_shortcut_maintenance_required(plan.clone())
+                .map_err(journal_error)?;
+                let (mut plan, mut context) = if let Some(entry) = pending {
+                    let plan = entry
+                        .shortcut_maintenance_plan
+                        .clone()
+                        .ok_or_else(|| invalid("maintenance recovery plan missing"))?;
+                    plan.verify_initial_evidence(&initial).map_err(journal_error)?;
+                    let context = InstallerOperationContext::resume_shortcut_maintenance_required(
+                        entry, journal.clone(),
+                    )
                     .await
                     .map_err(InstallWorkflowError::Journal)?;
-                let publication = self.options.deployment
-                    .prepare_maintenance_publication(&stage, &active, context.entry().operation_id)
-                    .map_err(InstallWorkflowError::Activation)?;
+                    (plan, context)
+                } else {
+                    let context = InstallerOperationContext::start_shortcut_maintenance_required(
+                        package.clone(),
+                        target_path.to_owned(),
+                        self.options.journal.clone(),
+                        initial.clone(),
+                    )
+                    .await
+                    .map_err(InstallWorkflowError::Journal)?;
+                    (initial, context)
+                };
+                let publication = if plan.confirmed_steps() == 0 && !plan.pending() {
+                    if plan.begin_next().map_err(journal_error)?
+                        != MaintenanceStep::PublishInactivePayload
+                    {
+                        return Err(invalid("unexpected maintenance preparation step"));
+                    }
+                    context
+                        .checkpoint_shortcut_maintenance_required(plan.clone())
+                        .await
+                        .map_err(InstallWorkflowError::Journal)?;
+                    self.options
+                        .deployment
+                        .prepare_maintenance_publication(
+                            &stage, &active, context.entry().operation_id,
+                        )
+                        .map_err(InstallWorkflowError::Activation)?
+                } else {
+                    self.options
+                        .deployment
+                        .verify_maintenance_publication(
+                            &stage, &active, context.entry().operation_id,
+                        )
+                        .map_err(InstallWorkflowError::Activation)?
+                };
                 let new_root = pin_shortcut_folder(publication.directory())
                     .map_err(InstallWorkflowError::Package)?;
                 let mut new_guards = Vec::new();
@@ -434,30 +510,42 @@ impl InstallWorkflow {
                     new_guards.push(guard);
                 }
                 if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user
-                    || self.options.deployment.current(package)
-                        .map_err(InstallWorkflowError::Activation)?.as_ref() != Some(&active)
+                    || self
+                        .options
+                        .deployment
+                        .current(package)
+                        .map_err(InstallWorkflowError::Activation)?
+                        .as_ref()
+                        != Some(&active)
                 {
                     return Err(invalid("maintenance source changed during preparation"));
                 }
-                plan.confirm_next(MaintenanceEvidence::PublicationRoot(
-                    new_root.object_id().to_owned(),
-                ))
-                .map_err(|error| InstallWorkflowError::Journal(RequiredJournalError::Storage(error)))?;
-                context
-                    .checkpoint_shortcut_maintenance_required(plan)
-                    .await
-                    .map_err(InstallWorkflowError::Journal)?;
+                if plan.pending() {
+                    plan.confirm_next(MaintenanceEvidence::PublicationRoot(
+                        new_root.object_id().to_owned(),
+                    ))
+                    .map_err(journal_error)?;
+                    context
+                        .checkpoint_shortcut_maintenance_required(plan)
+                        .await
+                        .map_err(InstallWorkflowError::Journal)?;
+                } else if plan.publication_root_id() != Some(new_root.object_id()) {
+                    return Err(invalid("maintenance confirmed publication identity changed"));
+                }
                 drop(new_guards);
                 Some(context.entry().clone())
             } else {
                 None
             };
-            Ok((ShortcutMaintenanceCheck {
-                current_targets,
-                desired_targets,
-                missing_action_ids,
-                owned_action_ids,
-            }, entry))
+            Ok((
+                ShortcutMaintenanceCheck {
+                    current_targets,
+                    desired_targets,
+                    missing_action_ids,
+                    owned_action_ids,
+                },
+                entry,
+            ))
         }
         .await;
         drop(current_guards);

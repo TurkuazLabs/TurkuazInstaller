@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.29
+// Version: 0.1.30
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1361,6 +1361,58 @@ mod tests {
                     entry.operation_id
                 ));
                 assert!(candidate.join("App.exe").is_file());
+                let request = async || {
+                    ShortcutMaintenanceRequest {
+                        kind: ShortcutMaintenanceKind::Update,
+                        current_release: &release,
+                        desired_release: &next_release,
+                        current_artifact: verify_staged_artifact(&archive, &descriptor)
+                            .await
+                            .unwrap(),
+                        desired_artifact: verify_staged_artifact(&next_archive, &next_descriptor)
+                            .await
+                            .unwrap(),
+                        target_path: &target_text,
+                        limits,
+                        receipt_folder: &receipts,
+                    }
+                };
+                let mut wrong_source = source();
+                wrong_source.manifest_sha256 =
+                    ArtifactDigest::parse_sha256(&"d".repeat(64)).unwrap();
+                assert!(
+                    workflow
+                        .resume_shortcut_maintenance_preparation_candidate(
+                            request().await,
+                            source(),
+                            wrong_source,
+                        )
+                        .await
+                        .is_err()
+                );
+                let resumed = workflow
+                    .resume_shortcut_maintenance_preparation_candidate(
+                        request().await,
+                        source(),
+                        source(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resumed.operation_id, entry.operation_id);
+                assert_eq!(resumed.shortcut_maintenance_plan.as_ref(), Some(plan));
+                fs::write(candidate.join("unexpected.txt"), b"foreign").unwrap();
+                assert!(
+                    workflow
+                        .resume_shortcut_maintenance_preparation_candidate(
+                            request().await,
+                            source(),
+                            source(),
+                        )
+                        .await
+                        .is_err()
+                );
+                assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
+                assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
                 // Test-only teardown: remove exact original links by handle,
                 // then dispose the isolated temporary repository as a whole.
                 // Never retire the unfinished journal using production APIs.

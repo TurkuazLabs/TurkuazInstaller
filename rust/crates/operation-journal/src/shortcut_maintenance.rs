@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin sirali islem kontrati
 // Modul - Rust Repository Contract
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Eski sahiplik, yeni release, payload ve sonuc kanitlarini baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -106,6 +106,27 @@ impl ShortcutMaintenancePlan {
 
     pub fn plan_sha256(&self) -> &str {
         &self.plan_sha256
+    }
+
+    /// Compare the immutable fields to independently reconstructed evidence.
+    pub fn verify_initial_evidence(&self, initial: &Self) -> Result<(), JournalError> {
+        self.validate()?;
+        initial.validate()?;
+        if initial.pending
+            || initial.confirmed_steps != 0
+            || self.old != initial.old
+            || self.old_version != initial.old_version
+            || self.desired != initial.desired
+            || self.desired_actions != initial.desired_actions
+            || self.plan_sha256 != initial.plan_sha256
+        {
+            return Err(invalid("maintenance initial evidence changed"));
+        }
+        Ok(())
+    }
+
+    pub fn publication_root_id(&self) -> Option<&str> {
+        self.publication_root_id.as_deref()
     }
 
     pub fn desired_version(&self) -> &str {
