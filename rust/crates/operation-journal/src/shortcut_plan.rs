@@ -195,9 +195,10 @@ impl ShortcutCreationPlan {
             || self.actions.len() > 32
             || self.outcomes.len() > self.actions.len()
             || (self.pending && self.outcomes.len() == self.actions.len())
-            || self.receipt_sha256.as_deref().is_some_and(|digest| {
-                !self.is_complete() || !valid_digest(digest)
-            })
+            || self
+                .receipt_sha256
+                .as_deref()
+                .is_some_and(|digest| !self.is_complete() || !valid_digest(digest))
             || !valid_object(&self.identity.publication_root_id)
             || ![
                 &self.identity.artifact_sha256,

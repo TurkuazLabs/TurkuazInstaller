@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.25
+Version: 0.2.26
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -231,3 +231,7 @@ The Windows workflow service preflights all prepared target/folder guards and de
 ## Durable shortcut receipt confirmation
 
 The shortcut plan now retains an optional, monotonic receipt SHA-256 checkpoint after all link outcomes. Legacy records without the field still decode. The initial publication service reads back the exact bounded receipt from a read-only Windows handle that denies write/delete sharing, rejects changed bytes or a reparse object, and persists the receipt digest before returning the retained handle and link guards. Completion verification checks the digest when present. Regressions cover premature confirmation, stale progress, changed bytes and the real ShellLink fixture's durable receipt state. The digest is consistency evidence, not authentication or a license to clear the journal. Production integration, installed-state commit and interrupted-operation recovery are still disabled. CI pending.
+
+## Signed ShellLink publication object continuity
+
+The Windows adapter reuses the existing COM serialization and passes the staging link to a dedicated no-replacement, write-through publication primitive. A read-only staging handle remains open across the move; its file ID, folder ID, size and digest must match the retained destination observation. The real journaled two-link fixture now uses this adapter instead of creating a link and independently reopening its name. The COM apartment is confined to each synchronous adapter invocation. This is not proof of historical ownership or of provenance before the staging handle was opened; production wiring and lifecycle recovery remain gated. CI pending.

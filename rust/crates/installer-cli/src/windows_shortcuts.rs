@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.15
+// Version: 0.1.16
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -226,10 +226,12 @@ impl Drop for ComApartment {
     }
 }
 
-struct TemporaryShortcut(PathBuf);
+struct TemporaryShortcut(Option<PathBuf>);
 impl Drop for TemporaryShortcut {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if let Some(path) = &self.0 {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -244,6 +246,38 @@ fn create_link_file(
     args: Option<&str>,
     icon: Option<&Path>,
 ) -> Result<(), String> {
+    create_link_file_inner(target, destination, name, args, icon, None).map(|_| ())
+}
+
+fn create_signed_link(
+    target: &turkuaz_installer_package_engine::PinnedIntegrationTarget,
+    folder: &turkuaz_installer_package_engine::PinnedShortcutFolder,
+    action: &turkuaz_installer_domain::integrations::WindowsShortcutIntegration,
+) -> Result<turkuaz_installer_package_engine::PinnedShortcutObservation, String> {
+    let _com = ComApartment::enter()?;
+    let destination = folder.path().join(format!("{}.lnk", action.name()));
+    create_link_file_inner(
+        target.path(),
+        &destination,
+        action.name(),
+        None,
+        None,
+        Some((folder, action)),
+    )?
+    .ok_or_else(|| "İmzalı kısayol oluşturma kanıtı eksik.".to_owned())
+}
+
+fn create_link_file_inner(
+    target: &Path,
+    destination: &Path,
+    name: &str,
+    args: Option<&str>,
+    icon: Option<&Path>,
+    signed: Option<(
+        &turkuaz_installer_package_engine::PinnedShortcutFolder,
+        &turkuaz_installer_domain::integrations::WindowsShortcutIntegration,
+    )>,
+) -> Result<Option<turkuaz_installer_package_engine::PinnedShortcutObservation>, String> {
     let parent = destination
         .parent()
         .ok_or("Kısayol hedef klasörü bulunamadı.")?;
@@ -261,7 +295,7 @@ fn create_link_file(
         .open(&staged)
         .map_err(|e| format!("Geçici kısayol dosyası açılamadı: {e}"))?;
     drop(reserved);
-    let _cleanup = TemporaryShortcut(staged.clone());
+    let mut cleanup = TemporaryShortcut(Some(staged.clone()));
 
     let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
         .map_err(|e| format!("Windows ShellLink oluşturulamadı: {e}"))?;
@@ -301,12 +335,24 @@ fn create_link_file(
     unsafe { persist.Save(PCWSTR(staged_w.as_ptr()), true) }
         .map_err(|e| format!("Kısayol kaydedilemedi: {e}"))?;
 
+    if let Some((folder, action)) = signed {
+        // Release COM state before the guarded filesystem publication.
+        drop(persist);
+        drop(link);
+        let observed =
+            turkuaz_installer_package_engine::publish_staged_shortcut(&staged, folder, action)
+                .map_err(|error| error.to_string())?;
+        cleanup.0 = None;
+        notify_shell_created(destination);
+        return Ok(Some(observed));
+    }
+
     // NTFS hard link publication is no-clobber. Do not fall back to a rename
     // that could overwrite an unrelated shortcut.
     fs::hard_link(&staged, destination)
         .map_err(|e| format!("Kısayol güvenli yayımlanamadı: {e}"))?;
     notify_shell_created(destination);
-    Ok(())
+    Ok(None)
 }
 
 #[derive(Default)]
@@ -673,7 +719,7 @@ mod tests {
         };
         use turkuaz_installer_package_engine::{
             IntegrationTargetEvidence, ShortcutReceiptError, pin_published_integration_target,
-            pin_shortcut_folder, pin_shortcut_observation,
+            pin_shortcut_folder,
         };
 
         let nonce = SystemTime::now()
@@ -786,7 +832,6 @@ mod tests {
         assert_eq!(context.entry().phase, InstallerOperationPhase::Applying);
         fs::remove_file(&foreign).unwrap();
 
-        let _com = ComApartment::enter().unwrap();
         let mut calls = 0;
         let published = publish_initial_shortcuts(
             &mut context,
@@ -804,13 +849,10 @@ mod tests {
                     value["ShortcutPlan"]["Outcomes"].as_array().unwrap().len(),
                     calls
                 );
-                let path = item.folder.path().join(format!("{}.lnk", action.name()));
-                create_link_file(item.target.path(), &path, action.name(), None, None)
+                let observed = create_signed_link(item.target, item.folder, action)
                     .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
                 calls += 1;
-                pin_shortcut_observation(item.folder.path(), action)
-                    .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?
-                    .ok_or(ShortcutReceiptError::Invalid("published shortcut missing"))
+                Ok(observed)
             },
         )
         .await

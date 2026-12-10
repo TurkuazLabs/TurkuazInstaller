@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/lib.rs
 // Amac: Verified Turkuaz package archive'larini uygulamadan once guvenli staging alanina cikarmak
 // Modul - Rust Library
-// Version: 1.0.20
+// Version: 1.0.21
 // Aciklama: ZIP-slip, Windows path collision, symlink, duplicate entry ve archive bomb sinirlarini uygular
 // Bagimli Oldugu Katman: Service | Tool
 
@@ -60,6 +60,7 @@ pub use setup_theme::{
 #[cfg(windows)]
 pub use shortcut_receipt::{
     PinnedShortcutObservation, pin_shortcut_observation, publish_initial_shortcut_receipt,
+    publish_staged_shortcut,
 };
 pub use shortcut_receipt::{
     RecordedShortcut, ShortcutObservation, ShortcutReceipt, ShortcutReceiptError, ShortcutStatus,

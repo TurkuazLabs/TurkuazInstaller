@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/shortcut_receipt.rs
 // Amac: Signed Windows kisayol kayitlarini release ve manifest action ile baglamak
 // Modul - Rust Package Evidence
-// Version: 0.1.5
+// Version: 0.1.6
 // Aciklama: Bounded JSON ve salt okunur mevcut durum siniflandirmasi
 // Bagimli Oldugu Katman: Service | Security
 
@@ -516,6 +516,88 @@ impl PinnedShortcutObservation {
             None => ShortcutStatus::RecordedBytesMatch,
         }
     }
+}
+
+/// @dev-id TI-SIGNED-LINK-PUBLISH-010
+/// Publish a caller-created staging link without replacement. Retain its
+/// handle across the rename so a replacement object cannot be mistaken for
+/// the staged file. Caller must establish provenance of the staged bytes.
+#[cfg(windows)]
+pub fn publish_staged_shortcut(
+    staged: &Path,
+    folder: &crate::PinnedShortcutFolder,
+    action: &WindowsShortcutIntegration,
+) -> Result<PinnedShortcutObservation, crate::PackageEngineError> {
+    use std::{
+        io::Read,
+        os::windows::fs::{MetadataExt, OpenOptionsExt},
+    };
+
+    use sha2::{Digest, Sha256};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    };
+
+    use crate::{
+        PackageEngineError,
+        local_install_receipt::{require_single_windows_link, windows_file_identity},
+    };
+
+    let destination = folder.path().join(format!("{}.lnk", action.name()));
+    if staged.parent() != Some(folder.path())
+        || staged == destination
+        || !staged
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("lnk"))
+    {
+        return Err(PackageEngineError::InvalidPackage(
+            "invalid staged shortcut path",
+        ));
+    }
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(staged)
+        .map_err(PackageEngineError::Io)?;
+    let metadata = file.metadata().map_err(PackageEngineError::Io)?;
+    if !metadata.is_file()
+        || metadata.file_attributes() & 0x0400 != 0
+        || !(1..=MAX_LINK_BYTES).contains(&metadata.len())
+    {
+        return Err(PackageEngineError::InvalidPackage(
+            "invalid staged shortcut object",
+        ));
+    }
+    require_single_windows_link(&file)?;
+    let object_id = windows_file_identity(&file)?;
+    let mut digest = Sha256::new();
+    let size = io::copy(
+        &mut Read::by_ref(&mut file).take(MAX_LINK_BYTES + 1),
+        &mut digest,
+    )
+    .map_err(PackageEngineError::Io)?;
+    if size != metadata.len() {
+        return Err(PackageEngineError::InvalidPackage(
+            "staged shortcut size changed",
+        ));
+    }
+    let sha256 = format!("{:x}", digest.finalize());
+    publish_without_replacement(staged, &destination).map_err(PackageEngineError::Io)?;
+    let result = pin_shortcut_observation(folder.path(), action)?.ok_or(
+        PackageEngineError::InvalidPackage("published shortcut is missing"),
+    )?;
+    if result.object_id() != object_id
+        || result.folder_object_id() != folder.object_id()
+        || result.observation().size_bytes != size
+        || result.observation().sha256 != sha256
+    {
+        return Err(PackageEngineError::InvalidPackage(
+            "published shortcut differs from staged object",
+        ));
+    }
+    drop(file);
+    Ok(result)
 }
 
 /// Inspect the exact logical shortcut name under a caller-resolved Known
