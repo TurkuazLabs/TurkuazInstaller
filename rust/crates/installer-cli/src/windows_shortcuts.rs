@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.27
+// Version: 0.1.28
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1309,6 +1309,69 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(update.owned_action_ids, check.owned_action_ids);
+
+            // Separate deployment root: exercise publication without
+            // changing the live shortcut lifecycle fixture.
+            use turkuaz_installer_package_engine::stage_full_package;
+            use uuid::Uuid;
+            let isolated = VersionedDeploymentStore::new(
+                DeploymentActivationOptions::new(root.join("maintenance-test")).unwrap(),
+            );
+            let old_stage = stage_full_package(
+                verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                &release,
+                root.join("maintenance-old-stage"),
+                limits,
+            )
+            .await
+            .unwrap();
+            let old_active = isolated.publish_and_activate(old_stage).unwrap();
+            let new_stage = stage_full_package(
+                verify_staged_artifact(&next_archive, &next_descriptor)
+                    .await
+                    .unwrap(),
+                &next_release,
+                root.join("maintenance-new-stage"),
+                limits,
+            )
+            .await
+            .unwrap();
+            let operation_id = Uuid::new_v4();
+            let prepared = isolated
+                .prepare_maintenance_publication(&new_stage, &old_active, operation_id)
+                .unwrap();
+            assert_ne!(prepared.directory(), old_active.directory());
+            assert_eq!(prepared.version(), next_release.version());
+            assert_eq!(prepared.operation_id(), operation_id);
+            assert_eq!(prepared.entry_point(), Some("App.exe"));
+            assert_eq!(prepared.previous_active(), &old_active);
+            assert_eq!(
+                isolated.current(&package).unwrap(),
+                Some(old_active.clone())
+            );
+            assert_eq!(
+                isolated
+                    .verify_maintenance_publication(&new_stage, &old_active, operation_id)
+                    .unwrap(),
+                prepared
+            );
+            assert!(
+                isolated
+                    .prepare_maintenance_publication(&new_stage, &old_active, operation_id)
+                    .is_err()
+            );
+            assert!(
+                isolated
+                    .verify_maintenance_publication(&new_stage, &old_active, Uuid::new_v4())
+                    .is_err()
+            );
+            fs::write(prepared.directory().join("unexpected.txt"), b"foreign").unwrap();
+            assert!(
+                isolated
+                    .verify_maintenance_publication(&new_stage, &old_active, operation_id)
+                    .is_err()
+            );
+            assert_eq!(isolated.current(&package).unwrap(), Some(old_active));
         }
         assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
         assert_eq!(deployment.current(&package).unwrap().unwrap(), active);

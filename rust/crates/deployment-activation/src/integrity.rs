@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.10
+// Version: 0.1.11
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -420,13 +420,13 @@ fn read_inventory(
     Ok(inventory)
 }
 
-fn inventory_path(package_root: &Path, directory_key: &str) -> PathBuf {
+pub(super) fn inventory_path(package_root: &Path, directory_key: &str) -> PathBuf {
     package_root
         .join(INVENTORY_DIRECTORY)
         .join(format!("{directory_key}.json"))
 }
 
-fn collect_inventory(
+pub(super) fn collect_inventory(
     deployment_directory: &Path,
 ) -> Result<Vec<InventoryEntry>, DeploymentActivationError> {
     ensure_existing_real_directory(deployment_directory)?;
