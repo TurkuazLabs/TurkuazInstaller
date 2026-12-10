@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.34
+// Version: 0.1.35
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1441,8 +1441,8 @@ mod tests {
                 );
                 assert_eq!(transferred_plan.new_links().len(), actions.len());
                 assert_eq!(transferred.operation_id, entry.operation_id);
-                assert_eq!(transferred_plan.confirmed_steps(), 1 + 2 * actions.len());
-                assert!(transferred_plan.pending());
+                assert_eq!(transferred_plan.confirmed_steps(), 2 + 2 * actions.len());
+                assert!(!transferred_plan.pending());
                 assert!(transferred_plan.replacement_receipt_sha256().is_some());
                 assert_ne!(
                     transferred_plan.replacement_receipt_sha256(),
@@ -1450,10 +1450,30 @@ mod tests {
                 );
                 assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
                 assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
-                assert_eq!(
+                let replacement_bytes =
                     fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
-                        .unwrap(),
-                    bytes
+                        .unwrap();
+                assert_ne!(replacement_bytes, bytes);
+                transferred_plan
+                    .verify_replacement_receipt(&replacement_bytes)
+                    .unwrap();
+                let replacement_receipt = ShortcutReceipt::decode(
+                    &replacement_bytes,
+                    &package,
+                    next_release.version(),
+                    next_descriptor.digest(),
+                    &policy,
+                )
+                .unwrap();
+                assert!(
+                    ShortcutReceipt::decode(
+                        &replacement_bytes,
+                        &package,
+                        &version,
+                        descriptor.digest(),
+                        &policy,
+                    )
+                    .is_err()
                 );
                 // Replaying a completed transfer must not call the adapter.
                 assert!(
@@ -1482,10 +1502,13 @@ mod tests {
                     assert_eq!(link.folder_object_id(), folder.object_id());
                     assert_eq!(link.observation().sha256, outcome.sha256);
                     assert_eq!(link.observation().size_bytes, outcome.size_bytes);
-                    let digest = ArtifactDigest::parse_sha256(old.target_sha256()).unwrap();
-                    let recorded = link.record(action, &digest).unwrap();
+                    let recorded = replacement_receipt.entry(action.id()).unwrap();
+                    assert_eq!(
+                        link.classify(Some(recorded)),
+                        ShortcutStatus::RecordedObjectMatch
+                    );
                     drop(link);
-                    prepare_recorded_shortcut_removal(&folder, action, &recorded)
+                    prepare_recorded_shortcut_removal(&folder, action, recorded)
                         .unwrap()
                         .unwrap()
                         .remove()

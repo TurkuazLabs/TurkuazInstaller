@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/shortcut_receipt.rs
 // Amac: Signed Windows kisayol kayitlarini release ve manifest action ile baglamak
 // Modul - Rust Package Evidence
-// Version: 0.1.9
+// Version: 0.1.10
 // Aciklama: Bounded JSON ve salt okunur mevcut durum siniflandirmasi
 // Bagimli Oldugu Katman: Service | Security
 
@@ -766,6 +766,121 @@ pub fn prepare_bound_shortcut_receipt_removal(
 ) -> Result<PreparedShortcutReceiptRemoval, ShortcutReceiptError> {
     pin_bound_receipt_with_access(folder, release, expected_digest, true)
         .map(PreparedShortcutReceiptRemoval)
+}
+
+/// @dev-id TI-SIGNED-RECEIPT-REPLACE-010
+/// Caller holds the package lock, pinned private folder and live new link
+/// guards, and has durably reserved the exact replacement receipt digest.
+/// Stage and verify new bytes before removing the exact old object.
+/// No overwrite is permitted; a failure after removal leaves the pending
+/// journal and possibly staged bytes for dedicated recovery.
+#[cfg(windows)]
+pub fn replace_bound_shortcut_receipt(
+    folder: &crate::PinnedShortcutFolder,
+    current: &turkuaz_installer_domain::release::PackageRelease,
+    old_digest: &ArtifactDigest,
+    desired: &turkuaz_installer_domain::release::PackageRelease,
+    receipt: &ShortcutReceipt,
+    targets: &[crate::IntegrationTargetEvidence],
+    expected_digest: &ArtifactDigest,
+) -> Result<PinnedShortcutReceipt, ShortcutReceiptError> {
+    use std::{
+        io::Read,
+        os::windows::fs::{MetadataExt, OpenOptionsExt},
+    };
+
+    use sha2::{Digest, Sha256};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+        FILE_SHARE_READ,
+    };
+
+    use crate::local_install_receipt::{require_single_windows_link, windows_file_identity};
+
+    if current.package_id() != desired.package_id()
+        || current.channel() != desired.channel()
+        || old_digest == expected_digest
+        || current.install().windows_integration() != desired.install().windows_integration()
+        || receipt.shortcuts.is_empty()
+        || receipt
+            .shortcuts
+            .iter()
+            .any(|item| item.windows_object_id.is_none())
+    {
+        return Err(ShortcutReceiptError::Invalid(
+            "invalid replacement receipt identity",
+        ));
+    }
+    receipt.validate_for(
+        desired.package_id(),
+        desired.version(),
+        desired.artifact().digest(),
+        desired.install().windows_integration(),
+    )?;
+    receipt.verify_target_evidence(targets)?;
+    let bytes = receipt.encode()?;
+    if format!("{:x}", Sha256::digest(&bytes)) != expected_digest.as_str() {
+        return Err(ShortcutReceiptError::Invalid(
+            "replacement receipt differs from intent",
+        ));
+    }
+
+    let old = prepare_bound_shortcut_receipt_removal(folder, current, old_digest)?;
+    let staged = folder
+        .path()
+        .join(format!(".shortcut-replacement-{}.tmp", uuid::Uuid::new_v4()));
+    let destination = folder
+        .path()
+        .join(format!("shortcut-{}.json", desired.package_id()));
+    let mut writer = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)
+        .map_err(ShortcutReceiptError::Io)?;
+    writer.write_all(&bytes).map_err(ShortcutReceiptError::Io)?;
+    writer.sync_all().map_err(ShortcutReceiptError::Io)?;
+    let staged_id = windows_file_identity(&writer)
+        .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+    drop(writer);
+    let mut staged_file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&staged)
+        .map_err(ShortcutReceiptError::Io)?;
+    let metadata = staged_file.metadata().map_err(ShortcutReceiptError::Io)?;
+    require_single_windows_link(&staged_file)
+        .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+    let observed_id = windows_file_identity(&staged_file)
+        .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+    let mut observed = Vec::new();
+    Read::by_ref(&mut staged_file)
+        .take(MAX_RECEIPT_BYTES as u64 + 1)
+        .read_to_end(&mut observed)
+        .map_err(ShortcutReceiptError::Io)?;
+    if !metadata.is_file()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || metadata.len() != bytes.len() as u64
+        || observed_id != staged_id
+        || observed != bytes
+    {
+        return Err(ShortcutReceiptError::Invalid(
+            "replacement staging object changed",
+        ));
+    }
+    old.remove()
+        .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+    publish_without_replacement(&staged, &destination).map_err(ShortcutReceiptError::Io)?;
+    let published = pin_bound_shortcut_receipt(folder, desired, expected_digest)?;
+    let published_id = windows_file_identity(&published._file)
+        .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+    if published_id != staged_id || published.receipt() != receipt {
+        return Err(ShortcutReceiptError::Invalid(
+            "published replacement receipt changed",
+        ));
+    }
+    drop(staged_file);
+    Ok(published)
 }
 
 #[cfg(windows)]

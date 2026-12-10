@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin mutation oncesi dogrulama
 // Modul - Rust Windows Service
-// Version: 0.1.6
+// Version: 0.1.7
 // Aciklama: Verified artifact, installed state, receipt ve live link evidence
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -26,7 +26,7 @@ use turkuaz_installer_package_engine::{
     current_user_sid_sha256,
     inspect_integration_targets, pin_bound_shortcut_receipt, pin_current_user_shortcut_folder,
     pin_published_integration_target, pin_shortcut_folder, pin_shortcut_observation,
-    prepare_recorded_shortcut_removal, stage_full_package,
+    prepare_recorded_shortcut_removal, replace_bound_shortcut_receipt, stage_full_package,
 };
 use uuid::Uuid;
 
@@ -162,8 +162,8 @@ impl InstallWorkflow {
     /// Explicitly transfer links after confirmed inactive preparation.
     /// Rebuild the signed evidence under the same package lock; persist
     /// every removal and publication intent before invoking its adapter.
-    /// Stops after reserving the exact replacement receipt digest, before
-    /// changing the receipt file. Interrupted transfers remain
+    /// Replaces the receipt after binding the exact replacement digest.
+    /// Stops before activation. Interrupted transfers remain
     /// reserved and require dedicated recovery; never infer ownership.
     pub async fn transfer_prepared_shortcut_maintenance_candidate(
         &self,
@@ -750,6 +750,42 @@ impl InstallWorkflow {
                         .checkpoint_shortcut_maintenance_required(plan.clone())
                         .await
                         .map_err(InstallWorkflowError::Journal)?;
+                    let expected_digest = ArtifactDigest::parse_sha256(
+                        plan.replacement_receipt_sha256()
+                            .ok_or_else(|| invalid("maintenance receipt intent missing"))?,
+                    )
+                    .map_err(|_| invalid("maintenance receipt intent digest invalid"))?;
+                    // Old receipt is pinned without DELETE sharing. Reopen
+                    // through the exact digest-bound removal primitive.
+                    drop(receipt);
+                    let new_receipt = replace_bound_shortcut_receipt(
+                        receipt_folder,
+                        current_release,
+                        binding.receipt_sha256(),
+                        desired_release,
+                        &replacement,
+                        &desired_targets,
+                        &expected_digest,
+                    )
+                    .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?;
+                    let readback = new_receipt
+                        .receipt()
+                        .encode()
+                        .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?;
+                    plan.verify_replacement_receipt(&readback)
+                        .map_err(journal_error)?;
+                    if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user {
+                        return Err(invalid("maintenance receipt user changed"));
+                    }
+                    plan.confirm_next(MaintenanceEvidence::ReceiptDigest(
+                        expected_digest.to_string(),
+                    ))
+                    .map_err(journal_error)?;
+                    context
+                        .checkpoint_shortcut_maintenance_required(plan.clone())
+                        .await
+                        .map_err(InstallWorkflowError::Journal)?;
+                    drop(new_receipt);
                     drop(published_links);
                 }
                 drop(new_guards);

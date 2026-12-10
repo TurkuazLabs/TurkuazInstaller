@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.50
+Version: 0.2.51
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -335,3 +335,7 @@ Recheck current user and Known Folder identity immediately before new-link publi
 ## Draft replacement receipt intent
 
 The maintenance transfer now constructs the new canonical receipt from fresh pinned link records, verifies target hashes and each confirmed journal outcome, then persists the expected receipt SHA-256 before any receipt file mutation. Generic begin_next cannot reserve the receipt step without its digest, and confirmation cannot substitute a different digest. The repository regression test preserves the intent-before-result contract; the Windows fixture checks that the pending receipt intent differs from the still-present old receipt. Actual receipt replacement, recovery of this boundary, activation and installed-state transition remain unimplemented. This draft has not been compiled or tested and is not yet on the PR branch.
+
+## Draft receipt replacement boundary
+
+After persisting the replacement digest, the Windows transfer now verifies the replacement document, acquires the old receipt by exact digest and DELETE handle, writes and syncs a distinct staged document, reopens and verifies its identity and bytes, disposes only the old handle, then publishes without replacement and pins the resulting exact document. The new receipt outcome is persisted before activation. A failed stage leaves the old receipt unchanged; a failure after removal may leave a missing receipt and pending intent. This is not atomic replacement, and dedicated recovery of that boundary is still required. The existing acceptance fixture checks the replacement digest, desired release decoding, rejection under the old release and exact new link ownership. Neither active.json nor installed state is changed. CI pending for this detached draft.
