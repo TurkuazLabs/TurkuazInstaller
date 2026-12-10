@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/Cargo.toml
 # Amac: Imzali manifestten paket indirip Community Rust install workflow'unu calistiran CLI'yi tanimlamak
 # Modul - Cargo Package
-# Version: 0.2.26
+# Version: 0.2.27
 # Aciklama: HTTPS release intake, secilebilir masaustu kisayol yasam dongusu ve install/update servisleri
 # Bagimli Oldugu Katman: Application | Tool
 
@@ -47,6 +47,7 @@ windows = { version = "0.62.2", optional = true, features = ["Win32_Foundation",
 
 [dev-dependencies]
 turkuaz-installer-operation-context = { path = "../operation-context" }
+uuid = { version = "1", features = ["v4"] }
 
 [[bin]]
 name = "turkuaz-installer"

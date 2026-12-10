@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.44
+Version: 0.2.45
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -311,3 +311,7 @@ The proposed maintenance plan is now connected to the typed package journal and 
 ## Operation-scoped inactive maintenance publication
 
 The deployment service now prepares a separate immutable candidate directory derived solely from the reserved operation UUID. It requires the exact expected active snapshot, a verified stage, no quarantine, and a forward or identical version. Exclusive directory creation and inventory collision checks refuse reuse; the active record is not changed. Full file inventories are compared against independently verified staged bytes, both after copy and when resolving the same operation for later recovery. An incomplete or tampered candidate fails verification and remains inactive; ambiguous failures are not deleted by guesswork. A Windows acceptance fixture exercises preparation, readback, duplicate operation refusal, wrong-operation refusal, tampered payload rejection and preservation of the original active record. The maintenance plan and dedicated journal drafts are included in this candidate. The caller still needs to connect the durable intent to preparation and implement guarded shortcut replacement, activation and state commit. CI pending; no production entry point or release.
+
+## Maintenance acceptance test dependency correction
+
+Windows CI #48645873898 compiled the development binaries but failed compiling the GUI-feature test target with E0432: the new publication acceptance fixture imported uuid without declaring it in installer-cli. Add the already locked uuid crate as a dev dependency and update only the CLI dependency list in Cargo.lock. Expand the initial Windows all-targets check to include the authoring GUI feature, so feature-gated test compilation errors surface before release artifact builds. No runtime dependency version or release version is changed. Linux CI #48646322587 passed before this correction; the new exact candidate requires fresh CI.
