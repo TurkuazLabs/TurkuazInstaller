@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/shortcut_receipt.rs
 // Amac: Signed Windows kisayol kayitlarini release ve manifest action ile baglamak
 // Modul - Rust Package Evidence
-// Version: 0.1.10
+// Version: 0.1.11
 // Aciklama: Bounded JSON ve salt okunur mevcut durum siniflandirmasi
 // Bagimli Oldugu Katman: Service | Security
 
@@ -826,9 +826,10 @@ pub fn replace_bound_shortcut_receipt(
     }
 
     let old = prepare_bound_shortcut_receipt_removal(folder, current, old_digest)?;
-    let staged = folder
-        .path()
-        .join(format!(".shortcut-replacement-{}.tmp", uuid::Uuid::new_v4()));
+    let staged = folder.path().join(format!(
+        ".shortcut-replacement-{}.tmp",
+        uuid::Uuid::new_v4()
+    ));
     let destination = folder
         .path()
         .join(format!("shortcut-{}.json", desired.package_id()));

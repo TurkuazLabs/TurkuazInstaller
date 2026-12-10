@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/maintenance.rs
 // Amac: Etkin deployment'i degistirmeden yeni surumu hazirlamak
 // Modul - Rust Service
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Operation ID ile bagli immutable yayin ve tam payload denetimi
 // Bagimli Oldugu Katman: Service | Infrastructure | Security
 
@@ -15,8 +15,8 @@ use turkuaz_installer_package_engine::PackageStage;
 use uuid::Uuid;
 
 use super::{
-    ActiveDeployment, ActiveDeploymentDocument, DeploymentActivationError, VersionedDeploymentStore,
-    copy_payload, integrity, write_active_document,
+    ActiveDeployment, ActiveDeploymentDocument, DeploymentActivationError,
+    VersionedDeploymentStore, copy_payload, integrity, write_active_document,
 };
 
 /// Observation of a separately prepared candidate. Not an authorization

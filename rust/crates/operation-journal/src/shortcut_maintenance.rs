@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin sirali islem kontrati
 // Modul - Rust Repository Contract
-// Version: 0.1.5
+// Version: 0.1.6
 // Aciklama: Eski sahiplik, yeni release, payload ve sonuc kanitlarini baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -281,7 +281,9 @@ impl ShortcutMaintenancePlan {
             }
             (Some(MaintenanceStep::ReplaceReceipt), MaintenanceEvidence::ReceiptDigest(digest)) => {
                 if self.new_receipt_sha256.as_deref() != Some(digest.as_str()) {
-                    return Err(invalid("maintenance receipt confirmation differs from intent"));
+                    return Err(invalid(
+                        "maintenance receipt confirmation differs from intent",
+                    ));
                 }
             }
             (

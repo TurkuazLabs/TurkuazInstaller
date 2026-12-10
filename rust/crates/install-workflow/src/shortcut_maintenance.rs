@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin mutation oncesi dogrulama
 // Modul - Rust Windows Service
-// Version: 0.1.8
+// Version: 0.1.9
 // Aciklama: Verified artifact, installed state, receipt ve live link evidence
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -24,10 +24,10 @@ use turkuaz_installer_operation_lock::acquire_package_lock;
 use turkuaz_installer_package_engine::{
     IntegrationTargetEvidence, PackageExtractionLimits, PinnedShortcutFolder,
     PinnedShortcutObservation, ShortcutReceipt, ShortcutReceiptError, ShortcutStatus,
-    current_user_sid_sha256,
-    inspect_integration_targets, pin_bound_shortcut_receipt, pin_current_user_shortcut_folder,
-    pin_published_integration_target, pin_shortcut_folder, pin_shortcut_observation,
-    prepare_recorded_shortcut_removal, replace_bound_shortcut_receipt, stage_full_package,
+    current_user_sid_sha256, inspect_integration_targets, pin_bound_shortcut_receipt,
+    pin_current_user_shortcut_folder, pin_published_integration_target, pin_shortcut_folder,
+    pin_shortcut_observation, prepare_recorded_shortcut_removal, replace_bound_shortcut_receipt,
+    stage_full_package,
 };
 use uuid::Uuid;
 
@@ -787,8 +787,7 @@ impl InstallWorkflow {
                         .checkpoint_shortcut_maintenance_required(plan.clone())
                         .await
                         .map_err(InstallWorkflowError::Journal)?;
-                    if plan.begin_next().map_err(journal_error)?
-                        != MaintenanceStep::ActivatePayload
+                    if plan.begin_next().map_err(journal_error)? != MaintenanceStep::ActivatePayload
                     {
                         return Err(invalid("unexpected maintenance activation step"));
                     }
@@ -803,8 +802,7 @@ impl InstallWorkflow {
                         .map_err(InstallWorkflowError::Activation)?;
                     if activated.directory() != publication.directory()
                         || activated.version() != desired_release.version()
-                        || current_user_sid_sha256().map_err(InstallWorkflowError::Package)?
-                            != user
+                        || current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user
                     {
                         return Err(invalid("maintenance activation result changed"));
                     }
@@ -856,8 +854,7 @@ impl InstallWorkflow {
                             .map_err(InstallWorkflowError::State)?
                             .as_ref()
                             != Some(&replacement_state)
-                        || current_user_sid_sha256().map_err(InstallWorkflowError::Package)?
-                            != user
+                        || current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user
                     {
                         return Err(invalid("maintenance committed state changed"));
                     }
