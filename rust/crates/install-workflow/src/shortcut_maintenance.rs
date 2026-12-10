@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin mutation oncesi dogrulama
 // Modul - Rust Windows Service
-// Version: 0.1.4
+// Version: 0.1.5
 // Aciklama: Verified artifact, installed state, receipt ve live link evidence
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -22,10 +22,10 @@ use turkuaz_installer_operation_journal::{
 use turkuaz_installer_operation_lock::acquire_package_lock;
 use turkuaz_installer_package_engine::{
     IntegrationTargetEvidence, PackageExtractionLimits, PinnedShortcutFolder,
-    PinnedShortcutObservation, ShortcutReceiptError, ShortcutStatus,
-    current_user_sid_sha256, inspect_integration_targets, pin_bound_shortcut_receipt,
-    pin_current_user_shortcut_folder, pin_published_integration_target, pin_shortcut_folder,
-    pin_shortcut_observation, prepare_recorded_shortcut_removal, stage_full_package,
+    PinnedShortcutObservation, ShortcutReceiptError, ShortcutStatus, current_user_sid_sha256,
+    inspect_integration_targets, pin_bound_shortcut_receipt, pin_current_user_shortcut_folder,
+    pin_published_integration_target, pin_shortcut_folder, pin_shortcut_observation,
+    prepare_recorded_shortcut_removal, stage_full_package,
 };
 use uuid::Uuid;
 
@@ -252,10 +252,7 @@ impl InstallWorkflow {
             .ok_or(InstallWorkflowError::Journal(
                 RequiredJournalError::MissingRepository,
             ))?;
-        let pending = journal
-            .get(package)
-            .await
-            .map_err(journal_error)?;
+        let pending = journal.get(package).await.map_err(journal_error)?;
         if pending.is_some() != resume
             || self
                 .options
@@ -275,8 +272,7 @@ impl InstallWorkflow {
             if entry.target_path != target_path
                 || plan.confirmed_steps() > 1
                 || (plan.confirmed_steps() == 1 && plan.pending())
-                || (publisher.is_some()
-                    && (plan.confirmed_steps() != 1 || plan.pending()))
+                || (publisher.is_some() && (plan.confirmed_steps() != 1 || plan.pending()))
             {
                 return Err(invalid("maintenance preparation recovery boundary changed"));
             }
@@ -331,9 +327,9 @@ impl InstallWorkflow {
                 .receipt()
                 .entry(action.id())
                 .ok_or_else(|| invalid("shortcut maintenance record missing"))?;
-            let object_id = recorded.windows_object_id().ok_or_else(|| {
-                invalid("shortcut maintenance requires recorded object identity")
-            })?;
+            let object_id = recorded
+                .windows_object_id()
+                .ok_or_else(|| invalid("shortcut maintenance requires recorded object identity"))?;
             let observation = recorded.link_observation();
             old_items.push(ShortcutRemovalItem {
                 intent: ShortcutIntent {
@@ -500,7 +496,8 @@ impl InstallWorkflow {
                         .shortcut_maintenance_plan
                         .clone()
                         .ok_or_else(|| invalid("maintenance recovery plan missing"))?;
-                    plan.verify_initial_evidence(&initial).map_err(journal_error)?;
+                    plan.verify_initial_evidence(&initial)
+                        .map_err(journal_error)?;
                     let context = InstallerOperationContext::resume_shortcut_maintenance_required(
                         entry,
                         journal.clone(),
@@ -579,7 +576,9 @@ impl InstallWorkflow {
                         .await
                         .map_err(InstallWorkflowError::Journal)?;
                 } else if plan.publication_root_id() != Some(new_root.object_id()) {
-                    return Err(invalid("maintenance confirmed publication identity changed"));
+                    return Err(invalid(
+                        "maintenance confirmed publication identity changed",
+                    ));
                 }
                 if let Some(publish) = publisher {
                     // Read-only observations deny DELETE sharing. Release
@@ -599,11 +598,8 @@ impl InstallWorkflow {
                         );
                     }
                     let mut published_links = Vec::with_capacity(actions.len());
-                    for (index, ((action, folder), removal)) in actions
-                        .iter()
-                        .zip(&folders)
-                        .zip(removals)
-                        .enumerate()
+                    for (index, ((action, folder), removal)) in
+                        actions.iter().zip(&folders).zip(removals).enumerate()
                     {
                         let current_folder = pin_current_user_shortcut_folder(action.location())
                             .map_err(InstallWorkflowError::Package)?;
@@ -692,9 +688,7 @@ impl InstallWorkflow {
                             .map_err(InstallWorkflowError::Journal)?;
                         published_links.push(link);
                     }
-                    if plan.next_step() != Some(MaintenanceStep::ReplaceReceipt)
-                        || plan.pending()
-                    {
+                    if plan.next_step() != Some(MaintenanceStep::ReplaceReceipt) || plan.pending() {
                         return Err(invalid("maintenance link transfer is incomplete"));
                     }
                     if self

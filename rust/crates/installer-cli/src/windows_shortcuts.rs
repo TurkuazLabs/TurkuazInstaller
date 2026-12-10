@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.32
+// Version: 0.1.33
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1329,9 +1329,12 @@ mod tests {
                             current_artifact: verify_staged_artifact(&archive, &descriptor)
                                 .await
                                 .unwrap(),
-                            desired_artifact: verify_staged_artifact(&next_archive, &next_descriptor)
-                                .await
-                                .unwrap(),
+                            desired_artifact: verify_staged_artifact(
+                                &next_archive,
+                                &next_descriptor,
+                            )
+                            .await
+                            .unwrap(),
                             target_path: &target_text,
                             limits,
                             receipt_folder: &receipts,
@@ -1345,7 +1348,13 @@ mod tests {
                 assert_eq!(plan.confirmed_steps(), 1);
                 assert!(!plan.pending());
                 assert_eq!(
-                    journal.get(&package).await.unwrap().unwrap().shortcut_maintenance_plan.as_ref(),
+                    journal
+                        .get(&package)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .shortcut_maintenance_plan
+                        .as_ref(),
                     Some(plan)
                 );
                 assert!(journal.delete(&package).await.is_err());
@@ -1356,26 +1365,23 @@ mod tests {
                         .unwrap(),
                     bytes
                 );
-                let candidate = active.directory().parent().unwrap().join(format!(
-                    "maintenance-{}",
-                    entry.operation_id
-                ));
+                let candidate = active
+                    .directory()
+                    .parent()
+                    .unwrap()
+                    .join(format!("maintenance-{}", entry.operation_id));
                 assert!(candidate.join("App.exe").is_file());
-                let request = async || {
-                    ShortcutMaintenanceRequest {
-                        kind: ShortcutMaintenanceKind::Update,
-                        current_release: &release,
-                        desired_release: &next_release,
-                        current_artifact: verify_staged_artifact(&archive, &descriptor)
-                            .await
-                            .unwrap(),
-                        desired_artifact: verify_staged_artifact(&next_archive, &next_descriptor)
-                            .await
-                            .unwrap(),
-                        target_path: &target_text,
-                        limits,
-                        receipt_folder: &receipts,
-                    }
+                let request = async || ShortcutMaintenanceRequest {
+                    kind: ShortcutMaintenanceKind::Update,
+                    current_release: &release,
+                    desired_release: &next_release,
+                    current_artifact: verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                    desired_artifact: verify_staged_artifact(&next_archive, &next_descriptor)
+                        .await
+                        .unwrap(),
+                    target_path: &target_text,
+                    limits,
+                    receipt_folder: &receipts,
                 };
                 let mut wrong_source = source();
                 wrong_source.manifest_sha256 =
@@ -1475,10 +1481,10 @@ mod tests {
                     let recorded = link.record(action, &digest).unwrap();
                     drop(link);
                     prepare_recorded_shortcut_removal(&folder, action, &recorded)
-                    .unwrap()
-                    .unwrap()
-                    .remove()
-                    .unwrap();
+                        .unwrap()
+                        .unwrap()
+                        .remove()
+                        .unwrap();
                     notify_shell_removed(&folder.path().join(format!("{name}.lnk")));
                 }
                 drop(receipts);
