@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.26
+// Version: 0.1.27
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1240,6 +1240,78 @@ mod tests {
             Err(InstallWorkflowError::AlreadyInstalled)
         ));
         assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
+        assert!(journal.get(&package).await.unwrap().is_none());
+
+        // Maintenance preflight is read-only for live deployment and links.
+        use turkuaz_installer_install_workflow::{
+            ShortcutMaintenanceKind, ShortcutMaintenanceRequest,
+        };
+        let check = workflow
+            .preflight_shortcut_maintenance_candidate(ShortcutMaintenanceRequest {
+                kind: ShortcutMaintenanceKind::Repair,
+                current_release: &release,
+                desired_release: &release,
+                current_artifact: verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                desired_artifact: verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                target_path: &target_text,
+                limits,
+                receipt_folder: &receipts,
+            })
+            .await
+            .unwrap();
+        assert_eq!(check.owned_action_ids.len(), actions.len());
+        assert!(check.missing_action_ids.is_empty());
+        assert_eq!(check.current_targets, check.desired_targets);
+        if !interrupted {
+            let next_version = SemanticVersion::parse("1.1.0").unwrap();
+            let next_archive = root.join("next.tzpkg");
+            build_full_package_with_entry_point(
+                &payload,
+                &package,
+                &next_version,
+                &next_archive,
+                Some("App.exe"),
+                limits,
+            )
+            .unwrap();
+            let next_bytes = fs::read(&next_archive).unwrap();
+            let next_descriptor = ArtifactDescriptor::new(
+                "https://example.invalid/next.tzpkg",
+                ArtifactDigest::parse_sha256(&format!("{:x}", Sha256::digest(&next_bytes)))
+                    .unwrap(),
+                next_bytes.len() as u64,
+                None,
+            )
+            .unwrap();
+            let next_release = PackageRelease::new(
+                package.clone(),
+                next_version,
+                ReleaseChannel::Stable,
+                next_descriptor.clone(),
+                release.install().clone(),
+                PackageRollbackPolicy::DISABLED,
+                None,
+            )
+            .unwrap();
+            let update = workflow
+                .preflight_shortcut_maintenance_candidate(ShortcutMaintenanceRequest {
+                    kind: ShortcutMaintenanceKind::Update,
+                    current_release: &release,
+                    desired_release: &next_release,
+                    current_artifact: verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                    desired_artifact: verify_staged_artifact(&next_archive, &next_descriptor)
+                        .await
+                        .unwrap(),
+                    target_path: &target_text,
+                    limits,
+                    receipt_folder: &receipts,
+                })
+                .await
+                .unwrap();
+            assert_eq!(update.owned_action_ids, check.owned_action_ids);
+        }
+        assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
+        assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
         assert!(journal.get(&package).await.unwrap().is_none());
 
         // Exercise the complete journaled uninstall, not path-based cleanup.

@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.40
+Version: 0.2.41
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -295,3 +295,7 @@ An explicit candidate reconciles a pending payload-removal result only if both i
 ## Final removal postcondition and interruption matrix
 
 Both fresh and late candidate removal paths now recheck receipt absence immediately before retiring the complete journal. Fresh removal also rechecks both managed roots and ordinary state. The Windows Known Folder acceptance fixture uses a typed interruption boundary and adds two scenarios: after ordinary installed-state deletion before confirmation, and after receipt deletion before confirmation. The existing CI filter selects all six acceptance cases. Each must keep the reserved evidence through the interruption and finish with no journal, anchor, managed roots, ordinary state or links while preserving the unrelated fixture. These are simulated checkpoints, not physical power-loss tests. Orphan anchors after journal retirement and partial quarantine deletion remain fail-closed; the private repository contract is unchanged. CI pending.
+
+## Signed shortcut maintenance preflight
+
+The Windows workflow now has a read-only maintenance candidate that checks exact installed release, target, user, bound receipt, pending journal and removal-anchor exclusion. It accepts only forward updates on the same channel or identical-release repair, with unchanged shortcut declarations and no protocols/prerequisites/preserve paths. Independently verified old and desired archives are extracted to exclusive temporary staging directories and inspected; the old target hashes must match the receipt. Update also checks live inventory and pins old executable targets; repair may assess a damaged payload without trusting it. Existing links must match recorded object identity or be absent; changed or foreign objects fail closed. The result is advisory and grants no mutation authority. Actual replacement, activation, receipt/state transition and recovery still require a dedicated maintenance transaction. Windows acceptance fixture includes repair and forward update preflight and verifies no active/state/journal mutation. CI pending.
