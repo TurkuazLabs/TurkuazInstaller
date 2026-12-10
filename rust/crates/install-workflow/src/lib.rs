@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/lib.rs
 // Amac: Verified full package'i stage edip versioned deployment ve installed state akisina baglamak
 // Modul - Rust Library
-// Version: 0.3.8
+// Version: 0.3.9
 // Aciklama: Package-scoped lock altinda install/update state gecislerini orkestre eder
 // Bagimli Oldugu Katman: Service
 
@@ -14,6 +14,8 @@ pub use shortcut_install::VerifiedShortcutSource;
 pub mod shortcut_publication;
 #[cfg(windows)]
 mod shortcut_state_commit;
+#[cfg(windows)]
+mod shortcut_uninstall;
 
 use std::{
     error::Error,

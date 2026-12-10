@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/shortcut_receipt.rs
 // Amac: Signed Windows kisayol kayitlarini release ve manifest action ile baglamak
 // Modul - Rust Package Evidence
-// Version: 0.1.7
+// Version: 0.1.8
 // Aciklama: Bounded JSON ve salt okunur mevcut durum siniflandirmasi
 // Bagimli Oldugu Katman: Service | Security
 
@@ -107,6 +107,21 @@ impl RecordedShortcut {
 
     pub fn action_id(&self) -> &str {
         &self.action_id
+    }
+
+    pub fn target_sha256(&self) -> &str {
+        &self.target_sha256
+    }
+
+    pub fn link_observation(&self) -> ShortcutObservation {
+        ShortcutObservation {
+            size_bytes: self.link_size_bytes,
+            sha256: self.link_sha256.clone(),
+        }
+    }
+
+    pub fn windows_object_id(&self) -> Option<&str> {
+        self.windows_object_id.as_deref()
     }
 
     fn matches_action(&self, action: &WindowsShortcutIntegration) -> bool {
@@ -698,6 +713,85 @@ fn pin_shortcut_with_access(
         _file: file,
         _directories: directories,
     }))
+}
+
+/// Retained read-only evidence for a receipt whose exact bytes were
+/// committed in independently established installed state.
+#[cfg(windows)]
+pub struct PinnedShortcutReceipt {
+    receipt: ShortcutReceipt,
+    _file: fs::File,
+}
+
+#[cfg(windows)]
+impl PinnedShortcutReceipt {
+    pub fn receipt(&self) -> &ShortcutReceipt {
+        &self.receipt
+    }
+}
+
+/// @dev-id TI-SIGNED-RECEIPT-PIN-010
+/// The caller holds the private receipt folder and package lock. Reject
+/// changed, linked or nonregular receipts before interpreting their records.
+#[cfg(windows)]
+pub fn pin_bound_shortcut_receipt(
+    folder: &crate::PinnedShortcutFolder,
+    release: &turkuaz_installer_domain::release::PackageRelease,
+    expected_digest: &ArtifactDigest,
+) -> Result<PinnedShortcutReceipt, ShortcutReceiptError> {
+    use std::{
+        io::Read,
+        os::windows::fs::{MetadataExt, OpenOptionsExt},
+    };
+
+    use sha2::{Digest, Sha256};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+
+    let path = folder
+        .path()
+        .join(format!("shortcut-{}.json", release.package_id().as_str()));
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(ShortcutReceiptError::Io)?;
+    let metadata = file.metadata().map_err(ShortcutReceiptError::Io)?;
+    if !metadata.is_file()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || !(1..=MAX_RECEIPT_BYTES as u64).contains(&metadata.len())
+    {
+        return Err(ShortcutReceiptError::Invalid(
+            "invalid shortcut receipt object",
+        ));
+    }
+    crate::local_install_receipt::require_single_windows_link(&file)
+        .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    Read::by_ref(&mut file)
+        .take(MAX_RECEIPT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(ShortcutReceiptError::Io)?;
+    if bytes.len() as u64 != metadata.len()
+        || format!("{:x}", Sha256::digest(&bytes)) != expected_digest.as_str()
+    {
+        return Err(ShortcutReceiptError::Invalid(
+            "shortcut receipt differs from installed state",
+        ));
+    }
+    let receipt = ShortcutReceipt::decode(
+        &bytes,
+        release.package_id(),
+        release.version(),
+        release.artifact().digest(),
+        release.install().windows_integration(),
+    )?;
+    Ok(PinnedShortcutReceipt {
+        receipt,
+        _file: file,
+    })
 }
 
 /// A removal preflight retains the exact verified object with DELETE

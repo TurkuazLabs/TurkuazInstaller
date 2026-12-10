@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.18
+// Version: 0.1.19
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -919,9 +919,9 @@ mod tests {
         };
         use turkuaz_installer_operation_lock::FileOperationLockOptions;
         use turkuaz_installer_package_engine::{
-            PackageExtractionLimits, ShortcutReceipt, ShortcutReceiptError, ShortcutStatus,
-            build_full_package_with_entry_point, pin_current_user_shortcut, pin_shortcut_folder,
-            resolve_current_user_shortcut_folder,
+            IntegrationTargetEvidence, PackageExtractionLimits, ShortcutReceipt, ShortcutReceiptError,
+            ShortcutStatus, build_full_package_with_entry_point, pin_current_user_shortcut,
+            pin_published_integration_target, pin_shortcut_folder, resolve_current_user_shortcut_folder,
         };
 
         let nonce = SystemTime::now()
@@ -1114,7 +1114,7 @@ mod tests {
         let repeated = workflow
             .install_initial_shortcuts_candidate(
                 verify_staged_artifact(&archive, &descriptor).await.unwrap(),
-                release,
+                release.clone(),
                 source(),
                 &target_text,
                 limits,
@@ -1129,24 +1129,70 @@ mod tests {
         assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
         assert!(journal.get(&package).await.unwrap().is_none());
 
-        // Test cleanup is not production uninstall. Remove only the unique
-        // fixture names whose exact Windows object evidence still matches.
+        // Exercise the real journaled link phase, not path-based cleanup.
+        let evidence = IntegrationTargetEvidence {
+            relative_path: "App.exe".to_owned(),
+            size_bytes: fs::metadata(&fixture_exe).unwrap().len(),
+            sha256: format!("{:x}", Sha256::digest(fs::read(&fixture_exe).unwrap())),
+        };
+        let target_guard = pin_published_integration_target(active.directory(), &evidence).unwrap();
+        let guards = [target_guard];
+        // A tampered receipt must stop before any link or journal changes.
+        let receipt_path = receipt_dir.join(format!("shortcut-{}.json", package.as_str()));
+        fs::write(&receipt_path, b"changed receipt").unwrap();
+        assert!(
+            workflow
+                .remove_initial_shortcut_links_candidate(
+                    &release,
+                    source(),
+                    &target_text,
+                    &guards,
+                    &receipts,
+                )
+                .await
+                .is_err()
+        );
+        assert!(journal.get(&package).await.unwrap().is_none());
         for action in &actions {
-            let folder = resolve_current_user_shortcut_folder(action.location()).unwrap();
-            let guard = pin_shortcut_folder(&folder).unwrap();
-            turkuaz_installer_package_engine::prepare_recorded_shortcut_removal(
-                &guard,
-                action,
-                receipt.entry(action.id()).unwrap(),
-            )
-            .unwrap()
-            .unwrap()
-            .remove()
-            .unwrap();
-            let path = folder.join(format!("{name}.lnk"));
-            assert!(!path.exists());
-            notify_shell_removed(&path);
+            assert!(pin_current_user_shortcut(action).unwrap().is_some());
         }
+        fs::write(&receipt_path, &bytes).unwrap();
+        let removal = workflow
+            .remove_initial_shortcut_links_candidate(
+                &release,
+                source(),
+                &target_text,
+                &guards,
+                &receipts,
+            )
+            .await
+            .unwrap();
+        let plan = removal.shortcut_removal_plan.as_ref().unwrap();
+        assert_eq!(plan.confirmed_steps(), actions.len());
+        assert!(!plan.pending());
+        assert!(!plan.is_complete());
+        assert_eq!(
+            journal
+                .get(&package)
+                .await
+                .unwrap()
+                .unwrap()
+                .shortcut_removal_plan
+                .as_ref(),
+            Some(plan)
+        );
+        assert!(journal.delete(&package).await.is_err());
+        assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
+        assert!(active.directory().join("App.exe").exists());
+        assert_eq!(fs::read(&receipt_path).unwrap(), bytes);
+        for action in &actions {
+            assert!(pin_current_user_shortcut(action).unwrap().is_none());
+            let folder = resolve_current_user_shortcut_folder(action.location()).unwrap();
+            notify_shell_removed(&folder.join(format!("{name}.lnk")));
+        }
+        // Only the isolated test workspace is disposed here. The candidate
+        // has not removed package payload/state/receipt or retired its journal.
+        drop(guards);
         drop(receipts);
         fs::remove_dir_all(root).unwrap();
     }

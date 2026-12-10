@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.32
+Version: 0.2.33
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -263,3 +263,7 @@ Successful candidate finalization now retains the exact receipt, user SID and ar
 ## Reserved shortcut uninstall plan and durable progress
 
 A separate typed removal plan binds the independently established release/user/root identity, receipt digest and folder, and every exact recorded shortcut object. It orders link removal, payload quarantine, installed-state removal, quarantined payload removal and receipt removal. Each step requires a durable pending intent followed by a separately confirmed postcondition. The journal starts directly in ApplyingIntegrations for uninstall and refuses stale, skipped, conflicting or generic writes; normal recovery cannot delete it. Context methods persist before advancing memory. This is a transaction contract, not yet the destructive uninstall executor or its recovery/finalization implementation. The prior CI formatting diagnostic is applied. CI pending.
+
+## Journaled removal of exact current-user link objects
+
+The first-install lifecycle acceptance now exercises the real link-removal portion of the dedicated uninstall candidate. Under the package lock it verifies installed version, artifact and user binding, active inventory and independent executable guards. It opens the bounded receipt without write/delete sharing, checks its digest against installed state and rejects hard links. All recorded shortcuts are prepared before any link mutation. Each removal persists a pending intent, disposes only a verified handle, checks absence and confirms the step. A changed receipt fails before journal creation. The candidate deliberately returns with the reserved journal at QuarantinePayload; payload, installed state and receipt remain, and ordinary recovery cannot retire this record. No production entry point is enabled. The fixture checks these postconditions. CI pending.
