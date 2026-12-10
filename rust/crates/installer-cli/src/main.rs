@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.47
+// Version: 0.2.48
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -1414,7 +1414,14 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
                     plan.items().len() + 4,
                     plan.pending()
                 ),
-                None => " No typed shortcut plan is available.".to_owned(),
+                None => match entry.shortcut_maintenance_plan.as_ref() {
+                    Some(plan) => format!(
+                        " Confirmed maintenance steps: {}; pending intent: {}.",
+                        plan.confirmed_steps(),
+                        plan.pending()
+                    ),
+                    None => " No typed shortcut plan is available.".to_owned(),
+                },
             },
         };
         return Err(io::Error::new(

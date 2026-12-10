@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.45
+Version: 0.2.46
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -315,3 +315,7 @@ The deployment service now prepares a separate immutable candidate directory der
 ## Maintenance acceptance test dependency correction
 
 Windows CI #48645873898 compiled the development binaries but failed compiling the GUI-feature test target with E0432: the new publication acceptance fixture imported uuid without declaring it in installer-cli. Add the already locked uuid crate as a dev dependency and update only the CLI dependency list in Cargo.lock. Expand the initial Windows all-targets check to include the authoring GUI feature, so feature-gated test compilation errors surface before release artifact builds. No runtime dependency version or release version is changed. Linux CI #48646322587 passed before this correction; the new exact candidate requires fresh CI.
+
+## Journal-bound inactive maintenance preparation candidate
+
+The shared Windows preflight now optionally reserves a typed maintenance operation from independently supplied old/new manifest digests, exact old link ownership, staged target hashes, current user and publication identity. It holds the package lock and read guards from preflight through journal reservation, durable publication intent, operation-scoped inactive copy, new target pinning and result checkpoint. It does not change active.json, installed state, shortcut links or receipt. A failed preparation leaves the reserved journal and any inactive candidate for later dedicated recovery. A seventh real Known Folder acceptance case exercises the integrated preparation, checks the unchanged old live state and exact journal, then performs isolated test-only teardown. Generic recovery reports the maintenance step count and still refuses mutation. This draft is not attached to the active PR while the dependency correction CI is pending; tests have not run. Link replacement, activation, state transition and recovery are not implemented by this step.

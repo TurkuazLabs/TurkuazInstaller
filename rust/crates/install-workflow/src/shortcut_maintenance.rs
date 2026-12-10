@@ -1,25 +1,32 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin mutation oncesi dogrulama
 // Modul - Rust Windows Service
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Verified artifact, installed state, receipt ve live link evidence
 // Bagimli Oldugu Katman: Service | Security | Repo
 
 use std::{fs, io, path::Path};
 
 use turkuaz_installer_artifact_validation::VerifiedArtifact;
-use turkuaz_installer_domain::release::PackageRelease;
-use turkuaz_installer_operation_context::RequiredJournalError;
+use turkuaz_installer_domain::{
+    integrations::WindowsShortcutLocation, release::PackageRelease,
+};
+use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJournalError};
+use turkuaz_installer_operation_journal::{
+    JournalEntry, MaintenanceEvidence, MaintenanceStep, ShortcutIntent, ShortcutMaintenancePlan,
+    ShortcutMaintenanceRelease, ShortcutOutcome, ShortcutPlanIdentity, ShortcutRemovalItem,
+    ShortcutRemovalPlan,
+};
 use turkuaz_installer_operation_lock::acquire_package_lock;
 use turkuaz_installer_package_engine::{
     IntegrationTargetEvidence, PackageExtractionLimits, PinnedShortcutFolder, ShortcutStatus,
     current_user_sid_sha256, inspect_integration_targets, pin_bound_shortcut_receipt,
-    pin_current_user_shortcut_folder, pin_published_integration_target, pin_shortcut_observation,
-    stage_full_package,
+    pin_current_user_shortcut_folder, pin_published_integration_target, pin_shortcut_folder,
+    pin_shortcut_observation, stage_full_package,
 };
 use uuid::Uuid;
 
-use crate::{InstallWorkflow, InstallWorkflowError};
+use crate::{InstallWorkflow, InstallWorkflowError, VerifiedShortcutSource};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShortcutMaintenanceKind {
@@ -86,6 +93,36 @@ impl InstallWorkflow {
         &self,
         request: ShortcutMaintenanceRequest<'_>,
     ) -> Result<ShortcutMaintenanceCheck, InstallWorkflowError> {
+        self.check_or_prepare_shortcut_maintenance(request, None)
+            .await
+            .map(|(check, _)| check)
+    }
+
+    /// @dev-id TIZ-SHORTCUT-MAINTENANCE-PREPARE-010
+    /// Rebuild all ownership evidence under the package lock and reserve
+    /// the maintenance journal before copying an inactive publication.
+    /// Stops at the first confirmed checkpoint; no link or active mutation.
+    /// The caller establishes independently verified manifest provenance.
+    pub async fn prepare_shortcut_maintenance_candidate(
+        &self,
+        request: ShortcutMaintenanceRequest<'_>,
+        current_source: VerifiedShortcutSource,
+        desired_source: VerifiedShortcutSource,
+    ) -> Result<JournalEntry, InstallWorkflowError> {
+        self.check_or_prepare_shortcut_maintenance(
+            request,
+            Some((current_source, desired_source)),
+        )
+        .await?
+        .1
+        .ok_or_else(|| invalid("maintenance preparation did not reserve a journal"))
+    }
+
+    async fn check_or_prepare_shortcut_maintenance(
+        &self,
+        request: ShortcutMaintenanceRequest<'_>,
+        sources: Option<(VerifiedShortcutSource, VerifiedShortcutSource)>,
+    ) -> Result<(ShortcutMaintenanceCheck, Option<JournalEntry>), InstallWorkflowError> {
         let ShortcutMaintenanceRequest {
             kind,
             current_release,
@@ -195,6 +232,8 @@ impl InstallWorkflow {
         if active.version() != state.version() {
             return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
         }
+        let root =
+            pin_shortcut_folder(active.directory()).map_err(InstallWorkflowError::Package)?;
         let receipt =
             pin_bound_shortcut_receipt(receipt_folder, current_release, binding.receipt_sha256())
                 .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?;
@@ -202,6 +241,7 @@ impl InstallWorkflow {
         let mut missing_action_ids = Vec::new();
         let mut folders = Vec::new();
         let mut links = Vec::new();
+        let mut old_items = Vec::new();
         for action in current_release.install().windows_integration().shortcuts() {
             let folder = pin_current_user_shortcut_folder(action.location())
                 .map_err(InstallWorkflowError::Package)?;
@@ -209,11 +249,25 @@ impl InstallWorkflow {
                 .receipt()
                 .entry(action.id())
                 .ok_or_else(|| invalid("shortcut maintenance record missing"))?;
-            if recorded.windows_object_id().is_none() {
-                return Err(invalid(
-                    "shortcut maintenance requires recorded object identity",
-                ));
-            }
+            let object_id = recorded.windows_object_id().ok_or_else(|| {
+                invalid("shortcut maintenance requires recorded object identity")
+            })?;
+            let observation = recorded.link_observation();
+            old_items.push(ShortcutRemovalItem {
+                intent: ShortcutIntent {
+                    action_id: action.id().to_owned(),
+                    name: action.name().to_owned(),
+                    desktop: action.location() == WindowsShortcutLocation::Desktop,
+                    executable_relative_path: action.executable_relative_path().to_owned(),
+                    target_sha256: recorded.target_sha256().to_owned(),
+                    folder_object_id: folder.object_id().to_owned(),
+                },
+                recorded: ShortcutOutcome {
+                    object_id: object_id.to_owned(),
+                    sha256: observation.sha256,
+                    size_bytes: observation.size_bytes,
+                },
+            });
             match pin_shortcut_observation(folder.path(), action)
                 .map_err(InstallWorkflowError::Package)?
             {
@@ -252,11 +306,15 @@ impl InstallWorkflow {
             .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?;
         let mut current_guards = Vec::new();
         if kind == ShortcutMaintenanceKind::Update {
-            self.options
+            let report = self
+                .options
                 .deployment
                 .verify_current(package)
                 .map_err(InstallWorkflowError::Activation)?
                 .ok_or(InstallWorkflowError::ActiveAndInstalledStateMismatch)?;
+            if report.active() != &active {
+                return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
+            }
             for evidence in &current_targets {
                 current_guards.push(
                     pin_published_integration_target(active.directory(), evidence)
@@ -264,44 +322,153 @@ impl InstallWorkflow {
                 );
             }
         }
-        let desired_targets = inspect_verified_artifact(
-            desired_artifact,
-            desired_release,
-            &self
-                .options
-                .staging_root
-                .join(format!("shortcut-check-{}", Uuid::new_v4())),
-            limits,
-        )
-        .await?;
-        if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user {
-            return Err(invalid("shortcut maintenance user changed"));
-        }
-        for (action, original) in current_release
-            .install()
-            .windows_integration()
-            .shortcuts()
-            .iter()
-            .zip(&folders)
-        {
-            let folder = pin_current_user_shortcut_folder(action.location())
+        let stage_path = self
+            .options
+            .staging_root
+            .join(format!("shortcut-check-{}", Uuid::new_v4()));
+        fs::create_dir(&stage_path).map_err(InstallWorkflowError::Io)?;
+        let result = async {
+            let stage = stage_full_package(
+                desired_artifact,
+                desired_release,
+                stage_path.join("package"),
+                limits,
+            )
+            .await
+            .map_err(InstallWorkflowError::Package)?;
+            let desired_targets = inspect_integration_targets(&stage, desired_release)
                 .map_err(InstallWorkflowError::Package)?;
-            if folder.object_id() != original.object_id()
-                || (missing_action_ids.iter().any(|id| id == action.id())
-                    && pin_shortcut_observation(folder.path(), action)
-                        .map_err(InstallWorkflowError::Package)?
-                        .is_some())
-            {
-                return Err(invalid("shortcut maintenance destination changed"));
+            if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user {
+                return Err(invalid("shortcut maintenance user changed"));
             }
+            for (action, original) in current_release
+                .install()
+                .windows_integration()
+                .shortcuts()
+                .iter()
+                .zip(&folders)
+            {
+                let folder = pin_current_user_shortcut_folder(action.location())
+                    .map_err(InstallWorkflowError::Package)?;
+                if folder.object_id() != original.object_id()
+                    || (missing_action_ids.iter().any(|id| id == action.id())
+                        && pin_shortcut_observation(folder.path(), action)
+                            .map_err(InstallWorkflowError::Package)?
+                            .is_some())
+                {
+                    return Err(invalid("shortcut maintenance destination changed"));
+                }
+            }
+            let entry = if let Some((old_source, new_source)) = sources {
+                if self.options.deployment.current(package)
+                    .map_err(InstallWorkflowError::Activation)?.as_ref() != Some(&active)
+                    || self.options.state.get(package).await
+                        .map_err(InstallWorkflowError::State)?.as_ref() != Some(&state)
+                {
+                    return Err(invalid("maintenance source changed before reservation"));
+                }
+                let mut desired_actions = Vec::with_capacity(old_items.len());
+                for item in &old_items {
+                    let mut action = item.intent.clone();
+                    let target = desired_targets
+                        .iter()
+                        .find(|target| target.relative_path == action.executable_relative_path)
+                        .ok_or_else(|| invalid("maintenance desired target missing"))?;
+                    action.target_sha256 = target.sha256.clone();
+                    desired_actions.push(action);
+                }
+                let old = ShortcutRemovalPlan::new(
+                    ShortcutPlanIdentity {
+                        artifact_sha256: current_release.artifact().digest().to_string(),
+                        manifest_sha256: old_source.manifest_sha256.to_string(),
+                        trust_policy_sha256: old_source.trust_policy_sha256.to_string(),
+                        user_sid_sha256: user.clone(),
+                        publication_root_id: root.object_id().to_owned(),
+                    },
+                    binding.receipt_sha256().to_string(),
+                    receipt_folder.object_id().to_owned(),
+                    old_items,
+                )
+                .map_err(|error| InstallWorkflowError::Journal(RequiredJournalError::Storage(error)))?;
+                let mut plan = ShortcutMaintenancePlan::new(
+                    old,
+                    current_release.version().to_string(),
+                    ShortcutMaintenanceRelease {
+                        version: desired_release.version().to_string(),
+                        artifact_sha256: desired_release.artifact().digest().to_string(),
+                        manifest_sha256: new_source.manifest_sha256.to_string(),
+                        trust_policy_sha256: new_source.trust_policy_sha256.to_string(),
+                    },
+                    desired_actions,
+                )
+                .map_err(|error| InstallWorkflowError::Journal(RequiredJournalError::Storage(error)))?;
+                let mut context = InstallerOperationContext::start_shortcut_maintenance_required(
+                    package.clone(),
+                    target_path.to_owned(),
+                    self.options.journal.clone(),
+                    plan.clone(),
+                )
+                .await
+                .map_err(InstallWorkflowError::Journal)?;
+                if plan.begin_next().map_err(|error| {
+                    InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+                })? != MaintenanceStep::PublishInactivePayload {
+                    return Err(invalid("unexpected maintenance preparation step"));
+                }
+                context
+                    .checkpoint_shortcut_maintenance_required(plan.clone())
+                    .await
+                    .map_err(InstallWorkflowError::Journal)?;
+                let publication = self.options.deployment
+                    .prepare_maintenance_publication(&stage, &active, context.entry().operation_id)
+                    .map_err(InstallWorkflowError::Activation)?;
+                let new_root = pin_shortcut_folder(publication.directory())
+                    .map_err(InstallWorkflowError::Package)?;
+                let mut new_guards = Vec::new();
+                for evidence in &desired_targets {
+                    let guard = pin_published_integration_target(publication.directory(), evidence)
+                        .map_err(InstallWorkflowError::Package)?;
+                    if guard.root_object_id() != new_root.object_id() {
+                        return Err(invalid("maintenance publication root changed"));
+                    }
+                    new_guards.push(guard);
+                }
+                if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user
+                    || self.options.deployment.current(package)
+                        .map_err(InstallWorkflowError::Activation)?.as_ref() != Some(&active)
+                {
+                    return Err(invalid("maintenance source changed during preparation"));
+                }
+                plan.confirm_next(MaintenanceEvidence::PublicationRoot(
+                    new_root.object_id().to_owned(),
+                ))
+                .map_err(|error| InstallWorkflowError::Journal(RequiredJournalError::Storage(error)))?;
+                context
+                    .checkpoint_shortcut_maintenance_required(plan)
+                    .await
+                    .map_err(InstallWorkflowError::Journal)?;
+                drop(new_guards);
+                Some(context.entry().clone())
+            } else {
+                None
+            };
+            Ok((ShortcutMaintenanceCheck {
+                current_targets,
+                desired_targets,
+                missing_action_ids,
+                owned_action_ids,
+            }, entry))
         }
+        .await;
         drop(current_guards);
         drop(links);
-        Ok(ShortcutMaintenanceCheck {
-            current_targets,
-            desired_targets,
-            missing_action_ids,
-            owned_action_ids,
-        })
+        let cleanup = fs::remove_dir_all(stage_path).map_err(InstallWorkflowError::Io);
+        match result {
+            Ok(value) => {
+                cleanup?;
+                Ok(value)
+            }
+            Err(error) => Err(error),
+        }
     }
 }

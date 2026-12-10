@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.28
+// Version: 0.1.29
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -979,9 +979,16 @@ mod tests {
         first_install_acceptance_fixture(RemovalBoundary::Receipt).await;
     }
 
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_prepare_update() {
+        first_install_acceptance_fixture(RemovalBoundary::Maintenance).await;
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RemovalBoundary {
         Normal,
+        Maintenance,
         Link,
         Quarantine,
         InstalledState,
@@ -990,7 +997,10 @@ mod tests {
     }
 
     async fn first_install_acceptance_fixture(boundary: RemovalBoundary) {
-        let interrupted = boundary != RemovalBoundary::Normal;
+        let interrupted = !matches!(
+            boundary,
+            RemovalBoundary::Normal | RemovalBoundary::Maintenance
+        );
         let quarantined = interrupted && boundary != RemovalBoundary::Link;
         let state_removed = matches!(
             boundary,
@@ -1309,6 +1319,77 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(update.owned_action_ids, check.owned_action_ids);
+            if boundary == RemovalBoundary::Maintenance {
+                let entry = workflow
+                    .prepare_shortcut_maintenance_candidate(
+                        ShortcutMaintenanceRequest {
+                            kind: ShortcutMaintenanceKind::Update,
+                            current_release: &release,
+                            desired_release: &next_release,
+                            current_artifact: verify_staged_artifact(&archive, &descriptor)
+                                .await
+                                .unwrap(),
+                            desired_artifact: verify_staged_artifact(&next_archive, &next_descriptor)
+                                .await
+                                .unwrap(),
+                            target_path: &target_text,
+                            limits,
+                            receipt_folder: &receipts,
+                        },
+                        source(),
+                        source(),
+                    )
+                    .await
+                    .unwrap();
+                let plan = entry.shortcut_maintenance_plan.as_ref().unwrap();
+                assert_eq!(plan.confirmed_steps(), 1);
+                assert!(!plan.pending());
+                assert_eq!(
+                    journal.get(&package).await.unwrap().unwrap().shortcut_maintenance_plan.as_ref(),
+                    Some(plan)
+                );
+                assert!(journal.delete(&package).await.is_err());
+                assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
+                assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
+                assert_eq!(
+                    fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
+                        .unwrap(),
+                    bytes
+                );
+                let candidate = active.directory().parent().unwrap().join(format!(
+                    "maintenance-{}",
+                    entry.operation_id
+                ));
+                assert!(candidate.join("App.exe").is_file());
+                // Test-only teardown: remove exact original links by handle,
+                // then dispose the isolated temporary repository as a whole.
+                // Never retire the unfinished journal using production APIs.
+                use turkuaz_installer_package_engine::{
+                    pin_current_user_shortcut_folder, prepare_recorded_shortcut_removal,
+                };
+                for action in &actions {
+                    let folder = pin_current_user_shortcut_folder(action.location()).unwrap();
+                    let link = pin_current_user_shortcut(action).unwrap().unwrap();
+                    assert_eq!(
+                        link.classify(receipt.entry(action.id())),
+                        ShortcutStatus::RecordedObjectMatch
+                    );
+                    drop(link);
+                    prepare_recorded_shortcut_removal(
+                        &folder,
+                        action,
+                        receipt.entry(action.id()).unwrap(),
+                    )
+                    .unwrap()
+                    .unwrap()
+                    .remove()
+                    .unwrap();
+                    notify_shell_removed(&folder.path().join(format!("{name}.lnk")));
+                }
+                drop(receipts);
+                fs::remove_dir_all(root).unwrap();
+                return;
+            }
 
             // Separate deployment root: exercise publication without
             // changing the live shortcut lifecycle fixture.
