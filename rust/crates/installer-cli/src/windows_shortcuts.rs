@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.37
+// Version: 0.1.38
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1047,11 +1047,11 @@ mod tests {
             resolve_current_user_shortcut_folder,
         };
 
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        // Windows wall-clock resolution is not a uniqueness guarantee.
+        // Parallel acceptance fixtures must never share files or shell links.
+        let nonce = uuid::Uuid::new_v4();
         let root = std::env::temp_dir().join(format!("ti-accept-{nonce}"));
+        fs::create_dir(&root).expect("exclusive acceptance fixture directory");
         let payload = root.join("source");
         let target = root.join("target");
         let receipt_dir = root.join("receipts");

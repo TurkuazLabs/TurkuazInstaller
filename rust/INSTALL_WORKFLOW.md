@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/INSTALL_WORKFLOW.md
 Amac: Verified full package install ve forward update orkestrasyon sözleşmesini açıklamak
 Modul - Markdown Specification
-Version: 0.2.52
+Version: 0.2.53
 Aciklama: Kilit, stage, etkin deployment ve kurulu state adımlarının sırasını kaydeder
 Bagimli Oldugu Katman: Service | Documentation
 -->
@@ -343,3 +343,7 @@ After persisting the replacement digest, the Windows transfer now verifies the r
 ## Draft uninterrupted maintenance activation and state commit
 
 After new receipt confirmation, the same locked maintenance candidate persists activation intent, re-verifies the operation-scoped publication against independently staged bytes and atomically changes the active record using the existing deployment writer. Forward updates retain the old active version as previous; repair retains the existing previous pointer. A dedicated bound-state transition requires exact old state, same package/channel/target/user, a different receipt, no removal anchor and forward or exact same-artifact repair. The workflow persists commit intent, writes and rereads state, checks active record and user, confirms completion and retires the exact journal against verified receipt bytes. The Windows fixture checks the new active and bound state plus retained old payload and journal retirement. No interrupted link/receipt/activation/state recovery, post-update uninstall or production signed CLI wiring is implemented yet. This draft is untested and not attached to the active branch.
+
+## Acceptance fixture isolation correction
+
+Windows CI #48656569507: six of seven real Known Folder cases passed, including the full update. The interrupted-removal case failed at fixture executable copy (Win32 sharing violation 32), before installer operations. The parallel fixtures used wall-clock nanoseconds as a shared directory and link-name suffix; identical clock ticks can collide. Replace that suffix with the already declared test-only UUID v4 dependency and require exclusive fixture-root creation. Keep parallel test execution, every original assertion, and all production sharing restrictions. This removes the identifiable fixture naming risk; the specific cause of the observed sharing error is not proven until a fresh acceptance run. No retry or failure suppression.
