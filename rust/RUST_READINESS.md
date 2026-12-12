@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.8
+Version: 1.2.9
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -174,6 +174,21 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   cancel reddi, exact cancel ve journal absence. Yeni CI gereklidir.
 - Scoped plan hala mutation yapamaz. CLI exposure, quarantine recovery,
   metadata pin ve gercek payload disposition aciktir.
+
+### Scoped shortcut disposition ve link recovery siniri
+
+- 87. asama exact-head CI #48965318509 Linux/Windows SUCCESS.
+- Scoped reservation icin dedicated link begin/confirm gecisleri
+  etkinlestirildi. Her cagri iki verified artifact ve tum live kaniti
+  yeniden dogrular; en fazla bir kayitli shortcut nesnesini kaldirir.
+- Pending link yoksa postcondition dogrulanir; intent olmadan eksik
+  link ve reappeared confirmed link reddedilir. Legacy recovery scoped
+  kayitlari kabul etmez.
+- Windows fixture gercek ilk link disposition ve ikinci link pending
+  intent/disposition arasindaki kesinti sonrasi replay'i kapsar.
+  Yeni exact-head CI gerekli.
+- Quarantine, state, receipt ve payload disposition kapali kalir.
+  Scoped plan link prefix sonrasinda durur; CLI exposure yoktur.
 
 ## Henuz acik kabul kapilari
 

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.43
+// Version: 0.1.44
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1742,9 +1742,7 @@ mod tests {
                     replacement_bytes
                 );
                 assert!(active.directory().is_dir());
-                // Test-only teardown: remove exact newly published links by handle,
-                // then dispose the isolated temporary repository as a whole.
-                // The completed journal was already retired by the workflow.
+                // Verify exact ownership before exercising the real scoped link phase.
                 use turkuaz_installer_package_engine::{
                     pin_current_user_shortcut_folder, prepare_recorded_shortcut_removal,
                 };
@@ -1762,14 +1760,90 @@ mod tests {
                         link.classify(Some(recorded)),
                         ShortcutStatus::RecordedObjectMatch
                     );
-                    drop(link);
+                }
+                let reserved = workflow
+                    .reserve_updated_shortcut_removal_candidate(removal_request().await)
+                    .await
+                    .unwrap();
+                let first = workflow
+                    .advance_updated_shortcut_removal_link_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    first.shortcut_removal_plan.as_ref().unwrap().confirmed_steps(),
+                    1
+                );
+                assert!(pin_current_user_shortcut(&actions[0]).unwrap().is_none());
+                assert!(pin_current_user_shortcut(&actions[1]).unwrap().is_some());
+                assert!(
+                    workflow
+                        .cancel_updated_shortcut_removal_candidate(
+                            removal_request().await,
+                            reserved.operation_id,
+                        )
+                        .await
+                        .is_err()
+                );
+                // Simulate interruption after the next durable intent and
+                // exact link disposition but before confirmation.
+                let mut pending = first.clone();
+                pending
+                    .shortcut_removal_plan
+                    .as_mut()
+                    .unwrap()
+                    .begin_scoped_link()
+                    .unwrap();
+                {
+                    let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+                    let _lease = turkuaz_installer_operation_lock::acquire_package_lock(
+                        &lock, &package,
+                    )
+                    .unwrap();
+                    journal
+                        .save_shortcut_removal_checkpoint(&pending)
+                        .await
+                        .unwrap();
+                    let action = &actions[1];
+                    let folder = pin_current_user_shortcut_folder(action.location()).unwrap();
+                    let recorded = replacement_receipt.entry(action.id()).unwrap();
                     prepare_recorded_shortcut_removal(&folder, action, recorded)
                         .unwrap()
                         .unwrap()
                         .remove()
                         .unwrap();
+                }
+                let finished_links = workflow
+                    .advance_updated_shortcut_removal_link_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    finished_links.shortcut_removal_plan.as_ref().unwrap().confirmed_steps(),
+                    actions.len()
+                );
+                assert!(
+                    !finished_links.shortcut_removal_plan.as_ref().unwrap().is_complete()
+                );
+                for action in &actions {
+                    assert!(pin_current_user_shortcut(action).unwrap().is_none());
+                    let folder = pin_current_user_shortcut_folder(action.location()).unwrap();
                     notify_shell_removed(&folder.path().join(format!("{name}.lnk")));
                 }
+                assert!(deployment.current(&package).unwrap().is_some());
+                assert!(active.directory().is_dir());
+                assert!(state.get(&package).await.unwrap().is_some());
+                assert!(!deployment.has_uninstall_quarantine(&package).unwrap());
+                assert_eq!(
+                    fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
+                        .unwrap(),
+                    replacement_bytes
+                );
+                // Test-only disposal of isolated fixture, not product removal.
                 drop(receipts);
                 fs::remove_dir_all(root).unwrap();
                 return;

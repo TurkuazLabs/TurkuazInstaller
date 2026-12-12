@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall.rs
 // Amac: Signed kisayol kaldirma adayini tek package lock altinda tamamlamak
 // Modul - Rust Windows Service
-// Version: 0.1.8
+// Version: 0.1.9
 // Aciklama: Bound receipt, tum hedefler icin on kontrol ve durable intent
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -157,6 +157,9 @@ impl InstallWorkflow {
             .shortcut_removal_plan
             .clone()
             .ok_or_else(|| invalid("shortcut removal recovery plan missing"))?;
+        if plan.publication_scope().is_some() {
+            return Err(invalid("scoped removal requires dedicated recovery"));
+        }
         let user = current_user_sid_sha256().map_err(InstallWorkflowError::Package)?;
         let identity = plan.identity();
         if target_path.trim().is_empty()
@@ -402,6 +405,9 @@ impl InstallWorkflow {
                     .shortcut_removal_plan
                     .as_ref()
                     .ok_or_else(|| invalid("shortcut removal recovery plan missing"))?;
+                if plan.publication_scope().is_some() {
+                    return Err(invalid("scoped removal requires dedicated recovery"));
+                }
                 let safe_boundary = if state_missing {
                     quarantined
                         && ((plan.next_step() == Some(ShortcutRemovalStep::RemoveInstalledState)

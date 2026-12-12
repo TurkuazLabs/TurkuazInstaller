@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
 // Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
 // Modul - Rust Repository Contract
-// Version: 0.1.4
+// Version: 0.1.5
 // Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -195,7 +195,7 @@ impl ShortcutRemovalPlan {
     }
 
     /// Bind independently audited publications before any progress is recorded.
-    /// This candidate may be round-tripped in a journal but cannot begin a step.
+    /// Scoped link progress uses the dedicated transition methods only.
     pub fn with_publication_scope(
         mut self,
         scope: TwoPublicationRemovalScope,
@@ -283,7 +283,7 @@ impl ShortcutRemovalPlan {
     /// Persist before mutation. Never execute a second pending step.
     pub fn begin_next(&mut self) -> Result<ShortcutRemovalStep, JournalError> {
         if self.publication_scope.is_some() {
-            return Err(invalid("two-publication removal execution is not enabled"));
+            return Err(invalid("scoped removal requires dedicated link transitions"));
         }
         if self.pending {
             return Err(invalid("shortcut removal already has pending intent"));
@@ -295,9 +295,38 @@ impl ShortcutRemovalPlan {
         Ok(step)
     }
 
+    /// Scoped execution cannot advance beyond the shortcut prefix.
+    pub fn begin_scoped_link(&mut self) -> Result<(), JournalError> {
+        self.validate()?;
+        if self.publication_scope.is_none()
+            || self.pending
+            || self.confirmed_steps >= self.items.len()
+        {
+            return Err(invalid("scoped link intent is not available"));
+        }
+        self.pending = true;
+        Ok(())
+    }
+
+    pub fn confirm_scoped_link(&mut self) -> Result<(), JournalError> {
+        self.validate()?;
+        if self.publication_scope.is_none()
+            || !self.pending
+            || self.confirmed_steps >= self.items.len()
+        {
+            return Err(invalid("scoped link confirmation is not available"));
+        }
+        self.confirmed_steps += 1;
+        self.pending = false;
+        Ok(())
+    }
+
     /// Caller independently proves the exact postcondition of the pending
     /// step. This does not infer deletion from a name or trust local JSON.
     pub fn confirm_next(&mut self) -> Result<(), JournalError> {
+        if self.publication_scope.is_some() {
+            return Err(invalid("scoped removal requires dedicated link transitions"));
+        }
         if !self.pending || self.next_step().is_none() {
             return Err(invalid("shortcut removal has no pending intent"));
         }
@@ -318,8 +347,10 @@ impl ShortcutRemovalPlan {
         }
         if let Some(scope) = &self.publication_scope {
             scope.validate(&self.identity)?;
-            if self.pending || self.confirmed_steps != 0 {
-                return Err(invalid("two-publication removal progress is not enabled"));
+            if self.confirmed_steps > self.items.len()
+                || (self.pending && self.confirmed_steps == self.items.len())
+            {
+                return Err(invalid("scoped removal cannot progress beyond links"));
             }
         }
         // Reuse creation evidence validation, without claiming that these
@@ -445,6 +476,27 @@ pub(super) mod tests {
             serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
         assert_eq!(restored, plan);
         assert!(restored.validate().is_ok());
+    }
+
+    #[test]
+    fn scoped_link_progress_stops_before_payload() {
+        let mut plan = scoped_fixture();
+        let initial = plan.clone();
+        assert!(plan.confirm_scoped_link().is_err());
+        plan.begin_scoped_link().unwrap();
+        assert!(plan.follows(&initial));
+        assert!(plan.confirm_next().is_err());
+        let pending = plan.clone();
+        plan.confirm_scoped_link().unwrap();
+        assert!(plan.follows(&pending));
+        assert_eq!(
+            plan.next_step(),
+            Some(ShortcutRemovalStep::QuarantinePayload)
+        );
+        assert!(plan.begin_scoped_link().is_err());
+        assert!(plan.begin_next().is_err());
+        assert!(!plan.is_complete());
+        assert!(plan.verify_initial_evidence(&initial).is_ok());
     }
 
     #[test]

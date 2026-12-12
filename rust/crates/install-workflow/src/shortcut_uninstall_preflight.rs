@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall_preflight.rs
 // Amac: Guncellenmis kurulum icin bagimsiz ve salt okunur kaldirma plani hazirlamak
 // Modul - Rust Windows Service
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Iki verified artifact, live publication ve bound receipt kanitlarini birlestirir
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -14,13 +14,13 @@ use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJou
 use turkuaz_installer_operation_journal::{
     JournalEntry, PublicationRemovalEvidence, RetentionFile, ShortcutIntent,
     ShortcutMaintenanceRelease, ShortcutOutcome, ShortcutPlanIdentity, ShortcutRemovalItem,
-    ShortcutRemovalPlan, TwoPublicationRemovalScope,
+    ShortcutRemovalPlan, ShortcutRemovalStep, TwoPublicationRemovalScope,
 };
 use turkuaz_installer_operation_lock::acquire_package_lock;
 use turkuaz_installer_package_engine::{
     PackageExtractionLimits, PinnedShortcutFolder, ShortcutStatus, current_user_sid_sha256,
     inspect_integration_targets, pin_bound_shortcut_receipt, pin_current_user_shortcut_folder,
-    pin_shortcut_observation, stage_full_package,
+    pin_shortcut_observation, prepare_recorded_shortcut_removal, stage_full_package,
 };
 use uuid::Uuid;
 
@@ -43,6 +43,7 @@ enum RemovalPreparation {
     Inspect,
     Reserve,
     Cancel(Uuid),
+    AdvanceLink(Uuid),
 }
 
 fn invalid(message: &'static str) -> InstallWorkflowError {
@@ -124,6 +125,21 @@ impl InstallWorkflow {
             .map(|_| ())
     }
 
+    /// Advance at most one recorded link under the reserved operation ID.
+    /// Rebuild all release and publication evidence before every step.
+    /// A pending link can be rechecked after interruption. Stop before
+    /// quarantine; no payload, installed state or receipt is removed.
+    pub async fn advance_updated_shortcut_removal_link_candidate(
+        &self,
+        request: UpdatedShortcutRemovalRequest<'_>,
+        operation_id: Uuid,
+    ) -> Result<JournalEntry, InstallWorkflowError> {
+        self.prepare_updated_removal(request, RemovalPreparation::AdvanceLink(operation_id))
+            .await?
+            .1
+            .ok_or_else(|| invalid("removal link checkpoint is missing"))
+    }
+
     async fn prepare_updated_removal(
         &self,
         request: UpdatedShortcutRemovalRequest<'_>,
@@ -199,6 +215,16 @@ impl InstallWorkflow {
                         plan.publication_scope().is_some()
                             && plan.confirmed_steps() == 0
                             && !plan.pending()
+                    }) => {}
+            (RemovalPreparation::AdvanceLink(operation_id), Some(entry))
+                if entry.operation_id == operation_id
+                    && entry.target_path == target_path
+                    && entry.version.as_deref()
+                        == Some(current_release.version().to_string().as_str())
+                    && entry.shortcut_removal_plan.as_ref().is_some_and(|plan| {
+                        plan.publication_scope().is_some()
+                            && plan.confirmed_steps() <= plan.items().len()
+                            && (!plan.pending() || plan.confirmed_steps() < plan.items().len())
                     }) => {}
             _ => return Err(InstallWorkflowError::UninstallHasPendingOperation),
         }
@@ -289,18 +315,41 @@ impl InstallWorkflow {
             let mut items = Vec::new();
             let mut folders = Vec::new();
             let mut links = Vec::new();
-            for action in current_release.install().windows_integration().shortcuts() {
+            let mut removals = Vec::new();
+            let advancing = matches!(preparation, RemovalPreparation::AdvanceLink(_));
+            let progress = pending
+                .as_ref()
+                .and_then(|entry| entry.shortcut_removal_plan.as_ref());
+            let actions = current_release.install().windows_integration().shortcuts();
+            for (index, action) in actions.iter().enumerate() {
                 let folder = pin_current_user_shortcut_folder(action.location())
                     .map_err(InstallWorkflowError::Package)?;
                 let record = receipt
                     .receipt()
                     .entry(action.id())
                     .ok_or_else(|| invalid("shortcut receipt action missing"))?;
-                let link = pin_shortcut_observation(folder.path(), action)
-                    .map_err(InstallWorkflowError::Package)?
-                    .ok_or_else(|| invalid("recorded shortcut missing"))?;
-                if link.classify(Some(record)) != ShortcutStatus::RecordedObjectMatch {
-                    return Err(invalid("shortcut ownership changed"));
+                if advancing {
+                    let plan = progress.ok_or_else(|| invalid("removal progress missing"))?;
+                    let removal = prepare_recorded_shortcut_removal(&folder, action, record)
+                        .map_err(InstallWorkflowError::Package)?;
+                    if index < plan.confirmed_steps() {
+                        if removal.is_some() {
+                            return Err(invalid("confirmed removed shortcut reappeared"));
+                        }
+                    } else if removal.is_none()
+                        && !(index == plan.confirmed_steps() && plan.pending())
+                    {
+                        return Err(invalid("shortcut missing without recorded intent"));
+                    }
+                    removals.push(removal);
+                } else {
+                    let link = pin_shortcut_observation(folder.path(), action)
+                        .map_err(InstallWorkflowError::Package)?
+                        .ok_or_else(|| invalid("recorded shortcut missing"))?;
+                    if link.classify(Some(record)) != ShortcutStatus::RecordedObjectMatch {
+                        return Err(invalid("shortcut ownership changed"));
+                    }
+                    links.push(link);
                 }
                 let object = record
                     .windows_object_id()
@@ -321,7 +370,6 @@ impl InstallWorkflow {
                         size_bytes: observation.size_bytes,
                     },
                 });
-                links.push(link);
                 folders.push(folder);
             }
             let identity = ShortcutPlanIdentity {
@@ -387,8 +435,69 @@ impl InstallWorkflow {
                         })?;
                     None
                 }
+                RemovalPreparation::AdvanceLink(_) => {
+                    let entry = pending
+                        .as_ref()
+                        .ok_or_else(|| invalid("removal reservation is missing"))?;
+                    let mut durable = entry
+                        .shortcut_removal_plan
+                        .clone()
+                        .ok_or_else(|| invalid("removal plan is missing"))?;
+                    durable.verify_initial_evidence(&plan).map_err(|error| {
+                        InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+                    })?;
+                    if durable.confirmed_steps() == actions.len() {
+                        Some(entry.clone())
+                    } else {
+                        let index = durable.confirmed_steps();
+                        let action = &actions[index];
+                        let folder = pin_current_user_shortcut_folder(action.location())
+                            .map_err(InstallWorkflowError::Package)?;
+                        if folder.object_id() != folders[index].object_id()
+                            || current_user_sid_sha256().map_err(InstallWorkflowError::Package)?
+                                != user
+                        {
+                            return Err(invalid("removal link identity changed"));
+                        }
+                        let mut context = InstallerOperationContext::resume_shortcut_removal_required(
+                            entry.clone(),
+                            journal.clone(),
+                        )
+                        .await
+                        .map_err(InstallWorkflowError::Journal)?;
+                        if !durable.pending() {
+                            durable.begin_scoped_link().map_err(|error| {
+                                InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+                            })?;
+                            context
+                                .checkpoint_shortcut_removal_required(durable.clone())
+                                .await
+                                .map_err(InstallWorkflowError::Journal)?;
+                        }
+                        if durable.next_step() != Some(ShortcutRemovalStep::Link(index)) {
+                            return Err(invalid("unexpected scoped removal step"));
+                        }
+                        if let Some(removal) = removals[index].take() {
+                            removal.remove().map_err(InstallWorkflowError::Package)?;
+                        }
+                        if pin_shortcut_observation(folder.path(), action)
+                            .map_err(InstallWorkflowError::Package)?
+                            .is_some()
+                        {
+                            return Err(invalid("scoped shortcut removal postcondition failed"));
+                        }
+                        durable.confirm_scoped_link().map_err(|error| {
+                            InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+                        })?;
+                        context
+                            .checkpoint_shortcut_removal_required(durable)
+                            .await
+                            .map_err(InstallWorkflowError::Journal)?;
+                        Some(context.entry().clone())
+                    }
+                }
             };
-            drop((links, folders, receipt, current_pin, previous_pin));
+            drop((links, removals, folders, receipt, current_pin, previous_pin));
             Ok((plan, entry))
         }
         .await;
