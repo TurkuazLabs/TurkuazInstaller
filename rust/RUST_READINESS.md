@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.6
+Version: 1.2.7
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -150,6 +150,17 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Scope iceren plan icin begin/confirm ilerlemesi kapali; maintenance
   icinde kullanilamaz. Runtime henuz bu scope'u olusturmaz veya saklamaz.
   Recovery ve silme yetkisi sonraki asamalara birakildi.
+
+### Guncellenmis kisayol kaldirma preflight entegrasyonu
+
+- Yeni Windows service, package lock altinda iki verified artifact'i
+  ayri staging alanlarina acar; live publication guard, bound receipt,
+  current user ve kayitli shortcut nesnelerinden scoped plan olusturur.
+- Aday plan salt okunur ve tekrar uretilebilir; mevcut journal veya
+  removal anchor varsa reddeder. Runtime journal reservation, mutation
+  ve recovery bu asamada etkin degildir.
+- Windows fixture tekrar uretim, execution reddi, foreign payload
+  dosyasi ve journal absence kontrollerini kapsar. Exact-head CI gerekli.
 
 ## Henuz acik kabul kapilari
 

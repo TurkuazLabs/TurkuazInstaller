@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.41
+// Version: 0.1.42
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1614,8 +1614,51 @@ mod tests {
                         (1, 1)
                     );
                 }
-                // Until live identity and durable removal evidence are bound,
-                // reject uninstall without changing state, receipt or links.
+                use turkuaz_installer_install_workflow::UpdatedShortcutRemovalRequest;
+                let removal_request = async || UpdatedShortcutRemovalRequest {
+                    current_release: &next_release,
+                    previous_release: &release,
+                    current_artifact: verify_staged_artifact(&next_archive, &next_descriptor)
+                        .await
+                        .unwrap(),
+                    previous_artifact: verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                    current_source: source(),
+                    previous_source: source(),
+                    target_path: &target_text,
+                    limits,
+                    receipt_folder: &receipts,
+                };
+                let mut candidate = workflow
+                    .preflight_updated_shortcut_removal_candidate(removal_request().await)
+                    .await
+                    .unwrap();
+                let scope = candidate.publication_scope().unwrap();
+                assert_eq!(
+                    scope.current.release.version,
+                    next_release.version().to_string()
+                );
+                assert_eq!(scope.previous.release.version, release.version().to_string());
+                assert_eq!(scope.current.files.len(), 1);
+                assert_eq!(scope.previous.files.len(), 1);
+                assert!(candidate.begin_next().is_err());
+                let repeated = workflow
+                    .preflight_updated_shortcut_removal_candidate(removal_request().await)
+                    .await
+                    .unwrap();
+                candidate.verify_initial_evidence(&repeated).unwrap();
+                assert!(journal.get(&package).await.unwrap().is_none());
+                let foreign = active.directory().join("preflight-foreign.txt");
+                fs::write(&foreign, b"preserve").unwrap();
+                assert!(
+                    workflow
+                        .preflight_updated_shortcut_removal_candidate(removal_request().await)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(fs::read(&foreign).unwrap(), b"preserve");
+                fs::remove_file(foreign).unwrap();
+                // The scoped plan is not executable until recovery and
+                // disposition are implemented. Legacy removal stays blocked.
                 let foreign_path = target.join("unrelated.txt");
                 fs::write(&foreign_path, b"preserve unrelated file").unwrap();
                 let update_guards = update
