@@ -222,10 +222,8 @@ impl VersionedDeploymentStore {
         &self,
         active_stage: &turkuaz_installer_package_engine::PackageStage,
         previous_stage: &turkuaz_installer_package_engine::PackageStage,
-    ) -> Result<
-        (AuditedRetentionPublication, AuditedRetentionPublication),
-        DeploymentActivationError,
-    > {
+    ) -> Result<(AuditedRetentionPublication, AuditedRetentionPublication), DeploymentActivationError>
+    {
         let package = active_stage.package_id();
         if previous_stage.package_id() != package || self.has_uninstall_quarantine(package)? {
             return Err(DeploymentActivationError::ActiveDeploymentMismatch);

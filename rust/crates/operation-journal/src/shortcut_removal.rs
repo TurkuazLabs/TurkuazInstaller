@@ -1,15 +1,19 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
 // Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
 // Modul - Rust Repository Contract
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
 // Bagimli Oldugu Katman: Repo | Security
+
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    JournalError, ShortcutCreationPlan, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
+    JournalError, RetentionFile, ShortcutCreationPlan, ShortcutIntent, ShortcutMaintenanceRelease,
+    ShortcutOutcome, ShortcutPlanIdentity,
+    retention::{safe_key, safe_segment},
     shortcut_plan::{valid_digest, valid_object},
 };
 
@@ -18,6 +22,105 @@ use super::{
 pub struct ShortcutRemovalItem {
     pub intent: ShortcutIntent,
     pub recorded: ShortcutOutcome,
+}
+
+const MAX_SCOPE_FILES: usize = 1024;
+const MAX_SCOPE_PATH_BYTES: usize = 1024;
+const MAX_SCOPE_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+
+/// Independently reconstructed release and file evidence for one publication.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct PublicationRemovalEvidence {
+    pub release: ShortcutMaintenanceRelease,
+    pub directory_key: String,
+    pub root_id: String,
+    pub files: Vec<RetentionFile>,
+}
+
+/// Immutable candidate evidence. Persistence alone never authorizes removal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct TwoPublicationRemovalScope {
+    pub current: PublicationRemovalEvidence,
+    pub previous: PublicationRemovalEvidence,
+}
+
+impl TwoPublicationRemovalScope {
+    fn validate(&self, identity: &ShortcutPlanIdentity) -> Result<(), JournalError> {
+        if self
+            .current
+            .directory_key
+            .eq_ignore_ascii_case(&self.previous.directory_key)
+            || self.current.root_id != identity.publication_root_id
+            || self.current.release.artifact_sha256 != identity.artifact_sha256
+            || self.current.release.manifest_sha256 != identity.manifest_sha256
+            || self.current.release.trust_policy_sha256 != identity.trust_policy_sha256
+            || self
+                .current
+                .files
+                .len()
+                .saturating_add(self.previous.files.len())
+                > MAX_SCOPE_FILES
+        {
+            return Err(invalid("publication scope differs from removal identity"));
+        }
+        let mut identities = HashSet::new();
+        let mut total = 0_u64;
+        for publication in [&self.current, &self.previous] {
+            let release = &publication.release;
+            if turkuaz_installer_domain::semantic_version::SemanticVersion::parse(&release.version)
+                .is_err()
+                || !safe_key(&publication.directory_key)
+                || !valid_object(&publication.root_id)
+                || !identities.insert(publication.root_id.as_str())
+                || ![
+                    &release.artifact_sha256,
+                    &release.manifest_sha256,
+                    &release.trust_policy_sha256,
+                ]
+                .into_iter()
+                .all(|digest| valid_digest(digest))
+                || publication.files.is_empty()
+            {
+                return Err(invalid("invalid publication removal evidence"));
+            }
+            let mut paths = HashSet::new();
+            for file in &publication.files {
+                let object = file
+                    .windows_file_identity
+                    .as_deref()
+                    .ok_or(invalid("publication file identity is missing"))?;
+                if !valid_object(object)
+                    || object[..16] != publication.root_id[..16]
+                    || !identities.insert(object)
+                    || file.path.len() > MAX_SCOPE_PATH_BYTES
+                    || !file.path.split('/').all(safe_segment)
+                    || !paths.insert(file.path.to_ascii_lowercase())
+                    || !valid_digest(&file.sha256)
+                {
+                    return Err(invalid("invalid publication removal file"));
+                }
+                total = total
+                    .checked_add(file.size_bytes)
+                    .ok_or(invalid("publication scope size overflow"))?;
+                if total > MAX_SCOPE_BYTES {
+                    return Err(invalid("publication scope size exceeds limit"));
+                }
+            }
+            for path in &paths {
+                for (index, _) in path.match_indices('/') {
+                    if paths.contains(&path[..index]) {
+                        return Err(invalid("publication scope file paths collide"));
+                    }
+                }
+            }
+        }
+        if self.current.root_id[..16] != self.previous.root_id[..16] {
+            return Err(invalid("publication roots differ in volume"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +139,8 @@ pub struct ShortcutRemovalPlan {
     receipt_sha256: String,
     receipt_folder_id: String,
     items: Vec<ShortcutRemovalItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publication_scope: Option<TwoPublicationRemovalScope>,
     plan_sha256: String,
     confirmed_steps: usize,
     pending: bool,
@@ -57,6 +162,7 @@ impl ShortcutRemovalPlan {
             receipt_sha256,
             receipt_folder_id,
             items,
+            publication_scope: None,
             plan_sha256: String::new(),
             confirmed_steps: 0,
             pending: false,
@@ -67,14 +173,45 @@ impl ShortcutRemovalPlan {
     }
 
     fn digest(&self) -> Result<String, JournalError> {
-        let bytes = serde_json::to_vec(&(
-            &self.identity,
-            &self.receipt_sha256,
-            &self.receipt_folder_id,
-            &self.items,
-        ))
+        let bytes = if let Some(scope) = &self.publication_scope {
+            serde_json::to_vec(&(
+                &self.identity,
+                &self.receipt_sha256,
+                &self.receipt_folder_id,
+                &self.items,
+                scope,
+            ))
+        } else {
+            // Preserve the exact historical digest of existing removal records.
+            serde_json::to_vec(&(
+                &self.identity,
+                &self.receipt_sha256,
+                &self.receipt_folder_id,
+                &self.items,
+            ))
+        }
         .map_err(JournalError::Json)?;
         Ok(format!("{:x}", Sha256::digest(bytes)))
+    }
+
+    /// Bind independently audited publications before any progress is recorded.
+    /// This candidate may be round-tripped in a journal but cannot begin a step.
+    pub fn with_publication_scope(
+        mut self,
+        scope: TwoPublicationRemovalScope,
+    ) -> Result<Self, JournalError> {
+        self.validate()?;
+        if self.pending || self.confirmed_steps != 0 || self.publication_scope.is_some() {
+            return Err(invalid("cannot replace publication scope"));
+        }
+        self.publication_scope = Some(scope);
+        self.plan_sha256 = self.digest()?;
+        self.validate()?;
+        Ok(self)
+    }
+
+    pub fn publication_scope(&self) -> Option<&TwoPublicationRemovalScope> {
+        self.publication_scope.as_ref()
     }
 
     /// Compare independently reconstructed ownership evidence, ignoring only
@@ -88,6 +225,7 @@ impl ShortcutRemovalPlan {
             || self.receipt_sha256 != initial.receipt_sha256
             || self.receipt_folder_id != initial.receipt_folder_id
             || self.items != initial.items
+            || self.publication_scope != initial.publication_scope
             || self.plan_sha256 != initial.plan_sha256
         {
             return Err(invalid("shortcut removal evidence changed"));
@@ -144,6 +282,9 @@ impl ShortcutRemovalPlan {
 
     /// Persist before mutation. Never execute a second pending step.
     pub fn begin_next(&mut self) -> Result<ShortcutRemovalStep, JournalError> {
+        if self.publication_scope.is_some() {
+            return Err(invalid("two-publication removal execution is not enabled"));
+        }
         if self.pending {
             return Err(invalid("shortcut removal already has pending intent"));
         }
@@ -175,6 +316,12 @@ impl ShortcutRemovalPlan {
         {
             return Err(invalid("invalid shortcut removal identity or progress"));
         }
+        if let Some(scope) = &self.publication_scope {
+            scope.validate(&self.identity)?;
+            if self.pending || self.confirmed_steps != 0 {
+                return Err(invalid("two-publication removal progress is not enabled"));
+            }
+        }
         // Reuse creation evidence validation, without claiming that these
         // reconstructed records are the original creation journal.
         let mut evidence = ShortcutCreationPlan::new(
@@ -198,6 +345,7 @@ impl ShortcutRemovalPlan {
             || self.receipt_sha256 != previous.receipt_sha256
             || self.receipt_folder_id != previous.receipt_folder_id
             || self.items != previous.items
+            || self.publication_scope != previous.publication_scope
             || self.plan_sha256 != previous.plan_sha256
         {
             return false;
@@ -248,6 +396,55 @@ pub(super) mod tests {
             }],
         )
         .unwrap()
+    }
+
+    pub(crate) fn scoped_fixture() -> ShortcutRemovalPlan {
+        let plan = fixture();
+        let publication = |version: &str, root: &str, file: &str| PublicationRemovalEvidence {
+            release: ShortcutMaintenanceRelease {
+                version: version.to_owned(),
+                artifact_sha256: "a".repeat(64),
+                manifest_sha256: "b".repeat(64),
+                trust_policy_sha256: "c".repeat(64),
+            },
+            directory_key: version.to_owned(),
+            root_id: object(root),
+            files: vec![RetentionFile {
+                path: "app.exe".to_owned(),
+                size_bytes: 100,
+                sha256: "f".repeat(64),
+                windows_file_identity: Some(object(file)),
+            }],
+        };
+        plan.with_publication_scope(TwoPublicationRemovalScope {
+            current: publication("1.0.0", "1", "5"),
+            previous: publication("0.9.0", "6", "7"),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn scope_binds_release_and_file_identity_without_enabling_removal() {
+        let mut plan = scoped_fixture();
+        assert_ne!(plan.plan_sha256(), fixture().plan_sha256());
+        assert!(plan.begin_next().is_err());
+        assert!(plan.verify_initial_evidence(&scoped_fixture()).is_ok());
+        assert!(plan.verify_initial_evidence(&fixture()).is_err());
+        let mut changed = plan.clone();
+        changed.publication_scope.as_mut().unwrap().previous.files[0].sha256 = "1".repeat(64);
+        assert!(changed.validate().is_err());
+        changed.plan_sha256 = changed.digest().unwrap();
+        assert!(changed.validate().is_ok());
+        assert!(changed.verify_initial_evidence(&plan).is_err());
+        assert!(!changed.follows(&plan));
+        let mut scope = plan.publication_scope().unwrap().clone();
+        scope.previous.files[0].windows_file_identity =
+            scope.current.files[0].windows_file_identity.clone();
+        assert!(fixture().with_publication_scope(scope).is_err());
+        let restored: ShortcutRemovalPlan =
+            serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+        assert_eq!(restored, plan);
+        assert!(restored.validate().is_ok());
     }
 
     #[test]

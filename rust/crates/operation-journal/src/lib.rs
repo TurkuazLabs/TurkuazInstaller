@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.11
+// Version: 0.4.12
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -34,7 +34,10 @@ pub use shortcut_maintenance::{
 pub use shortcut_plan::{
     ShortcutCreationPlan, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
 };
-pub use shortcut_removal::{ShortcutRemovalItem, ShortcutRemovalPlan, ShortcutRemovalStep};
+pub use shortcut_removal::{
+    PublicationRemovalEvidence, ShortcutRemovalItem, ShortcutRemovalPlan, ShortcutRemovalStep,
+    TwoPublicationRemovalScope,
+};
 
 const MAX_JOURNAL_BYTES: u64 = 1024 * 1024;
 const JOURNAL_EXTENSION: &str = "json";
@@ -781,6 +784,13 @@ fn validate_shortcut_removal_entry(entry: &JournalEntry) -> Result<(), JournalEr
             ));
         }
         plan.validate()?;
+        if plan.publication_scope().is_some_and(|scope| {
+            entry.version.as_deref() != Some(scope.current.release.version.as_str())
+        }) {
+            return Err(JournalError::InvalidEntry(
+                "publication scope version differs from journal",
+            ));
+        }
     }
     Ok(())
 }
@@ -1255,6 +1265,44 @@ mod tests {
                 .await
                 .unwrap();
             assert!(repository.get(&stored.package_id).await.unwrap().is_none());
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scoped_removal_evidence_round_trips_in_reserved_journal() {
+        let root = temporary_directory();
+        let repository = JsonOperationJournalRepository::new(
+            JsonOperationJournalRepositoryOptions::new(&root).unwrap(),
+        );
+        block_on(async {
+            let mut entry = sample_entry("ci.scoped-removal");
+            entry.operation = InstallerOperationType::Uninstall;
+            entry.phase = InstallerOperationPhase::ApplyingIntegrations;
+            entry.shortcut_removal_plan = Some(shortcut_removal::tests::scoped_fixture());
+            repository
+                .save_shortcut_removal_checkpoint(&entry)
+                .await
+                .unwrap();
+            let stored = repository.get(&entry.package_id).await.unwrap().unwrap();
+            assert_eq!(stored.shortcut_removal_plan, entry.shortcut_removal_plan);
+            let mut changed = entry.clone();
+            changed.shortcut_removal_plan = Some(shortcut_removal::tests::fixture());
+            assert!(
+                repository
+                    .save_shortcut_removal_checkpoint(&changed)
+                    .await
+                    .is_err()
+            );
+            changed = entry.clone();
+            changed.version = Some("2.0.0".to_owned());
+            assert!(
+                repository
+                    .save_shortcut_removal_checkpoint(&changed)
+                    .await
+                    .is_err()
+            );
+            assert!(repository.delete(&entry.package_id).await.is_err());
         });
         std::fs::remove_dir_all(root).unwrap();
     }

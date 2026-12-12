@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.5
+Version: 1.2.6
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -137,6 +137,19 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   icerir. Yeni exact-head CI gereklidir.
 - Directory membership ve metadata records sabitlenmis degildir;
   durable plan, quarantine recovery ve gercek silme yetkisi aciktir.
+
+### Iki publication icin kalici kanit kontrati
+
+- 84. asama Linux rustfmt diagnostic uygulandi; Windows exact-head
+  sonucu bu degisiklik hazirlanirken henuz tamamlanmamisti.
+- ShortcutRemovalPlan istege bagli current/previous release, root ve
+  dosya kimligi kanitini plan SHA-256 degerine baglar. Eski JSON ve
+  digest formati scope yokken korunur.
+- Repository testinde scoped plan save/load, downgrade ve version
+  uyusmazligi reddi kapsanir. Yeni exact-head CI gereklidir.
+- Scope iceren plan icin begin/confirm ilerlemesi kapali; maintenance
+  icinde kullanilamaz. Runtime henuz bu scope'u olusturmaz veya saklamaz.
+  Recovery ve silme yetkisi sonraki asamalara birakildi.
 
 ## Henuz acik kabul kapilari
 

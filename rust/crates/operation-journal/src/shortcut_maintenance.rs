@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin sirali islem kontrati
 // Modul - Rust Repository Contract
-// Version: 0.1.6
+// Version: 0.1.7
 // Aciklama: Eski sahiplik, yeni release, payload ve sonuc kanitlarini baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -325,6 +325,7 @@ impl ShortcutMaintenancePlan {
             ]
             .into_iter()
             .all(|digest| valid_digest(digest))
+            || self.old.publication_scope().is_some()
             || self.desired_actions.len() != self.old.items().len()
             || self.confirmed_steps > self.total_steps()
             || (self.pending && self.confirmed_steps == self.total_steps())
