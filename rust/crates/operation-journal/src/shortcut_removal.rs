@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
 // Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
 // Modul - Rust Repository Contract
-// Version: 0.1.5
+// Version: 0.1.6
 // Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -283,7 +283,9 @@ impl ShortcutRemovalPlan {
     /// Persist before mutation. Never execute a second pending step.
     pub fn begin_next(&mut self) -> Result<ShortcutRemovalStep, JournalError> {
         if self.publication_scope.is_some() {
-            return Err(invalid("scoped removal requires dedicated link transitions"));
+            return Err(invalid(
+                "scoped removal requires dedicated link transitions",
+            ));
         }
         if self.pending {
             return Err(invalid("shortcut removal already has pending intent"));
@@ -321,11 +323,39 @@ impl ShortcutRemovalPlan {
         Ok(())
     }
 
+    /// Only an intact pair can be moved; later destructive steps stay disabled.
+    pub fn begin_scoped_quarantine(&mut self) -> Result<(), JournalError> {
+        self.validate()?;
+        if self.publication_scope.is_none()
+            || self.pending
+            || self.next_step() != Some(ShortcutRemovalStep::QuarantinePayload)
+        {
+            return Err(invalid("scoped quarantine intent is not available"));
+        }
+        self.pending = true;
+        Ok(())
+    }
+
+    pub fn confirm_scoped_quarantine(&mut self) -> Result<(), JournalError> {
+        self.validate()?;
+        if self.publication_scope.is_none()
+            || !self.pending
+            || self.next_step() != Some(ShortcutRemovalStep::QuarantinePayload)
+        {
+            return Err(invalid("scoped quarantine confirmation is not available"));
+        }
+        self.confirmed_steps += 1;
+        self.pending = false;
+        Ok(())
+    }
+
     /// Caller independently proves the exact postcondition of the pending
     /// step. This does not infer deletion from a name or trust local JSON.
     pub fn confirm_next(&mut self) -> Result<(), JournalError> {
         if self.publication_scope.is_some() {
-            return Err(invalid("scoped removal requires dedicated link transitions"));
+            return Err(invalid(
+                "scoped removal requires dedicated link transitions",
+            ));
         }
         if !self.pending || self.next_step().is_none() {
             return Err(invalid("shortcut removal has no pending intent"));
@@ -347,10 +377,10 @@ impl ShortcutRemovalPlan {
         }
         if let Some(scope) = &self.publication_scope {
             scope.validate(&self.identity)?;
-            if self.confirmed_steps > self.items.len()
-                || (self.pending && self.confirmed_steps == self.items.len())
+            if self.confirmed_steps > self.items.len() + 1
+                || (self.pending && self.confirmed_steps == self.items.len() + 1)
             {
-                return Err(invalid("scoped removal cannot progress beyond links"));
+                return Err(invalid("scoped removal cannot progress beyond quarantine"));
             }
         }
         // Reuse creation evidence validation, without claiming that these
@@ -497,6 +527,16 @@ pub(super) mod tests {
         assert!(plan.begin_next().is_err());
         assert!(!plan.is_complete());
         assert!(plan.verify_initial_evidence(&initial).is_ok());
+        plan.begin_scoped_quarantine().unwrap();
+        assert!(plan.begin_scoped_quarantine().is_err());
+        assert!(plan.confirm_next().is_err());
+        plan.confirm_scoped_quarantine().unwrap();
+        assert_eq!(
+            plan.next_step(),
+            Some(ShortcutRemovalStep::RemoveInstalledState)
+        );
+        assert!(plan.begin_scoped_quarantine().is_err());
+        assert!(plan.begin_next().is_err());
     }
 
     #[test]

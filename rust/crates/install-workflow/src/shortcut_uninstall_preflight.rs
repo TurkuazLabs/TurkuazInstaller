@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall_preflight.rs
 // Amac: Guncellenmis kurulum icin bagimsiz ve salt okunur kaldirma plani hazirlamak
 // Modul - Rust Windows Service
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Iki verified artifact, live publication ve bound receipt kanitlarini birlestirir
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -44,6 +44,7 @@ enum RemovalPreparation {
     Reserve,
     Cancel(Uuid),
     AdvanceLink(Uuid),
+    Quarantine(Uuid),
 }
 
 fn invalid(message: &'static str) -> InstallWorkflowError {
@@ -140,6 +141,19 @@ impl InstallWorkflow {
             .ok_or_else(|| invalid("removal link checkpoint is missing"))
     }
 
+    /// Move the intact pair after all links are removed, or verify a move
+    /// interrupted before confirmation. Does not remove state or payload.
+    pub async fn quarantine_updated_shortcut_removal_candidate(
+        &self,
+        request: UpdatedShortcutRemovalRequest<'_>,
+        operation_id: Uuid,
+    ) -> Result<JournalEntry, InstallWorkflowError> {
+        self.prepare_updated_removal(request, RemovalPreparation::Quarantine(operation_id))
+            .await?
+            .1
+            .ok_or_else(|| invalid("removal quarantine checkpoint is missing"))
+    }
+
     async fn prepare_updated_removal(
         &self,
         request: UpdatedShortcutRemovalRequest<'_>,
@@ -182,7 +196,14 @@ impl InstallWorkflow {
         }
         let _lease = acquire_package_lock(&self.options.lock, package)
             .map_err(InstallWorkflowError::Lock)?;
-        self.require_no_uninstall_quarantine(package)?;
+        let quarantined = self
+            .options
+            .deployment
+            .has_uninstall_quarantine(package)
+            .map_err(InstallWorkflowError::Activation)?;
+        if !matches!(preparation, RemovalPreparation::Quarantine(_)) {
+            self.require_no_uninstall_quarantine(package)?;
+        }
         let journal = self
             .options
             .journal
@@ -226,6 +247,19 @@ impl InstallWorkflow {
                             && plan.confirmed_steps() <= plan.items().len()
                             && (!plan.pending() || plan.confirmed_steps() < plan.items().len())
                     }) => {}
+            (RemovalPreparation::Quarantine(operation_id), Some(entry))
+                if entry.operation_id == operation_id
+                    && entry.target_path == target_path
+                    && entry.version.as_deref()
+                        == Some(current_release.version().to_string().as_str())
+                    && entry.shortcut_removal_plan.as_ref().is_some_and(|plan| {
+                        plan.publication_scope().is_some()
+                            && ((plan.confirmed_steps() == plan.items().len()
+                                && (!quarantined || plan.pending()))
+                                || (quarantined
+                                    && !plan.pending()
+                                    && plan.confirmed_steps() == plan.items().len() + 1))
+                    }) => {}
             _ => return Err(InstallWorkflowError::UninstallHasPendingOperation),
         }
         let state = self
@@ -249,12 +283,19 @@ impl InstallWorkflow {
         {
             return Err(InstallWorkflowError::CurrentReleaseMismatch);
         }
-        let active = self
-            .options
-            .deployment
-            .current(package)
-            .map_err(InstallWorkflowError::Activation)?
-            .ok_or(InstallWorkflowError::ActiveAndInstalledStateMismatch)?;
+        let active = if quarantined {
+            self.options
+                .deployment
+                .verify_uninstall_quarantine(package)
+                .map_err(InstallWorkflowError::Activation)?
+                .map(|report| report.active().clone())
+        } else {
+            self.options
+                .deployment
+                .current(package)
+                .map_err(InstallWorkflowError::Activation)?
+        }
+        .ok_or(InstallWorkflowError::ActiveAndInstalledStateMismatch)?;
         let previous = active
             .previous_directory()
             .ok_or(InstallWorkflowError::PreviousVersionUnavailable)?;
@@ -283,11 +324,16 @@ impl InstallWorkflow {
             .map_err(InstallWorkflowError::Package)?;
             let targets = inspect_integration_targets(&current_stage, current_release)
                 .map_err(InstallWorkflowError::Package)?;
-            let (current_pin, previous_pin) = self
-                .options
-                .deployment
-                .pin_two_publication_uninstall_scope(&current_stage, &previous_stage)
-                .map_err(InstallWorkflowError::Activation)?;
+            let (current_pin, previous_pin) = if quarantined {
+                self.options
+                    .deployment
+                    .pin_two_publication_uninstall_quarantine(&current_stage, &previous_stage)
+            } else {
+                self.options
+                    .deployment
+                    .pin_two_publication_uninstall_scope(&current_stage, &previous_stage)
+            }
+            .map_err(InstallWorkflowError::Activation)?;
             let scope = TwoPublicationRemovalScope {
                 current: publication_evidence(
                     current_release,
@@ -316,7 +362,10 @@ impl InstallWorkflow {
             let mut folders = Vec::new();
             let mut links = Vec::new();
             let mut removals = Vec::new();
-            let advancing = matches!(preparation, RemovalPreparation::AdvanceLink(_));
+            let advancing = matches!(
+                preparation,
+                RemovalPreparation::AdvanceLink(_) | RemovalPreparation::Quarantine(_)
+            );
             let progress = pending
                 .as_ref()
                 .and_then(|entry| entry.shortcut_removal_plan.as_ref());
@@ -387,21 +436,122 @@ impl InstallWorkflow {
             )
             .and_then(|plan| plan.with_publication_scope(scope))
             .map_err(|error| InstallWorkflowError::Journal(RequiredJournalError::Storage(error)))?;
-            if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user
-                || self
-                    .options
+            let observed = if quarantined {
+                self.options
+                    .deployment
+                    .verify_uninstall_quarantine(package)
+                    .map_err(InstallWorkflowError::Activation)?
+                    .map(|report| report.active().clone())
+            } else {
+                self.options
                     .deployment
                     .current(package)
                     .map_err(InstallWorkflowError::Activation)?
-                    .as_ref()
-                    != Some(&active)
+            };
+            if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user
+                || observed.as_ref() != Some(&active)
             {
                 return Err(invalid("removal preflight identity changed"));
             }
-            // Clean the invocation-owned stage before changing durable
-            // state. A cleanup failure must not hide a successful reservation.
-            fs::remove_dir_all(&workspace).map_err(InstallWorkflowError::Io)?;
+            // Quarantine needs the independent stages for its postcondition.
+            if !matches!(preparation, RemovalPreparation::Quarantine(_)) {
+                fs::remove_dir_all(&workspace).map_err(InstallWorkflowError::Io)?;
+            }
+            if matches!(preparation, RemovalPreparation::Quarantine(_)) {
+                let entry = pending
+                    .as_ref()
+                    .ok_or_else(|| invalid("removal reservation is missing"))?;
+                let mut durable = entry
+                    .shortcut_removal_plan
+                    .clone()
+                    .ok_or_else(|| invalid("removal plan is missing"))?;
+                durable.verify_initial_evidence(&plan).map_err(|error| {
+                    InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+                })?;
+                if durable.confirmed_steps() == actions.len() + 1 {
+                    fs::remove_dir_all(&workspace).map_err(InstallWorkflowError::Io)?;
+                    return Ok((plan, Some(entry.clone())));
+                }
+                let mut context = InstallerOperationContext::resume_shortcut_removal_required(
+                    entry.clone(),
+                    journal.clone(),
+                )
+                .await
+                .map_err(InstallWorkflowError::Journal)?;
+                if !durable.pending() {
+                    durable.begin_scoped_quarantine().map_err(|error| {
+                        InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+                    })?;
+                    context
+                        .checkpoint_shortcut_removal_required(durable.clone())
+                        .await
+                        .map_err(InstallWorkflowError::Journal)?;
+                }
+                drop((current_pin, previous_pin));
+                if !quarantined {
+                    self.options
+                        .deployment
+                        .begin_uninstall(package, current_release.version())
+                        .map_err(InstallWorkflowError::Activation)?;
+                }
+                let moved = self
+                    .options
+                    .deployment
+                    .verify_uninstall_quarantine(package)
+                    .map_err(InstallWorkflowError::Activation)?
+                    .ok_or_else(|| invalid("quarantine is missing after move"))?;
+                let (current_pin, previous_pin) = self
+                    .options
+                    .deployment
+                    .pin_two_publication_uninstall_quarantine(&current_stage, &previous_stage)
+                    .map_err(InstallWorkflowError::Activation)?;
+                let moved_scope = TwoPublicationRemovalScope {
+                    current: publication_evidence(
+                        current_release,
+                        &current_source,
+                        moved.active().directory(),
+                        &current_pin,
+                    )?,
+                    previous: publication_evidence(
+                        previous_release,
+                        &previous_source,
+                        moved.active().previous_directory().ok_or(
+                            InstallWorkflowError::PreviousVersionUnavailable,
+                        )?,
+                        &previous_pin,
+                    )?,
+                };
+                if durable.publication_scope() != Some(&moved_scope)
+                    || current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user
+                {
+                    return Err(invalid("quarantine publication evidence changed"));
+                }
+                for (index, action) in actions.iter().enumerate() {
+                    let folder = pin_current_user_shortcut_folder(action.location())
+                        .map_err(InstallWorkflowError::Package)?;
+                    if folder.object_id() != folders[index].object_id()
+                        || pin_shortcut_observation(folder.path(), action)
+                            .map_err(InstallWorkflowError::Package)?
+                            .is_some()
+                    {
+                        return Err(invalid("quarantine shortcut evidence changed"));
+                    }
+                }
+                fs::remove_dir_all(&workspace).map_err(InstallWorkflowError::Io)?;
+                durable.confirm_scoped_quarantine().map_err(|error| {
+                    InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+                })?;
+                context
+                    .checkpoint_shortcut_removal_required(durable)
+                    .await
+                    .map_err(InstallWorkflowError::Journal)?;
+                drop((receipt, folders, current_pin, previous_pin));
+                return Ok((plan, Some(context.entry().clone())));
+            }
             let entry = match preparation {
+                RemovalPreparation::Quarantine(_) => {
+                    return Err(invalid("unexpected quarantine preparation"));
+                }
                 RemovalPreparation::Inspect => None,
                 RemovalPreparation::Reserve => {
                     let context = InstallerOperationContext::start_shortcut_removal_required(
@@ -459,12 +609,13 @@ impl InstallWorkflow {
                         {
                             return Err(invalid("removal link identity changed"));
                         }
-                        let mut context = InstallerOperationContext::resume_shortcut_removal_required(
-                            entry.clone(),
-                            journal.clone(),
-                        )
-                        .await
-                        .map_err(InstallWorkflowError::Journal)?;
+                        let mut context =
+                            InstallerOperationContext::resume_shortcut_removal_required(
+                                entry.clone(),
+                                journal.clone(),
+                            )
+                            .await
+                            .map_err(InstallWorkflowError::Journal)?;
                         if !durable.pending() {
                             durable.begin_scoped_link().map_err(|error| {
                                 InstallWorkflowError::Journal(RequiredJournalError::Storage(error))

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.44
+// Version: 0.1.45
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1773,7 +1773,11 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(
-                    first.shortcut_removal_plan.as_ref().unwrap().confirmed_steps(),
+                    first
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .confirmed_steps(),
                     1
                 );
                 assert!(pin_current_user_shortcut(&actions[0]).unwrap().is_none());
@@ -1798,10 +1802,9 @@ mod tests {
                     .unwrap();
                 {
                     let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
-                    let _lease = turkuaz_installer_operation_lock::acquire_package_lock(
-                        &lock, &package,
-                    )
-                    .unwrap();
+                    let _lease =
+                        turkuaz_installer_operation_lock::acquire_package_lock(&lock, &package)
+                            .unwrap();
                     journal
                         .save_shortcut_removal_checkpoint(&pending)
                         .await
@@ -1823,11 +1826,19 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(
-                    finished_links.shortcut_removal_plan.as_ref().unwrap().confirmed_steps(),
+                    finished_links
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .confirmed_steps(),
                     actions.len()
                 );
                 assert!(
-                    !finished_links.shortcut_removal_plan.as_ref().unwrap().is_complete()
+                    !finished_links
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .is_complete()
                 );
                 for action in &actions {
                     assert!(pin_current_user_shortcut(action).unwrap().is_none());
@@ -1843,6 +1854,38 @@ mod tests {
                         .unwrap(),
                     replacement_bytes
                 );
+                let quarantined = workflow
+                    .quarantine_updated_shortcut_removal_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                let quarantine_plan = quarantined.shortcut_removal_plan.as_ref().unwrap();
+                assert_eq!(quarantine_plan.confirmed_steps(), actions.len() + 1);
+                assert!(!quarantine_plan.pending());
+                assert!(deployment.current(&package).unwrap().is_none());
+                assert!(deployment.has_uninstall_quarantine(&package).unwrap());
+                assert!(state.get(&package).await.unwrap().is_some());
+                let moved = deployment.verify_uninstall_quarantine(&package).unwrap().unwrap();
+                assert_eq!(
+                    fs::read(moved.active().directory().join("App.exe")).unwrap(),
+                    fs::read(next_payload.join("App.exe")).unwrap()
+                );
+                assert_eq!(
+                    fs::read(moved.active().previous_directory().unwrap().join("App.exe"))
+                        .unwrap(),
+                    fs::read(&fixture_exe).unwrap()
+                );
+                let replay = workflow
+                    .quarantine_updated_shortcut_removal_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(replay.shortcut_removal_plan, quarantined.shortcut_removal_plan);
+                assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
                 // Test-only disposal of isolated fixture, not product removal.
                 drop(receipts);
                 fs::remove_dir_all(root).unwrap();

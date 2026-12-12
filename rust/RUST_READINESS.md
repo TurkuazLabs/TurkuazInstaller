@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.9
+Version: 1.2.10
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -189,6 +189,21 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   Yeni exact-head CI gerekli.
 - Quarantine, state, receipt ve payload disposition kapali kalir.
   Scoped plan link prefix sonrasinda durur; CLI exposure yoktur.
+
+### Scoped quarantine ve intact pair dogrulamasi
+
+- 88. asama Linux rustfmt diagnostic uygulandi; Windows sonucu
+  bu degisiklik hazirlanirken devam ediyordu.
+- Iki publication icin ayni bagimsiz stage/Windows object denetimi
+  live root ve intact quarantine uzerinde uygulanir.
+- Tum shortcut adimlari tamamlanmadan move baslamaz; durable
+  quarantine intent move oncesinde, exact scope onayi sonrasinda
+  kaydedilir. Pending move ve confirmed replay yeniden denetlenir.
+- Windows fixture move, iki payload byte kontrolu, state retention ve
+  idempotent replay kapsar. Exact-head CI gereklidir.
+- Private managed root varsayimi korunur; metadata object pin ve
+  kismi payload disposition recovery tamamlanmadi. Installed state,
+  receipt ve payload silme halen kapali.
 
 ## Henuz acik kabul kapilari
 

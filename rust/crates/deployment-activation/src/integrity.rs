@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.14
+// Version: 0.1.15
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -224,12 +224,44 @@ impl VersionedDeploymentStore {
         previous_stage: &turkuaz_installer_package_engine::PackageStage,
     ) -> Result<(AuditedRetentionPublication, AuditedRetentionPublication), DeploymentActivationError>
     {
+        self.pin_two_publication_scope_at(active_stage, previous_stage, false)
+    }
+
+    /// Independently audit an intact quarantined pair, never a partial deletion.
+    pub fn pin_two_publication_uninstall_quarantine(
+        &self,
+        active_stage: &turkuaz_installer_package_engine::PackageStage,
+        previous_stage: &turkuaz_installer_package_engine::PackageStage,
+    ) -> Result<(AuditedRetentionPublication, AuditedRetentionPublication), DeploymentActivationError>
+    {
+        self.pin_two_publication_scope_at(active_stage, previous_stage, true)
+    }
+
+    fn pin_two_publication_scope_at(
+        &self,
+        active_stage: &turkuaz_installer_package_engine::PackageStage,
+        previous_stage: &turkuaz_installer_package_engine::PackageStage,
+        quarantined: bool,
+    ) -> Result<(AuditedRetentionPublication, AuditedRetentionPublication), DeploymentActivationError>
+    {
         let package = active_stage.package_id();
-        if previous_stage.package_id() != package || self.has_uninstall_quarantine(package)? {
+        if previous_stage.package_id() != package
+            || self.has_uninstall_quarantine(package)? != quarantined
+        {
             return Err(DeploymentActivationError::ActiveDeploymentMismatch);
         }
-        let active = self
-            .current(package)?
+        let root = if quarantined {
+            let report = self
+                .verify_uninstall_quarantine(package)?
+                .ok_or(DeploymentActivationError::ActiveDeploymentMismatch)?;
+            if report.active().version() != active_stage.version() {
+                return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+            }
+            self.uninstall_quarantine(package)
+        } else {
+            self.package_root(package)
+        };
+        let active = Self::read_active_at(package, &root)?
             .ok_or(DeploymentActivationError::ActiveDeploymentMismatch)?;
         let previous = active
             .previous_directory()
@@ -242,16 +274,17 @@ impl VersionedDeploymentStore {
         {
             return Err(DeploymentActivationError::ActiveDeploymentMismatch);
         }
-        let root = self.package_root(package);
         let directories = [active.directory(), previous];
         verify_uninstall_layout(&root, &directories)?;
-        let current_audit = self.audit_directory_usage(
+        let current_audit = Self::audit_directory_usage_at(
+            &root,
             package,
             active_stage.version(),
             active.directory(),
             Some(active_stage.payload_directory()),
         )?;
-        let previous_audit = self.audit_directory_usage(
+        let previous_audit = Self::audit_directory_usage_at(
+            &root,
             package,
             previous_stage.version(),
             previous,
@@ -281,12 +314,13 @@ impl VersionedDeploymentStore {
         // Directory handles deny rename but do not prevent adding a child.
         // Recheck complete payload sets while both guards remain alive.
         for (directory, stage) in directories.into_iter().zip([active_stage, previous_stage]) {
-            let local = self.verified_directory_files(package, stage.version(), directory)?;
+            let local =
+                Self::verified_directory_files_at(&root, package, stage.version(), directory)?;
             if local != collect_inventory(stage.payload_directory())? {
                 return Err(DeploymentActivationError::IntegrityMismatch);
             }
         }
-        if self.current(package)?.as_ref() != Some(&active) {
+        if Self::read_active_at(package, &root)?.as_ref() != Some(&active) {
             return Err(DeploymentActivationError::ActiveDeploymentMismatch);
         }
         Ok((current_audit, previous_audit))
@@ -353,7 +387,23 @@ impl VersionedDeploymentStore {
         directory: &Path,
         signed_payload: Option<&Path>,
     ) -> Result<AuditedRetentionPublication, DeploymentActivationError> {
-        let files = self.verified_directory_files(package_id, version, directory)?;
+        Self::audit_directory_usage_at(
+            &self.package_root(package_id),
+            package_id,
+            version,
+            directory,
+            signed_payload,
+        )
+    }
+
+    fn audit_directory_usage_at(
+        package_root: &Path,
+        package_id: &PackageId,
+        version: &SemanticVersion,
+        directory: &Path,
+        signed_payload: Option<&Path>,
+    ) -> Result<AuditedRetentionPublication, DeploymentActivationError> {
+        let files = Self::verified_directory_files_at(package_root, package_id, version, directory)?;
         if let Some(payload) = signed_payload {
             if collect_inventory(payload)? != files {
                 return Err(DeploymentActivationError::InvalidInventory(
