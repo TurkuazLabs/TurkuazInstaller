@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.2
+Version: 1.2.3
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -99,6 +99,18 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   olmamasi; normal ve interruption recovery dahil uninstall E2E.
 - Degisik executable icerigi ve update sonrasi reddedilen uninstall icin
   genisletilen Windows fixture'in yeni exact-head CI sonucu gereklidir.
+
+### Tek publication uninstall kapsam kapisi
+
+- Signed kisayol adayinda aktif payload inventory disindaki paket root,
+  versions ve integrity girdileri de denetlenir. Yabanci root dosyasi,
+  inactive publication ve orphan inventory icin mutation oncesi ret
+  regresyonlari eklendi.
+- Kapsam, quarantine sonrasinda ve payload silme oncesinde yeniden
+  kontrol edilir. Bu kontrol tam Windows object pin veya power-loss
+  kaniti degildir; private deployment root varsayimi korunur.
+- Birden cok publication icin bagimsiz signed paket kaniti ve kurtarma
+  hala acik; yeni aday CI sonucu gereklidir.
 
 ## Henuz acik kabul kapilari
 

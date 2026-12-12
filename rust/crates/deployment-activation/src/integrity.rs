@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.11
+// Version: 0.1.12
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -170,6 +170,50 @@ impl VersionedDeploymentStore {
             active,
             verified_file_count,
         }))
+    }
+
+    /// @dev-id TIZ-DEPLOY-UNINSTALL-SCOPE-010
+    /// Check the complete single-publication removal scope. Caller holds the
+    /// package lock and separately validates the release and payload bytes.
+    /// Reject unclassified root files, inactive publications and inventories.
+    /// This is an observation, not a deletion authorization or a live pin.
+    pub fn verify_single_publication_uninstall_layout(
+        &self,
+        active: &ActiveDeployment,
+        quarantined: bool,
+    ) -> Result<(), DeploymentActivationError> {
+        let package = active.package_id();
+        let root = if quarantined {
+            self.uninstall_quarantine(package)
+        } else {
+            self.package_root(package)
+        };
+        if active.previous_version().is_some()
+            || active.previous_directory().is_some()
+            || Self::read_active_at(package, &root)?.as_ref() != Some(active)
+        {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+        }
+        let versions = root.join("versions");
+        let inventory = root.join(INVENTORY_DIRECTORY);
+        let active_record = root.join(super::ACTIVE_FILE);
+        let key = active.directory().file_name().and_then(|name| name.to_str()).ok_or(
+            DeploymentActivationError::InvalidLayout("invalid active publication key"),
+        )?;
+        let inventory_file = inventory_path(&root, key);
+        require_exact_entries(&root, &[&versions, &inventory, &active_record])?;
+        require_exact_entries(&versions, &[active.directory()])?;
+        require_exact_entries(&inventory, &[&inventory_file])?;
+        ensure_existing_real_directory(active.directory())?;
+        for path in [&active_record, &inventory_file] {
+            let metadata = fs::symlink_metadata(path).map_err(DeploymentActivationError::Io)?;
+            if !metadata.is_file() || is_reparse_point(&metadata) {
+                return Err(DeploymentActivationError::InvalidLayout(
+                    "uninstall metadata is not a regular file",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Verify a selected publication against its own local integrity inventory.
@@ -625,6 +669,30 @@ fn validate_inventory_path(path: &str) -> Result<(), DeploymentActivationError> 
                 "inventory uses a reserved Windows device path",
             ));
         }
+    }
+    Ok(())
+}
+
+// Reject on the first unknown entry, without traversing its contents.
+fn require_exact_entries(
+    directory: &Path,
+    expected: &[&Path],
+) -> Result<(), DeploymentActivationError> {
+    ensure_existing_real_directory(directory)?;
+    let mut count = 0;
+    for entry in fs::read_dir(directory).map_err(DeploymentActivationError::Io)? {
+        let path = entry.map_err(DeploymentActivationError::Io)?.path();
+        if !expected.iter().any(|candidate| *candidate == path.as_path()) {
+            return Err(DeploymentActivationError::InvalidLayout(
+                "unclassified entry in uninstall scope",
+            ));
+        }
+        count += 1;
+    }
+    if count != expected.len() {
+        return Err(DeploymentActivationError::InvalidLayout(
+            "incomplete uninstall scope",
+        ));
     }
     Ok(())
 }

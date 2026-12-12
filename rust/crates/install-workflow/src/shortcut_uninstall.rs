@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall.rs
 // Amac: Signed kisayol kaldirma adayini tek package lock altinda tamamlamak
 // Modul - Rust Windows Service
-// Version: 0.1.7
+// Version: 0.1.8
 // Aciklama: Bound receipt, tum hedefler icin on kontrol ve durable intent
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -444,6 +444,10 @@ impl InstallWorkflow {
         if active.version() != installed.version() || active.previous_version().is_some() {
             return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
         }
+        self.options
+            .deployment
+            .verify_single_publication_uninstall_layout(active, quarantined)
+            .map_err(InstallWorkflowError::Activation)?;
         let root =
             pin_shortcut_folder(active.directory()).map_err(InstallWorkflowError::Package)?;
         let mut evidence = Vec::with_capacity(targets.len());
@@ -599,6 +603,10 @@ impl InstallWorkflow {
         if current.active() != active {
             return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
         }
+        self.options
+            .deployment
+            .verify_single_publication_uninstall_layout(active, quarantined)
+            .map_err(InstallWorkflowError::Activation)?;
         let anchor = ShortcutRemovalAnchor {
             state: installed.clone(),
             operation_id: context.entry().operation_id,
@@ -676,6 +684,10 @@ impl InstallWorkflow {
                     {
                         return Err(invalid("quarantined publication identity changed"));
                     }
+                    self.options
+                        .deployment
+                        .verify_single_publication_uninstall_layout(moved.active(), true)
+                        .map_err(InstallWorkflowError::Activation)?;
                 }
                 ShortcutRemovalStep::RemoveInstalledState => {
                     if !state_missing {
@@ -702,6 +714,24 @@ impl InstallWorkflow {
                     }
                 }
                 ShortcutRemovalStep::RemovePayload => {
+                    let moved = self
+                        .options
+                        .deployment
+                        .verify_uninstall_quarantine(package)
+                        .map_err(InstallWorkflowError::Activation)?
+                        .ok_or_else(|| invalid("payload quarantine is missing"))?;
+                    let moved_root = pin_shortcut_folder(moved.active().directory())
+                        .map_err(InstallWorkflowError::Package)?;
+                    if moved.active().version() != installed.version()
+                        || moved_root.object_id() != initial_root_id
+                    {
+                        return Err(invalid("quarantined publication identity changed"));
+                    }
+                    self.options
+                        .deployment
+                        .verify_single_publication_uninstall_layout(moved.active(), true)
+                        .map_err(InstallWorkflowError::Activation)?;
+                    drop(moved_root);
                     self.options
                         .deployment
                         .finish_uninstall(package)

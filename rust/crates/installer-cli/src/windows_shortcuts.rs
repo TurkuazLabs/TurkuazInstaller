@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.38
+// Version: 0.1.39
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1677,6 +1677,45 @@ mod tests {
         };
         let foreign_path = target.join("unrelated.txt");
         fs::write(&foreign_path, b"preserve unrelated file").unwrap();
+        // An active-only inventory must not authorize deleting unrelated
+        // root files, an unclassified publication, or orphan inventory.
+        if boundary == RemovalBoundary::Normal {
+            let versions = active.directory().parent().unwrap();
+            let package_root = versions.parent().unwrap();
+            let inactive = versions.join("repair-unclassified");
+            let inactive_file = inactive.join("foreign.txt");
+            let root_file = package_root.join("foreign.txt");
+            let inventory_file = package_root.join("integrity").join("orphan.json");
+            for unexpected in [&inactive_file, &root_file, &inventory_file] {
+                if unexpected == &inactive_file {
+                    fs::create_dir(&inactive).unwrap();
+                }
+                fs::write(unexpected, b"preserve unclassified bytes").unwrap();
+                assert!(
+                    workflow
+                        .uninstall_initial_shortcuts_candidate(
+                            &release,
+                            source(),
+                            &target_text,
+                            guards(),
+                            &receipts,
+                        )
+                        .await
+                        .is_err()
+                );
+                assert!(journal.get(&package).await.unwrap().is_none());
+                assert_eq!(state.get(&package).await.unwrap().as_ref(), Some(&installed));
+                assert_eq!(deployment.current(&package).unwrap().as_ref(), Some(&active));
+                assert_eq!(fs::read(unexpected).unwrap(), b"preserve unclassified bytes");
+                for action in &actions {
+                    assert!(pin_current_user_shortcut(action).unwrap().is_some());
+                }
+                fs::remove_file(unexpected).unwrap();
+                if unexpected == &inactive_file {
+                    fs::remove_dir(&inactive).unwrap();
+                }
+            }
+        }
         // A tampered receipt must stop before any link or journal changes.
         let receipt_path = receipt_dir.join(format!("shortcut-{}.json", package.as_str()));
         fs::write(&receipt_path, b"changed receipt").unwrap();
