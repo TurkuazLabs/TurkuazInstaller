@@ -2,18 +2,34 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.0
-Aciklama: CI kaniti, yerel installer, signed workflow ve acik Windows kabul kapilari
+Version: 1.2.11
+Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
 
 # Rust Installer - Kanitlanmis durum ve production sinirlari
 
-Bu belge, **4 Kasim 2026** tarihinde `ed2724609e311f6d31aefbfab9a0ec497179ed81`
+Bu belgenin tarihsel referansi **4 Kasim 2026** tarihinde `ed2724609e311f6d31aefbfab9a0ec497179ed81`
 revizyonunda [CI #41913467340](https://github.com/TurkuazLabs/TurkuazInstaller/actions/runs/41913467340)
 ile dogrulanan Rust Community kodunu anlatir. Belge commit'leri,
 `main` merge islemi ve test artifact'lari yeni bir production kabul
 kaniti olusturmaz.
+
+## 17 Kasim 2026 - RC test adayi kaniti
+
+[PR #76](https://github.com/TurkuazLabs/TurkuazInstaller/pull/76)
+kod temeli `83a5418fa6f9ffe1231b85f8db20ac87b182d4cc`,
+[Linux ve Windows CI #43952156847](https://github.com/TurkuazLabs/TurkuazInstaller/actions/runs/43952156847)
+**SUCCESS**. Cargo CLI paketi `0.2.24` ve bes adet Windows
+TEST-ONLY artifact'i uretildi; 23 Kasim 2026'da suresi dolar.
+Yeni kilitli dosya ve acik uygulama kaldirma regresyonlari da
+Windows'ta basarili. Bu, ek bir production imza/Windows 10/11
+GUI kabulu kaniti degildir. Artifact'lar production release degildir.
+
+Kanit, indirilecek test ciktisi ve manuel/yayinci kabul kapilari
+[RELEASE_CANDIDATE.md](RELEASE_CANDIDATE.md) belgesinde
+tek tek kayitlidir. Bu belgeyi degistiren yeni commit'in CI durumu
+ayri kontrol edilir. Acik production kapilari asagida kalir.
 
 ## Aktif islevler
 
@@ -63,6 +79,146 @@ kaniti olusturmaz.
   Rust unit testlerinde dogrulandi.
 - Test ZIP'leri gecici GitHub Actions artifact'idir; imzali
   production release degildir.
+
+## 12 Aralik 2026 - Community maintenance adayi
+
+[PR #78](https://github.com/TurkuazLabs/TurkuazInstaller/pull/78)
+HEAD `1b317f305c8a28e9733f3c2df2618a8bcf56307a` icin
+[CI #48890635668](https://github.com/TurkuazLabs/TurkuazInstaller/actions/runs/48890635668)
+Linux ve Windows SUCCESS; alti test artifact'i roundtrip denetiminden gecti.
+Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
+
+- Kisayol maintenance servisinin kesintisiz update yolu aktif deployment,
+  receipt ve installed state degisimini tamamlar. Bu servis testi sentetik
+  manifest/trust kimligi kullanir; imzali CLI giris noktasi kabul testi degildir.
+- Onceki publication bulunan kurulumun kisayol uninstall akisi henuz
+  fail-closed durumdadir. Sadece aktif inventory dogrulanarak tum paket
+  kokunun silinmesine izin verilmemelidir.
+- Sonraki kabul: tum kaldirilacak publication'larin bagimsiz signed paket
+  kaniti ve kapsam baglama; bilinmeyen dosya/identity degisiminde mutation
+  olmamasi; normal ve interruption recovery dahil uninstall E2E.
+- Degisik executable icerigi ve update sonrasi reddedilen uninstall icin
+  genisletilen Windows fixture'in yeni exact-head CI sonucu gereklidir.
+
+### Tek publication uninstall kapsam kapisi
+
+- Signed kisayol adayinda aktif payload inventory disindaki paket root,
+  versions ve integrity girdileri de denetlenir. Yabanci root dosyasi,
+  inactive publication ve orphan inventory icin mutation oncesi ret
+  regresyonlari eklendi.
+- Kapsam, quarantine sonrasinda ve payload silme oncesinde yeniden
+  kontrol edilir. Bu kontrol tam Windows object pin veya power-loss
+  kaniti degildir; private deployment root varsayimi korunur.
+- Birden cok publication icin bagimsiz signed paket kaniti ve kurtarma
+  hala acik; yeni aday CI sonucu gereklidir.
+
+### Iki publication icin bagimsiz kapsam denetimi
+
+- 82. asama Windows CI #48944916519 SUCCESS; Linux rustfmt nedeniyle
+  sonraki kontroller calismadi. 81. asama CI #48944337894 SUCCESS.
+- Aktif ve rollback publication icin ayri dogrulanmis stage, package,
+  version, entry point, dosya icerigi ve tam root/versions/integrity
+  kapsam eslesmesi salt okunur denetlenir.
+- Windows maintenance fixture iki farkli payload, ters stage sirasi,
+  eski publication icinde yabanci dosya ve tanimsiz ek publication
+  senaryolarini kapsar. Yeni CI sonucu gereklidir.
+- Live Windows handle, durable plan ve quarantine recovery baglari
+  tamamlanmadan iki publication silme yetkisi verilmez.
+
+### Iki publication icin live Windows kaniti
+
+- 83. asama CI #48948350923 Windows SUCCESS; Linux tek rustfmt
+  diagnostic nedeniyle durdu. Gozlenen format duzeltmesi uygulandi.
+- Iki publication icin mevcut retention handle adapter'i kullanilir;
+  dosya ve root kimlikleri birlikte denetlenir, alias reddedilir ve
+  payload envanterleri guard'lar tutulurken yeniden karsilastirilir.
+- Windows acceptance fixture iki ayri root ve dosya kimligi, write
+  ve rename reddi, guard birakildiginda write handle erisimi kontrolu
+  icerir. Yeni exact-head CI gereklidir.
+- Directory membership ve metadata records sabitlenmis degildir;
+  durable plan, quarantine recovery ve gercek silme yetkisi aciktir.
+
+### Iki publication icin kalici kanit kontrati
+
+- 84. asama Linux rustfmt diagnostic uygulandi; Windows exact-head
+  sonucu bu degisiklik hazirlanirken henuz tamamlanmamisti.
+- ShortcutRemovalPlan istege bagli current/previous release, root ve
+  dosya kimligi kanitini plan SHA-256 degerine baglar. Eski JSON ve
+  digest formati scope yokken korunur.
+- Repository testinde scoped plan save/load, downgrade ve version
+  uyusmazligi reddi kapsanir. Yeni exact-head CI gereklidir.
+- Scope iceren plan icin begin/confirm ilerlemesi kapali; maintenance
+  icinde kullanilamaz. Runtime henuz bu scope'u olusturmaz veya saklamaz.
+  Recovery ve silme yetkisi sonraki asamalara birakildi.
+
+### Guncellenmis kisayol kaldirma preflight entegrasyonu
+
+- Yeni Windows service, package lock altinda iki verified artifact'i
+  ayri staging alanlarina acar; live publication guard, bound receipt,
+  current user ve kayitli shortcut nesnelerinden scoped plan olusturur.
+- Aday plan salt okunur ve tekrar uretilebilir; mevcut journal veya
+  removal anchor varsa reddeder. Runtime journal reservation, mutation
+  ve recovery bu asamada etkin degildir.
+- Windows fixture tekrar uretim, execution reddi, foreign payload
+  dosyasi ve journal absence kontrollerini kapsar. Exact-head CI gerekli.
+
+### Scoped kaldirma rezervasyonu ve baslamamis islemin iptali
+
+- 85. asama exact-head CI #48953143388 Linux/Windows SUCCESS.
+  86. asama Windows SUCCESS, Linux rustfmt FAIL; diagnostic uygulandi.
+- Mevcut preflight, package lock ve live guard altinda scope'u
+  kalici journal olarak reserve edebilir. Staging temizligi once yapilir.
+- Iptal yalnizca ayni operation ID, yeniden uretilen kanit ve exact
+  durable snapshot eslesmesinde, progress yokken mumkundur.
+- Regression: duplicate reserve, stale cancel, degismis payload ile
+  cancel reddi, exact cancel ve journal absence. Yeni CI gereklidir.
+- Scoped plan hala mutation yapamaz. CLI exposure, quarantine recovery,
+  metadata pin ve gercek payload disposition aciktir.
+
+### Scoped shortcut disposition ve link recovery siniri
+
+- 87. asama exact-head CI #48965318509 Linux/Windows SUCCESS.
+- Scoped reservation icin dedicated link begin/confirm gecisleri
+  etkinlestirildi. Her cagri iki verified artifact ve tum live kaniti
+  yeniden dogrular; en fazla bir kayitli shortcut nesnesini kaldirir.
+- Pending link yoksa postcondition dogrulanir; intent olmadan eksik
+  link ve reappeared confirmed link reddedilir. Legacy recovery scoped
+  kayitlari kabul etmez.
+- Windows fixture gercek ilk link disposition ve ikinci link pending
+  intent/disposition arasindaki kesinti sonrasi replay'i kapsar.
+  Yeni exact-head CI gerekli.
+- Quarantine, state, receipt ve payload disposition kapali kalir.
+  Scoped plan link prefix sonrasinda durur; CLI exposure yoktur.
+
+### Scoped quarantine ve intact pair dogrulamasi
+
+- 88. asama Linux rustfmt diagnostic uygulandi; Windows sonucu
+  bu degisiklik hazirlanirken devam ediyordu.
+- Iki publication icin ayni bagimsiz stage/Windows object denetimi
+  live root ve intact quarantine uzerinde uygulanir.
+- Tum shortcut adimlari tamamlanmadan move baslamaz; durable
+  quarantine intent move oncesinde, exact scope onayi sonrasinda
+  kaydedilir. Pending move ve confirmed replay yeniden denetlenir.
+- Windows fixture move, iki payload byte kontrolu, state retention ve
+  idempotent replay kapsar. Exact-head CI gereklidir.
+- Private managed root varsayimi korunur; metadata object pin ve
+  kismi payload disposition recovery tamamlanmadi. Installed state,
+  receipt ve payload silme halen kapali.
+
+### Scoped installed state removal ve anchor
+
+- 88/89 Windows CI SUCCESS; Linux rustfmt FAIL. 89. asama
+  #49001005654 diagnostic duzeltmeleri uygulandi.
+- Intact quarantine, iki signed stage, receipt ve link absence
+  yeniden dogrulanir. State intent journal'a yazildiktan sonra
+  exact state/operation ID/plan digest anchor olarak tutulur.
+- State silme ve anchor postcondition dogrulanir; pending intent ve
+  confirmed replay ayri denetlenir. Eksik state anchorsiz kabul edilmez.
+- Windows fixture yabanci dosya reddi, pending intent/anchor sonrasi
+  state removal, confirmed replay ve payload/receipt preservation
+  kapsar. Exact-head CI gereklidir.
+- Payload disposition ve receipt cleanup kapali; tam guc kesintisi
+  dayanikliligi veya production kabul iddiasi yoktur.
 
 ## Henuz acik kabul kapilari
 

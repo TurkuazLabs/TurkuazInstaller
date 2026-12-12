@@ -1,8 +1,8 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.5
-// Aciklama: OS known folder, guvenli entry point ve yabanci LNK korumasi
+// Version: 0.1.46
+// Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
 use std::{
@@ -17,19 +17,21 @@ use crate::windows_install_scope::{InstallScope, known_folder};
 
 use windows::{
     Win32::{
+        Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW},
         System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
             CoUninitialize, IPersistFile,
         },
         UI::Shell::{
             FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop,
-            IShellLinkW, ShellLink,
+            IShellLinkW, SHCNE_CREATE, SHCNE_DELETE, SHCNE_MKDIR, SHCNE_RMDIR, SHCNE_UPDATEDIR,
+            SHCNF_PATHW, SHChangeNotify, ShellLink,
         },
     },
     core::{Interface, PCWSTR},
 };
 
-fn safe_relative_executable(root: &Path, relative: &str) -> Result<PathBuf, String> {
+pub(super) fn resolve_installed_executable(root: &Path, relative: &str) -> Result<PathBuf, String> {
     let path = Path::new(relative);
     if relative.is_empty()
         || !path
@@ -52,6 +54,48 @@ fn safe_relative_executable(root: &Path, relative: &str) -> Result<PathBuf, Stri
         return Err("Ana EXE kurulum kökünün dışına çıkıyor.".into());
     }
     Ok(resolved)
+}
+
+/// @dev-id BRK-WIN-SHORTCUT-005
+/// @purpose Reject Windows device aliases before creating Start/desktop paths.
+/// @reason DOS device names remain reserved even when followed by an extension;
+/// allowing them or normalized whitespace can target a different shell path.
+/// @contract Case-insensitive reserved stems are rejected; no filesystem writes.
+/// @tests windows_shortcuts::tests::display_name_rejects_windows_path_syntax
+fn windows_reserved_device_name(value: &str) -> bool {
+    let stem = value
+        .split('.')
+        .next()
+        .unwrap_or(value)
+        .trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    ["COM", "LPT"].iter().any(|prefix| {
+        upper.strip_prefix(*prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    })
+}
+
+pub(super) fn valid_display_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value.chars().count() <= 128
+        && value != "."
+        && value != ".."
+        && !value.ends_with([' ', '.'])
+        && !windows_reserved_device_name(value)
+        && !value
+            .chars()
+            .any(|character| character.is_control() || r#"<>:"/\|?*"#.contains(character))
 }
 
 fn windows_reparse(meta: &fs::Metadata) -> bool {
@@ -95,6 +139,78 @@ fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(std::iter::once(0)).collect()
 }
 
+fn notify_shell_created(path: &Path) {
+    let path_w = wide(path.as_os_str());
+    unsafe {
+        SHChangeNotify(
+            SHCNE_CREATE,
+            SHCNF_PATHW,
+            Some(path_w.as_ptr().cast()),
+            None,
+        );
+    }
+    if let Some(parent) = path.parent() {
+        let parent_w = wide(parent.as_os_str());
+        unsafe {
+            SHChangeNotify(
+                SHCNE_UPDATEDIR,
+                SHCNF_PATHW,
+                Some(parent_w.as_ptr().cast()),
+                None,
+            );
+        }
+    }
+}
+
+fn notify_shell_directory_created(path: &Path) {
+    notify_shell_path(path, SHCNE_MKDIR);
+}
+
+pub(super) fn notify_shell_directory_removed(path: &Path) {
+    notify_shell_path(path, SHCNE_RMDIR);
+}
+
+fn notify_shell_path(path: &Path, event: windows::Win32::UI::Shell::SHCNE_ID) {
+    let path_w = wide(path.as_os_str());
+    unsafe {
+        SHChangeNotify(event, SHCNF_PATHW, Some(path_w.as_ptr().cast()), None);
+    }
+    if let Some(parent) = path.parent() {
+        let parent_w = wide(parent.as_os_str());
+        unsafe {
+            SHChangeNotify(
+                SHCNE_UPDATEDIR,
+                SHCNF_PATHW,
+                Some(parent_w.as_ptr().cast()),
+                None,
+            );
+        }
+    }
+}
+
+pub(super) fn notify_shell_removed(path: &Path) {
+    let path_w = wide(path.as_os_str());
+    unsafe {
+        SHChangeNotify(
+            SHCNE_DELETE,
+            SHCNF_PATHW,
+            Some(path_w.as_ptr().cast()),
+            None,
+        );
+    }
+    if let Some(parent) = path.parent() {
+        let parent_w = wide(parent.as_os_str());
+        unsafe {
+            SHChangeNotify(
+                SHCNE_UPDATEDIR,
+                SHCNF_PATHW,
+                Some(parent_w.as_ptr().cast()),
+                None,
+            );
+        }
+    }
+}
+
 struct ComApartment;
 impl ComApartment {
     fn enter() -> Result<Self, String> {
@@ -111,11 +227,31 @@ impl Drop for ComApartment {
     }
 }
 
-struct TemporaryShortcut(PathBuf);
+struct TemporaryShortcut(Option<PathBuf>);
 impl Drop for TemporaryShortcut {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if let Some(path) = &self.0 {
+            let _ = fs::remove_file(path);
+        }
     }
+}
+
+/// Publish a same-directory staging file with no overwrite and no copy fallback.
+/// The staged path disappears as part of the successful move, rather than
+/// requiring a best-effort second hard-link cleanup before ownership capture.
+fn publish_local_staged_shortcut(staged: &Path, destination: &Path) -> Result<(), String> {
+    let source_w = wide(staged.as_os_str());
+    let destination_w = wide(destination.as_os_str());
+    // SAFETY: both path buffers are NUL-terminated and live for the call.
+    // Neither REPLACE_EXISTING nor COPY_ALLOWED is supplied.
+    unsafe {
+        MoveFileExW(
+            PCWSTR(source_w.as_ptr()),
+            PCWSTR(destination_w.as_ptr()),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    }
+    .map_err(|error| format!("Kısayol güvenli yayımlanamadı: {error}"))
 }
 
 /// @dev-id BRK-WIN-SHORTCUT-002
@@ -127,7 +263,40 @@ fn create_link_file(
     destination: &Path,
     name: &str,
     args: Option<&str>,
+    icon: Option<&Path>,
 ) -> Result<(), String> {
+    create_link_file_inner(target, destination, name, args, icon, None).map(|_| ())
+}
+
+fn create_signed_link(
+    target: &turkuaz_installer_package_engine::PinnedIntegrationTarget,
+    folder: &turkuaz_installer_package_engine::PinnedShortcutFolder,
+    action: &turkuaz_installer_domain::integrations::WindowsShortcutIntegration,
+) -> Result<turkuaz_installer_package_engine::PinnedShortcutObservation, String> {
+    let _com = ComApartment::enter()?;
+    let destination = folder.path().join(format!("{}.lnk", action.name()));
+    create_link_file_inner(
+        target.path(),
+        &destination,
+        action.name(),
+        None,
+        None,
+        Some((folder, action)),
+    )?
+    .ok_or_else(|| "İmzalı kısayol oluşturma kanıtı eksik.".to_owned())
+}
+
+fn create_link_file_inner(
+    target: &Path,
+    destination: &Path,
+    name: &str,
+    args: Option<&str>,
+    icon: Option<&Path>,
+    signed: Option<(
+        &turkuaz_installer_package_engine::PinnedShortcutFolder,
+        &turkuaz_installer_domain::integrations::WindowsShortcutIntegration,
+    )>,
+) -> Result<Option<turkuaz_installer_package_engine::PinnedShortcutObservation>, String> {
     let parent = destination
         .parent()
         .ok_or("Kısayol hedef klasörü bulunamadı.")?;
@@ -145,7 +314,7 @@ fn create_link_file(
         .open(&staged)
         .map_err(|e| format!("Geçici kısayol dosyası açılamadı: {e}"))?;
     drop(reserved);
-    let _cleanup = TemporaryShortcut(staged.clone());
+    let mut cleanup = TemporaryShortcut(Some(staged.clone()));
 
     let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
         .map_err(|e| format!("Windows ShellLink oluşturulamadı: {e}"))?;
@@ -160,6 +329,8 @@ fn create_link_file(
     let description = format!("{name} uygulamasını aç");
     let description_w = wide(OsStr::new(&description));
     let arguments_w = args.map(|args| wide(OsStr::new(args)));
+    let icon_path = icon.map(shell_path).transpose()?;
+    let icon_w = icon_path.as_ref().map(|path| wide(path.as_os_str()));
     unsafe {
         link.SetPath(PCWSTR(target_w.as_ptr()))
             .map_err(|e| format!("Kısayol EXE hedefi atanamadı: {e}"))?;
@@ -171,6 +342,10 @@ fn create_link_file(
             link.SetArguments(PCWSTR(arguments.as_ptr()))
                 .map_err(|e| format!("Kısayol parametresi atanamadı: {e}"))?;
         }
+        if let Some(icon) = &icon_w {
+            link.SetIconLocation(PCWSTR(icon.as_ptr()), 0)
+                .map_err(|e| format!("Kısayol ikonu atanamadı: {e}"))?;
+        }
     }
     let persist: IPersistFile = link
         .cast()
@@ -179,71 +354,128 @@ fn create_link_file(
     unsafe { persist.Save(PCWSTR(staged_w.as_ptr()), true) }
         .map_err(|e| format!("Kısayol kaydedilemedi: {e}"))?;
 
-    // NTFS hard link publication is no-clobber. Do not fall back to a rename
-    // that could overwrite an unrelated shortcut.
-    fs::hard_link(&staged, destination).map_err(|e| format!("Kısayol güvenli yayımlanamadı: {e}"))
+    if let Some((folder, action)) = signed {
+        // Release COM state before the guarded filesystem publication.
+        drop(persist);
+        drop(link);
+        let observed =
+            turkuaz_installer_package_engine::publish_staged_shortcut(&staged, folder, action)
+                .map_err(|error| error.to_string())?;
+        cleanup.0 = None;
+        notify_shell_created(destination);
+        return Ok(Some(observed));
+    }
+
+    // Release the COM object before moving its staged file.
+    drop(persist);
+    drop(link);
+    publish_local_staged_shortcut(&staged, destination)?;
+    cleanup.0 = None;
+    notify_shell_created(destination);
+    Ok(None)
 }
 
 #[derive(Default)]
 pub(super) struct ShortcutReport {
     pub(super) created: Vec<PathBuf>,
-    pub(super) warnings: Vec<String>,
 }
 
 /// @dev-id BRK-WIN-SHORTCUT-003
-/// @purpose Create per-user Start menu and opt-in Desktop links after install.
-/// @contract No elevation; no HKLM; never replace shortcuts or guess EXE paths.
-/// This does not represent a complete uninstall/ownership protocol.
+/// @purpose Create the required product Start menu link and the selected
+/// Desktop link.
+/// @contract Every executable application gets a Start menu application link;
+/// Desktop is created only when selected. There is no elevation, overwrite or
+/// guessed EXE path. A selected partial pair is rolled back on error.
 pub(super) fn create_installed_shortcuts(
     install_root: &Path,
     entry_point: &str,
-    package_id: &str,
-    start_menu: bool,
-    desktop: bool,
+    display_name: &str,
     scope: InstallScope,
+    create_desktop: bool,
 ) -> Result<ShortcutReport, String> {
-    let exe = safe_relative_executable(install_root, entry_point)?;
+    if !valid_display_name(display_name) {
+        return Err("Kısayol için güvenli bir uygulama adı gerekli.".into());
+    }
+    let exe = resolve_installed_executable(install_root, entry_point)?;
     let _apartment = ComApartment::enter()?;
     let mut report = ShortcutReport::default();
-    if start_menu {
-        let folder = match scope {
-            InstallScope::CurrentUser => &FOLDERID_Programs,
-            InstallScope::AllUsers => &FOLDERID_CommonPrograms,
-        };
-        let parent = known_folder(folder)?;
-        let group = parent.join(package_id);
-        match fs::create_dir(&group) {
-            Ok(()) => {
-                let shortcut = group.join(format!("{package_id}.lnk"));
-                match create_link_file(&exe, &shortcut, package_id, None) {
-                    Ok(()) => report.created.push(shortcut),
-                    Err(error) => {
-                        let _ = fs::remove_dir(&group);
-                        report.warnings.push(format!("Başlat menüsü: {error}"));
-                    }
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                report
-                    .warnings
-                    .push("Başlat menüsü grubunda mevcut dosyalar var; üzerine yazılmadı.".into());
-            }
-            Err(error) => report.warnings.push(format!("Başlat menüsü: {error}")),
+    let folder = match scope {
+        InstallScope::CurrentUser => &FOLDERID_Programs,
+        InstallScope::AllUsers => &FOLDERID_CommonPrograms,
+    };
+    let parent = known_folder(folder)?;
+    let group = parent.join(display_name);
+    let created_group = match fs::create_dir(&group) {
+        Ok(()) => {
+            notify_shell_directory_created(&group);
+            true
         }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(&group).map_err(|e| e.to_string())?;
+            if !metadata.is_dir() || metadata.file_type().is_symlink() || windows_reparse(&metadata)
+            {
+                return Err("Başlat menüsü uygulama grubu güvenli bir klasör değil.".into());
+            }
+            if fs::read_dir(&group)
+                .map_err(|e| e.to_string())?
+                .next()
+                .is_some()
+            {
+                return Err(
+                    "Başlat menüsü uygulama grubunda mevcut dosyalar var; üzerine yazılmadı."
+                        .into(),
+                );
+            }
+            false
+        }
+        Err(error) => return Err(format!("Başlat menüsü uygulama grubu: {error}")),
+    };
+    let application_shortcut = group.join(format!("{display_name}.lnk"));
+    if let Err(error) =
+        create_link_file(&exe, &application_shortcut, display_name, None, Some(&exe))
+    {
+        if created_group && fs::remove_dir(&group).is_ok() {
+            notify_shell_directory_removed(&group);
+        }
+        return Err(format!("Başlat menüsü uygulama kısayolu: {error}"));
     }
-    if desktop {
+    report.created.push(application_shortcut.clone());
+    if !create_desktop {
+        return Ok(report);
+    }
+    let desktop_result = (|| {
         let folder = match scope {
             InstallScope::CurrentUser => &FOLDERID_Desktop,
             InstallScope::AllUsers => &FOLDERID_PublicDesktop,
         };
         let parent = known_folder(folder)?;
-        let shortcut = parent.join(format!("{package_id}.lnk"));
-        match create_link_file(&exe, &shortcut, package_id, None) {
-            Ok(()) => report.created.push(shortcut),
-            Err(error) => report.warnings.push(format!("Masaüstü: {error}")),
+        let shortcut = parent.join(format!("{display_name}.lnk"));
+        create_link_file(&exe, &shortcut, display_name, None, Some(&exe))
+            .map_err(|error| format!("Masaüstü uygulama kısayolu: {error}"))?;
+        Ok::<PathBuf, String>(shortcut)
+    })();
+    match desktop_result {
+        Ok(shortcut) => report.created.push(shortcut),
+        Err(error) => {
+            if fs::remove_file(&application_shortcut).is_ok() {
+                notify_shell_removed(&application_shortcut);
+            }
+            if created_group && fs::remove_dir(&group).is_ok() {
+                notify_shell_directory_removed(&group);
+            }
+            return Err(error);
         }
     }
     Ok(report)
+}
+
+/// @dev-id BRK-WIN-UNINSTALL-NAME-001
+/// @purpose Name each uninstall entry after the installed product.
+/// @contract New visible labels are "<display_name> Kaldır"; existing
+/// legacy "Kaldır.lnk" files remain eligible for owned cleanup only.
+/// @tests windows_shortcuts::tests::uninstall_label_uses_product_name_and_legacy_cleanup
+pub(super) fn uninstall_display_label(display_name: &str) -> String {
+    format!("{display_name} Kaldır")
 }
 
 /// @dev-id BRK-WIN-UNINSTALL-LNK-001
@@ -252,7 +484,7 @@ pub(super) fn create_installed_shortcuts(
 pub(super) fn shortcut_location_is_owned(
     path: &Path,
     scope: InstallScope,
-    package_id: &str,
+    display_name: &str,
     allow_uninstall: bool,
 ) -> Result<bool, String> {
     let programs = match scope {
@@ -263,11 +495,16 @@ pub(super) fn shortcut_location_is_owned(
         InstallScope::CurrentUser => &FOLDERID_Desktop,
         InstallScope::AllUsers => &FOLDERID_PublicDesktop,
     };
-    let start_dir = known_folder(programs)?.join(package_id);
-    let app_link = start_dir.join(format!("{package_id}.lnk"));
-    let desktop_link = known_folder(desktop)?.join(format!("{package_id}.lnk"));
-    let uninstall_link = start_dir.join("Kaldır.lnk");
-    Ok(path == app_link || path == desktop_link || (allow_uninstall && path == uninstall_link))
+    let start_dir = known_folder(programs)?.join(display_name);
+    let app_link = start_dir.join(format!("{display_name}.lnk"));
+    let desktop_link = known_folder(desktop)?.join(format!("{display_name}.lnk"));
+    let uninstall_link = start_dir.join(format!("{}.lnk", uninstall_display_label(display_name)));
+    // v0.2.24 and older builds created a generic Start menu link.
+    // Keep it removable only when an owned inventory contains its identity.
+    let legacy_uninstall_link = start_dir.join("Kaldır.lnk");
+    Ok(path == app_link
+        || path == desktop_link
+        || (allow_uninstall && (path == uninstall_link || path == legacy_uninstall_link)))
 }
 
 /// @dev-id BRK-WIN-UNINSTALL-LNK-002
@@ -276,7 +513,8 @@ pub(super) fn shortcut_location_is_owned(
 pub(super) fn create_owned_uninstaller_link(
     executable: &Path,
     manifest: &Path,
-    package_id: &str,
+    display_name: &str,
+    display_icon: &Path,
     scope: InstallScope,
     owns_existing_group: bool,
 ) -> Result<PathBuf, String> {
@@ -288,9 +526,12 @@ pub(super) fn create_owned_uninstaller_link(
         InstallScope::CurrentUser => &FOLDERID_Programs,
         InstallScope::AllUsers => &FOLDERID_CommonPrograms,
     };
-    let directory = known_folder(programs)?.join(package_id);
+    if !valid_display_name(display_name) {
+        return Err("Kaldır kısayolu için güvenli bir uygulama adı gerekli.".into());
+    }
+    let directory = known_folder(programs)?.join(display_name);
     match fs::create_dir(&directory) {
-        Ok(()) => {}
+        Ok(()) => notify_shell_directory_created(&directory),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && owns_existing_group => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             return Err("Başlat menüsündeki mevcut yabancı gruba dokunulmadı.".into());
@@ -304,7 +545,7 @@ pub(super) fn create_owned_uninstaller_link(
     {
         return Err("Kaldır kısayolu klasörü bir bağlantı veya junction içeriyor.".into());
     }
-    let link = directory.join("Kaldır.lnk");
+    let link = directory.join(format!("{}.lnk", uninstall_display_label(display_name)));
     let arguments = format!(
         "uninstall-local-gui --registration \"{}\"",
         manifest.display()
@@ -313,13 +554,33 @@ pub(super) fn create_owned_uninstaller_link(
         return Err("Kaldırıcı parametre yolu geçersiz.".into());
     }
     let _com = ComApartment::enter()?;
-    create_link_file(executable, &link, "Uygulamayı Kaldır", Some(&arguments))?;
+    create_link_file(
+        executable,
+        &link,
+        &format!("{display_name} uygulamasını kaldır"),
+        Some(&arguments),
+        Some(display_icon),
+    )?;
     Ok(link)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct ShortcutTestCleanup {
+        root: PathBuf,
+        desktop_link: PathBuf,
+        start_group: PathBuf,
+    }
+
+    impl Drop for ShortcutTestCleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.desktop_link);
+            let _ = fs::remove_dir_all(&self.start_group);
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
 
     #[test]
     fn reject_missing_exe_and_escaping_paths() {
@@ -332,7 +593,7 @@ mod tests {
             "/absolute.exe",
         ] {
             assert!(
-                safe_relative_executable(&root, relative).is_err(),
+                resolve_installed_executable(&root, relative).is_err(),
                 "{relative}"
             );
         }
@@ -359,12 +620,1996 @@ mod tests {
         let exe = std::env::current_exe().expect("running Windows test executable");
         let _com = ComApartment::enter().expect("COM");
         let link = root.join("Kisayol.lnk");
-        create_link_file(&exe, &link, "Test", None).expect("create shell link");
+        create_link_file(&exe, &link, "Test", None, None).expect("create shell link");
         let bytes = fs::read(&link).expect("read LNK");
         assert!(bytes.len() > 76);
         assert_eq!(&bytes[..4], &[0x4c, 0x00, 0x00, 0x00]);
-        assert!(create_link_file(&exe, &link, "Test", None).is_err());
+        assert!(create_link_file(&exe, &link, "Test", None, None).is_err());
         assert_eq!(fs::read(&link).expect("unchanged"), bytes);
         fs::remove_dir_all(&root).expect("fixture cleanup");
+    }
+
+    #[test]
+    fn local_staging_move_is_no_clobber_and_leaves_no_second_link() {
+        use turkuaz_installer_domain::integrations::{
+            WindowsShortcutIntegration, WindowsShortcutLocation,
+        };
+        use turkuaz_installer_package_engine::pin_shortcut_observation;
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("ti-local-link-move-{nonce}"));
+        fs::create_dir(&root).unwrap();
+        let staged = root.join("staged.lnk");
+        let destination = root.join("Turkuaz.lnk");
+        fs::write(&staged, b"fixture link").unwrap();
+        fs::write(&destination, b"foreign link").unwrap();
+        assert!(publish_local_staged_shortcut(&staged, &destination).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"foreign link");
+        assert_eq!(fs::read(&staged).unwrap(), b"fixture link");
+        fs::remove_file(&destination).unwrap();
+        publish_local_staged_shortcut(&staged, &destination).unwrap();
+        assert!(!staged.exists());
+        let action = WindowsShortcutIntegration::new(
+            "launch",
+            "Turkuaz",
+            WindowsShortcutLocation::Desktop,
+            "App.exe",
+        )
+        .unwrap();
+        // The engine rejects reparse points and multiple hard links.
+        let observation = pin_shortcut_observation(&root, &action).unwrap().unwrap();
+        assert_eq!(observation.observation().size_bytes, 12);
+        drop(observation);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn real_shell_link_roundtrips_signed_action_evidence_without_overwrite() {
+        use sha2::{Digest, Sha256};
+        use turkuaz_installer_domain::{
+            artifact_digest::ArtifactDigest,
+            integrations::{WindowsShortcutIntegration, WindowsShortcutLocation},
+        };
+        use turkuaz_installer_package_engine::{
+            IntegrationTargetEvidence, ShortcutStatus, pin_published_integration_target,
+            pin_shortcut_folder, pin_shortcut_observation,
+        };
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("turkuaz-signed-link-{nonce}"));
+        fs::create_dir(&root).unwrap();
+        let target = root.join("App.exe");
+        let exe = std::env::current_exe().unwrap();
+        fs::copy(exe, &target).unwrap();
+        let target_hash = format!("{:x}", Sha256::digest(fs::read(&target).unwrap()));
+        let digest = ArtifactDigest::parse_sha256(&target_hash).unwrap();
+        let action = WindowsShortcutIntegration::new(
+            "launch",
+            "Turkuaz QA",
+            WindowsShortcutLocation::Desktop,
+            "App.exe",
+        )
+        .unwrap();
+        let path = root.join("Turkuaz QA.lnk");
+        let _com = ComApartment::enter().unwrap();
+
+        // Existing unrelated file is never overwritten.
+        fs::write(&path, b"foreign link").unwrap();
+        let foreign = pin_shortcut_observation(&root, &action).unwrap().unwrap();
+        assert_eq!(foreign.classify(None), ShortcutStatus::Foreign);
+        drop(foreign);
+        assert!(create_link_file(&target, &path, action.name(), None, None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"foreign link");
+        fs::remove_file(&path).unwrap();
+
+        // Exercise actual Windows COM ShellLink creation in an isolated fixture
+        // with the same target and parent guards required by signed publication.
+        let evidence = IntegrationTargetEvidence {
+            relative_path: action.executable_relative_path().to_owned(),
+            size_bytes: fs::metadata(&target).unwrap().len(),
+            sha256: target_hash,
+        };
+        let mut wrong = evidence.clone();
+        wrong.sha256 = "0".repeat(64);
+        assert!(pin_published_integration_target(&root, &wrong).is_err());
+        let guarded_target = pin_published_integration_target(&root, &evidence).unwrap();
+        let guarded_folder = pin_shortcut_folder(&root).unwrap();
+        assert_eq!(guarded_target.root_object_id(), guarded_folder.object_id());
+        assert_eq!(guarded_target.evidence(), &evidence);
+        assert!(fs::write(&target, b"changed").is_err());
+        let destination = guarded_folder.path().join(format!("{}.lnk", action.name()));
+        create_link_file(
+            guarded_target.path(),
+            &destination,
+            action.name(),
+            None,
+            None,
+        )
+        .unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert!(bytes.len() > 76);
+        assert_eq!(&bytes[..4], &[0x4c, 0x00, 0x00, 0x00]);
+        let pinned = pin_shortcut_observation(&root, &action).unwrap().unwrap();
+        assert_eq!(pinned.folder_object_id(), guarded_folder.object_id());
+        let recorded = pinned.record(&action, &digest).unwrap();
+        assert_eq!(
+            pinned.classify(Some(&recorded)),
+            ShortcutStatus::RecordedObjectMatch
+        );
+        assert!(create_link_file(&target, &path, action.name(), None, None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        drop(pinned);
+        drop(guarded_folder);
+        drop(guarded_target);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn signed_shell_link_publication_persists_intent_outcome_and_receipt() {
+        use sha2::{Digest, Sha256};
+        use turkuaz_installer_domain::{
+            artifact_digest::ArtifactDigest,
+            artifacts::ArtifactDescriptor,
+            integrations::{
+                WindowsIntegrationPolicy, WindowsShortcutIntegration, WindowsShortcutLocation,
+            },
+            operation::{InstallerOperationPhase, InstallerOperationType},
+            package_id::PackageId,
+            package_policy::{PackageInstallMode, PackageRollbackPolicy},
+            release::{PackageInstallPolicy, PackageRelease},
+            release_channel::ReleaseChannel,
+            semantic_version::SemanticVersion,
+        };
+        use turkuaz_installer_install_workflow::shortcut_publication::{
+            PreparedShortcut, publish_initial_shortcuts,
+        };
+        use turkuaz_installer_operation_context::InstallerOperationContext;
+        use turkuaz_installer_operation_journal::{
+            JsonOperationJournalRepository, JsonOperationJournalRepositoryOptions,
+            ShortcutPlanIdentity,
+        };
+        use turkuaz_installer_package_engine::{
+            IntegrationTargetEvidence, ShortcutReceiptError, pin_published_integration_target,
+            pin_shortcut_folder,
+        };
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("turkuaz-publication-{nonce}"));
+        let payload = root.join("payload");
+        let desktop = root.join("desktop");
+        let programs = root.join("programs");
+        let receipts = root.join("receipts");
+        let journal_dir = root.join("journal");
+        for folder in [&payload, &desktop, &programs, &receipts, &journal_dir] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let target = payload.join("App.exe");
+        fs::copy(std::env::current_exe().unwrap(), &target).unwrap();
+        let evidence = IntegrationTargetEvidence {
+            relative_path: "App.exe".to_owned(),
+            size_bytes: fs::metadata(&target).unwrap().len(),
+            sha256: format!("{:x}", Sha256::digest(fs::read(&target).unwrap())),
+        };
+        let target = pin_published_integration_target(&payload, &evidence).unwrap();
+        let desktop = pin_shortcut_folder(&desktop).unwrap();
+        let programs = pin_shortcut_folder(&programs).unwrap();
+        let receipts = pin_shortcut_folder(&receipts).unwrap();
+        let prepared = [
+            PreparedShortcut {
+                target: &target,
+                folder: &desktop,
+            },
+            PreparedShortcut {
+                target: &target,
+                folder: &programs,
+            },
+        ];
+        let package = PackageId::parse("qa.shortcuts").unwrap();
+        let version = SemanticVersion::parse("1.0.0").unwrap();
+        let digest = ArtifactDigest::parse_sha256(&"a".repeat(64)).unwrap();
+        let identity = ShortcutPlanIdentity {
+            artifact_sha256: digest.to_string(),
+            manifest_sha256: "b".repeat(64),
+            trust_policy_sha256: "c".repeat(64),
+            user_sid_sha256: "d".repeat(64),
+            publication_root_id: target.root_object_id().to_owned(),
+        };
+        let actions = [
+            WindowsShortcutIntegration::new(
+                "desktop",
+                "Turkuaz QA",
+                WindowsShortcutLocation::Desktop,
+                "App.exe",
+            )
+            .unwrap(),
+            WindowsShortcutIntegration::new(
+                "programs",
+                "Turkuaz QA",
+                WindowsShortcutLocation::StartMenu,
+                "App.exe",
+            )
+            .unwrap(),
+        ];
+        let release = PackageRelease::new(
+            package.clone(),
+            version.clone(),
+            ReleaseChannel::Stable,
+            ArtifactDescriptor::new("https://example.invalid/app.tzpkg", digest, 1, None).unwrap(),
+            PackageInstallPolicy::new(
+                PackageInstallMode::Full,
+                None,
+                vec![],
+                vec![],
+                Some(WindowsIntegrationPolicy::new(actions.to_vec(), vec![]).unwrap()),
+            ),
+            PackageRollbackPolicy::DISABLED,
+            None,
+        )
+        .unwrap();
+        let repository = JsonOperationJournalRepository::new(
+            JsonOperationJournalRepositoryOptions::new(&journal_dir).unwrap(),
+        );
+        let mut context = InstallerOperationContext::start_required(
+            package.clone(),
+            InstallerOperationType::Install,
+            Some(version.to_string()),
+            root.to_string_lossy().into_owned(),
+            Some(repository.clone()),
+        )
+        .await
+        .unwrap();
+        context
+            .checkpoint_required(InstallerOperationPhase::Applying)
+            .await
+            .unwrap();
+        let foreign = programs.path().join("Turkuaz QA.lnk");
+        fs::write(&foreign, b"foreign").unwrap();
+        assert!(
+            publish_initial_shortcuts(
+                &mut context,
+                &release,
+                identity.clone(),
+                &prepared,
+                &receipts,
+                |_, _| panic!("preflight must refuse collision"),
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(fs::read(&foreign).unwrap(), b"foreign");
+        assert_eq!(context.entry().phase, InstallerOperationPhase::Applying);
+        fs::remove_file(&foreign).unwrap();
+
+        let mut calls = 0;
+        let published = publish_initial_shortcuts(
+            &mut context,
+            &release,
+            identity,
+            &prepared,
+            &receipts,
+            |action, item| {
+                let journal = fs::read(journal_dir.join("qa.shortcuts.json"))
+                    .map_err(ShortcutReceiptError::Io)?;
+                let value: serde_json::Value =
+                    serde_json::from_slice(&journal).map_err(ShortcutReceiptError::Json)?;
+                assert_eq!(value["ShortcutPlan"]["Pending"], true);
+                assert_eq!(
+                    value["ShortcutPlan"]["Outcomes"].as_array().unwrap().len(),
+                    calls
+                );
+                let observed = create_signed_link(item.target, item.folder, action)
+                    .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+                calls += 1;
+                Ok(observed)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(published.links.len(), 2);
+        assert_eq!(
+            fs::read(&published.receipt_path).unwrap(),
+            published.receipt.encode().unwrap()
+        );
+        assert!(context.complete_required().await.is_err());
+        let durable = repository.get(&package).await.unwrap().unwrap();
+        let durable_plan = durable.shortcut_plan.unwrap();
+        assert!(durable_plan.is_complete());
+        assert!(durable_plan.receipt_sha256().is_some());
+        let bytes = fs::read(&published.receipt_path).unwrap();
+        assert!(durable_plan.verify_receipt_bytes(&bytes).is_ok());
+        assert!(durable_plan.verify_receipt_bytes(b"foreign").is_err());
+        assert!(fs::write(&published.receipt_path, b"foreign").is_err());
+        for folder in [&desktop, &programs] {
+            let path = folder.path().join("Turkuaz QA.lnk");
+            assert_eq!(&fs::read(path).unwrap()[..4], &[0x4c, 0, 0, 0]);
+        }
+        drop(published);
+        drop(receipts);
+        drop(programs);
+        drop(desktop);
+        drop(target);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // Explicit CI-only acceptance: touches uniquely named test links in
+    // the runner's real current-user Desktop and Programs Known Folders.
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders() {
+        first_install_acceptance_fixture(RemovalBoundary::Normal).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_after_interruption() {
+        first_install_acceptance_fixture(RemovalBoundary::Link).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_after_quarantine() {
+        first_install_acceptance_fixture(RemovalBoundary::Quarantine).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_after_state_removal() {
+        first_install_acceptance_fixture(RemovalBoundary::InstalledState).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_after_payload_removal() {
+        first_install_acceptance_fixture(RemovalBoundary::Payload).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_after_receipt_removal() {
+        first_install_acceptance_fixture(RemovalBoundary::Receipt).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_prepare_update() {
+        first_install_acceptance_fixture(RemovalBoundary::Maintenance).await;
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum RemovalBoundary {
+        Normal,
+        Maintenance,
+        Link,
+        Quarantine,
+        InstalledState,
+        Payload,
+        Receipt,
+    }
+
+    async fn first_install_acceptance_fixture(boundary: RemovalBoundary) {
+        let interrupted = !matches!(
+            boundary,
+            RemovalBoundary::Normal | RemovalBoundary::Maintenance
+        );
+        let quarantined = interrupted && boundary != RemovalBoundary::Link;
+        let state_removed = matches!(
+            boundary,
+            RemovalBoundary::InstalledState | RemovalBoundary::Payload | RemovalBoundary::Receipt
+        );
+        let payload_removed = matches!(
+            boundary,
+            RemovalBoundary::Payload | RemovalBoundary::Receipt
+        );
+        let receipt_removed = boundary == RemovalBoundary::Receipt;
+        use std::io::Write;
+
+        use sha2::{Digest, Sha256};
+        use turkuaz_installer_artifact_validation::verify_staged_artifact;
+        use turkuaz_installer_deployment_activation::{
+            DeploymentActivationOptions, VersionedDeploymentStore,
+        };
+        use turkuaz_installer_domain::{
+            artifact_digest::ArtifactDigest,
+            artifacts::ArtifactDescriptor,
+            integrations::{
+                WindowsIntegrationPolicy, WindowsShortcutIntegration, WindowsShortcutLocation,
+            },
+            package_id::PackageId,
+            package_policy::{PackageInstallMode, PackageRollbackPolicy},
+            release::{PackageInstallPolicy, PackageRelease},
+            release_channel::ReleaseChannel,
+            semantic_version::SemanticVersion,
+        };
+        use turkuaz_installer_install_state_store::{
+            JsonInstallStateRepository, JsonInstallStateRepositoryOptions,
+        };
+        use turkuaz_installer_install_workflow::{
+            InstallWorkflow, InstallWorkflowError, InstallWorkflowOptions, VerifiedShortcutSource,
+        };
+        use turkuaz_installer_operation_journal::{
+            JsonOperationJournalRepository, JsonOperationJournalRepositoryOptions,
+        };
+        use turkuaz_installer_operation_lock::FileOperationLockOptions;
+        use turkuaz_installer_package_engine::{
+            IntegrationTargetEvidence, PackageExtractionLimits, ShortcutReceipt,
+            ShortcutReceiptError, ShortcutStatus, build_full_package_with_entry_point,
+            pin_current_user_shortcut, pin_published_integration_target, pin_shortcut_folder,
+            resolve_current_user_shortcut_folder,
+        };
+
+        // Windows wall-clock resolution is not a uniqueness guarantee.
+        // Parallel acceptance fixtures must never share files or shell links.
+        let nonce = uuid::Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("ti-accept-{nonce}"));
+        fs::create_dir(&root).expect("exclusive acceptance fixture directory");
+        let payload = root.join("source");
+        let target = root.join("target");
+        let receipt_dir = root.join("receipts");
+        for folder in [&payload, &target, &receipt_dir] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let fixture_exe = payload.join("App.exe");
+        fs::copy(std::env::current_exe().unwrap(), &fixture_exe).unwrap();
+        let package = PackageId::parse("qa.shortcut-acceptance").unwrap();
+        let version = SemanticVersion::parse("1.0.0").unwrap();
+        let archive = root.join("app.tzpkg");
+        let limits = PackageExtractionLimits::default();
+        build_full_package_with_entry_point(
+            &payload,
+            &package,
+            &version,
+            &archive,
+            Some("App.exe"),
+            limits,
+        )
+        .unwrap();
+        let archive_bytes = fs::read(&archive).unwrap();
+        let digest =
+            ArtifactDigest::parse_sha256(&format!("{:x}", Sha256::digest(&archive_bytes))).unwrap();
+        let descriptor = ArtifactDescriptor::new(
+            "https://example.invalid/app.tzpkg",
+            digest,
+            archive_bytes.len() as u64,
+            None,
+        )
+        .unwrap();
+        drop(archive_bytes);
+
+        let name = format!("Turkuaz QA {nonce}");
+        let actions = [
+            WindowsShortcutIntegration::new(
+                "desktop",
+                &name,
+                WindowsShortcutLocation::Desktop,
+                "App.exe",
+            )
+            .unwrap(),
+            WindowsShortcutIntegration::new(
+                "programs",
+                &name,
+                WindowsShortcutLocation::StartMenu,
+                "App.exe",
+            )
+            .unwrap(),
+        ];
+        let policy = WindowsIntegrationPolicy::new(actions.to_vec(), vec![]).unwrap();
+        let release = PackageRelease::new(
+            package.clone(),
+            version.clone(),
+            ReleaseChannel::Stable,
+            descriptor.clone(),
+            PackageInstallPolicy::new(
+                PackageInstallMode::Full,
+                None,
+                vec![],
+                vec![],
+                Some(policy.clone()),
+            ),
+            PackageRollbackPolicy::DISABLED,
+            None,
+        )
+        .unwrap();
+        let source = || VerifiedShortcutSource {
+            // Synthetic manifest/trust identity; this fixture tests the
+            // install service after release intake, not RSA verification.
+            manifest_sha256: ArtifactDigest::parse_sha256(&"b".repeat(64)).unwrap(),
+            trust_policy_sha256: ArtifactDigest::parse_sha256(&"c".repeat(64)).unwrap(),
+        };
+        let journal = JsonOperationJournalRepository::new(
+            JsonOperationJournalRepositoryOptions::new(root.join("journal")).unwrap(),
+        );
+        let state = JsonInstallStateRepository::new(
+            JsonInstallStateRepositoryOptions::new(root.join("state")).unwrap(),
+        );
+        let deployment = VersionedDeploymentStore::new(
+            DeploymentActivationOptions::new(target.join(".turkuaz-installer")).unwrap(),
+        );
+        let workflow = InstallWorkflow::new(
+            InstallWorkflowOptions::new(
+                FileOperationLockOptions::new(root.join("locks")).unwrap(),
+                Some(journal.clone()),
+                state.clone(),
+                deployment.clone(),
+                root.join("staging"),
+            )
+            .unwrap(),
+        );
+        let receipts = pin_shortcut_folder(&receipt_dir).unwrap();
+        let target_text = target.to_string_lossy();
+        for action in &actions {
+            assert!(pin_current_user_shortcut(action).unwrap().is_none());
+        }
+
+        // A foreign Start Menu link must stop the entire transaction before
+        // activation, journal creation, installed state or desktop writes.
+        let programs =
+            resolve_current_user_shortcut_folder(WindowsShortcutLocation::StartMenu).unwrap();
+        let collision = programs.join(format!("{name}.lnk"));
+        let mut foreign = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&collision)
+            .unwrap();
+        foreign.write_all(b"foreign QA link").unwrap();
+        drop(foreign);
+        let blocked = workflow
+            .install_initial_shortcuts_candidate(
+                verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                release.clone(),
+                source(),
+                &target_text,
+                limits,
+                &receipts,
+                |_, _| panic!("collision must prevent any publication"),
+            )
+            .await;
+        assert!(blocked.is_err());
+        assert_eq!(fs::read(&collision).unwrap(), b"foreign QA link");
+        fs::remove_file(&collision).unwrap();
+        assert!(pin_current_user_shortcut(&actions[0]).unwrap().is_none());
+        assert!(journal.get(&package).await.unwrap().is_none());
+        assert!(state.get(&package).await.unwrap().is_none());
+        assert!(deployment.current(&package).unwrap().is_none());
+
+        let active = workflow
+            .install_initial_shortcuts_candidate(
+                verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                release.clone(),
+                source(),
+                &target_text,
+                limits,
+                &receipts,
+                |action, item| {
+                    create_signed_link(item.target, item.folder, action)
+                        .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))
+                },
+            )
+            .await
+            .unwrap();
+        let installed = state.get(&package).await.unwrap().unwrap();
+        let binding = installed.shortcut_evidence().unwrap();
+        assert_eq!(binding.artifact_sha256(), descriptor.digest());
+        assert_eq!(installed.version(), &version);
+        assert_eq!(installed.target_path(), target_text.as_ref());
+        assert_eq!(
+            deployment.current(&package).unwrap().unwrap().directory(),
+            active.directory()
+        );
+        assert!(journal.get(&package).await.unwrap().is_none());
+        assert_eq!(
+            fs::read(active.directory().join("App.exe")).unwrap(),
+            fs::read(&fixture_exe).unwrap()
+        );
+        let bytes =
+            fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str()))).unwrap();
+        let receipt =
+            ShortcutReceipt::decode(&bytes, &package, &version, descriptor.digest(), &policy)
+                .unwrap();
+        assert_eq!(
+            binding.receipt_sha256().as_str(),
+            format!("{:x}", Sha256::digest(&bytes))
+        );
+        assert!(matches!(
+            workflow.uninstall(&package, &target_text).await,
+            Err(InstallWorkflowError::UnsupportedWindowsIntegrations)
+        ));
+        assert!(deployment.current(&package).unwrap().is_some());
+        assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
+        for action in &actions {
+            let link = pin_current_user_shortcut(action).unwrap().unwrap();
+            assert_eq!(
+                link.classify(receipt.entry(action.id())),
+                ShortcutStatus::RecordedObjectMatch
+            );
+        }
+
+        // Repeat install must not recreate links or change committed state.
+        let repeated = workflow
+            .install_initial_shortcuts_candidate(
+                verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                release.clone(),
+                source(),
+                &target_text,
+                limits,
+                &receipts,
+                |_, _| panic!("installed package must not republish links"),
+            )
+            .await;
+        assert!(matches!(
+            repeated,
+            Err(InstallWorkflowError::AlreadyInstalled)
+        ));
+        assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
+        assert!(journal.get(&package).await.unwrap().is_none());
+
+        // Maintenance preflight is read-only for live deployment and links.
+        use turkuaz_installer_install_workflow::{
+            ShortcutMaintenanceKind, ShortcutMaintenanceRequest,
+        };
+        let check = workflow
+            .preflight_shortcut_maintenance_candidate(ShortcutMaintenanceRequest {
+                kind: ShortcutMaintenanceKind::Repair,
+                current_release: &release,
+                desired_release: &release,
+                current_artifact: verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                desired_artifact: verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                target_path: &target_text,
+                limits,
+                receipt_folder: &receipts,
+            })
+            .await
+            .unwrap();
+        assert_eq!(check.owned_action_ids.len(), actions.len());
+        assert!(check.missing_action_ids.is_empty());
+        assert_eq!(check.current_targets, check.desired_targets);
+        if !interrupted {
+            let next_version = SemanticVersion::parse("1.1.0").unwrap();
+            let next_archive = root.join("next.tzpkg");
+            let next_payload = root.join("next-source");
+            fs::create_dir(&next_payload).unwrap();
+            fs::copy(&fixture_exe, next_payload.join("App.exe")).unwrap();
+            // Distinct executable bytes exercise target digest replacement.
+            // This synthetic PE is never executed by the acceptance fixture.
+            fs::OpenOptions::new()
+                .append(true)
+                .open(next_payload.join("App.exe"))
+                .unwrap()
+                .write_all(b"Turkuaz QA updated payload")
+                .unwrap();
+            build_full_package_with_entry_point(
+                &next_payload,
+                &package,
+                &next_version,
+                &next_archive,
+                Some("App.exe"),
+                limits,
+            )
+            .unwrap();
+            let next_bytes = fs::read(&next_archive).unwrap();
+            let next_descriptor = ArtifactDescriptor::new(
+                "https://example.invalid/next.tzpkg",
+                ArtifactDigest::parse_sha256(&format!("{:x}", Sha256::digest(&next_bytes)))
+                    .unwrap(),
+                next_bytes.len() as u64,
+                None,
+            )
+            .unwrap();
+            let next_release = PackageRelease::new(
+                package.clone(),
+                next_version,
+                ReleaseChannel::Stable,
+                next_descriptor.clone(),
+                release.install().clone(),
+                PackageRollbackPolicy::DISABLED,
+                None,
+            )
+            .unwrap();
+            let update = workflow
+                .preflight_shortcut_maintenance_candidate(ShortcutMaintenanceRequest {
+                    kind: ShortcutMaintenanceKind::Update,
+                    current_release: &release,
+                    desired_release: &next_release,
+                    current_artifact: verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                    desired_artifact: verify_staged_artifact(&next_archive, &next_descriptor)
+                        .await
+                        .unwrap(),
+                    target_path: &target_text,
+                    limits,
+                    receipt_folder: &receipts,
+                })
+                .await
+                .unwrap();
+            assert_eq!(update.owned_action_ids, check.owned_action_ids);
+            assert_ne!(update.current_targets, update.desired_targets);
+            if boundary == RemovalBoundary::Maintenance {
+                let entry = workflow
+                    .prepare_shortcut_maintenance_candidate(
+                        ShortcutMaintenanceRequest {
+                            kind: ShortcutMaintenanceKind::Update,
+                            current_release: &release,
+                            desired_release: &next_release,
+                            current_artifact: verify_staged_artifact(&archive, &descriptor)
+                                .await
+                                .unwrap(),
+                            desired_artifact: verify_staged_artifact(
+                                &next_archive,
+                                &next_descriptor,
+                            )
+                            .await
+                            .unwrap(),
+                            target_path: &target_text,
+                            limits,
+                            receipt_folder: &receipts,
+                        },
+                        source(),
+                        source(),
+                    )
+                    .await
+                    .unwrap();
+                let plan = entry.shortcut_maintenance_plan.as_ref().unwrap();
+                assert_eq!(plan.confirmed_steps(), 1);
+                assert!(!plan.pending());
+                assert_eq!(
+                    journal
+                        .get(&package)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .shortcut_maintenance_plan
+                        .as_ref(),
+                    Some(plan)
+                );
+                assert!(journal.delete(&package).await.is_err());
+                assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
+                assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
+                assert_eq!(
+                    fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
+                        .unwrap(),
+                    bytes
+                );
+                let candidate = active
+                    .directory()
+                    .parent()
+                    .unwrap()
+                    .join(format!("maintenance-{}", entry.operation_id));
+                assert!(candidate.join("App.exe").is_file());
+                let request = async || ShortcutMaintenanceRequest {
+                    kind: ShortcutMaintenanceKind::Update,
+                    current_release: &release,
+                    desired_release: &next_release,
+                    current_artifact: verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                    desired_artifact: verify_staged_artifact(&next_archive, &next_descriptor)
+                        .await
+                        .unwrap(),
+                    target_path: &target_text,
+                    limits,
+                    receipt_folder: &receipts,
+                };
+                let mut wrong_source = source();
+                wrong_source.manifest_sha256 =
+                    ArtifactDigest::parse_sha256(&"d".repeat(64)).unwrap();
+                assert!(
+                    workflow
+                        .resume_shortcut_maintenance_preparation_candidate(
+                            request().await,
+                            source(),
+                            wrong_source,
+                        )
+                        .await
+                        .is_err()
+                );
+                let resumed = workflow
+                    .resume_shortcut_maintenance_preparation_candidate(
+                        request().await,
+                        source(),
+                        source(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resumed.operation_id, entry.operation_id);
+                assert_eq!(resumed.shortcut_maintenance_plan.as_ref(), Some(plan));
+                fs::write(candidate.join("unexpected.txt"), b"foreign").unwrap();
+                assert!(
+                    workflow
+                        .resume_shortcut_maintenance_preparation_candidate(
+                            request().await,
+                            source(),
+                            source(),
+                        )
+                        .await
+                        .is_err()
+                );
+                assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
+                assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
+                fs::remove_file(candidate.join("unexpected.txt")).unwrap();
+                let transferred = workflow
+                    .transfer_prepared_shortcut_maintenance_candidate(
+                        request().await,
+                        source(),
+                        source(),
+                        |action, item| {
+                            create_signed_link(item.target, item.folder, action)
+                                .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let transferred_plan = transferred.shortcut_maintenance_plan.as_ref().unwrap();
+                assert!(journal.get(&package).await.unwrap().is_none());
+                assert!(transferred_plan.is_complete());
+                assert_eq!(transferred_plan.new_links().len(), actions.len());
+                assert_eq!(transferred.operation_id, entry.operation_id);
+                assert_eq!(transferred_plan.confirmed_steps(), 4 + 2 * actions.len());
+                assert!(!transferred_plan.pending());
+                assert!(transferred_plan.replacement_receipt_sha256().is_some());
+                assert_ne!(
+                    transferred_plan.replacement_receipt_sha256(),
+                    Some(binding.receipt_sha256().as_str())
+                );
+                let updated_state = state.get(&package).await.unwrap().unwrap();
+                let updated_active = deployment.current(&package).unwrap().unwrap();
+                assert_eq!(updated_state.version(), next_release.version());
+                assert_eq!(updated_active.version(), next_release.version());
+                assert_eq!(updated_active.directory(), candidate.as_path());
+                assert_eq!(
+                    updated_active.previous_directory(),
+                    Some(active.directory())
+                );
+                let updated_binding = updated_state.shortcut_evidence().unwrap();
+                assert_eq!(updated_binding.artifact_sha256(), next_descriptor.digest());
+                assert_eq!(updated_binding.user_sid_sha256(), binding.user_sid_sha256());
+                assert_eq!(
+                    Some(updated_binding.receipt_sha256().as_str()),
+                    transferred_plan.replacement_receipt_sha256()
+                );
+                assert!(active.directory().is_dir());
+                assert_eq!(
+                    fs::read(active.directory().join("App.exe")).unwrap(),
+                    fs::read(&fixture_exe).unwrap()
+                );
+                assert_eq!(
+                    fs::read(updated_active.directory().join("App.exe")).unwrap(),
+                    fs::read(next_payload.join("App.exe")).unwrap()
+                );
+                let replacement_bytes =
+                    fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
+                        .unwrap();
+                assert_ne!(replacement_bytes, bytes);
+                transferred_plan
+                    .verify_replacement_receipt(&replacement_bytes)
+                    .unwrap();
+                let replacement_receipt = ShortcutReceipt::decode(
+                    &replacement_bytes,
+                    &package,
+                    next_release.version(),
+                    next_descriptor.digest(),
+                    &policy,
+                )
+                .unwrap();
+                assert!(
+                    ShortcutReceipt::decode(
+                        &replacement_bytes,
+                        &package,
+                        &version,
+                        descriptor.digest(),
+                        &policy,
+                    )
+                    .is_err()
+                );
+                // Replaying a completed transfer must not call the adapter.
+                assert!(
+                    workflow
+                        .transfer_prepared_shortcut_maintenance_candidate(
+                            request().await,
+                            source(),
+                            source(),
+                            |_, _| panic!("completed transfer must not publish again"),
+                        )
+                        .await
+                        .is_err()
+                );
+                // Independently stage both artifacts, rather than trusting
+                // the locally recorded inventory to authorize removal.
+                use turkuaz_installer_package_engine::stage_full_package;
+                let previous_stage = stage_full_package(
+                    verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                    &release,
+                    root.join("uninstall-old-stage"),
+                    limits,
+                )
+                .await
+                .unwrap();
+                let active_stage = stage_full_package(
+                    verify_staged_artifact(&next_archive, &next_descriptor)
+                        .await
+                        .unwrap(),
+                    &next_release,
+                    root.join("uninstall-new-stage"),
+                    limits,
+                )
+                .await
+                .unwrap();
+                {
+                    use turkuaz_installer_operation_lock::acquire_package_lock;
+                    let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+                    let _lease = acquire_package_lock(&lock, &package).unwrap();
+                    assert_eq!(
+                        deployment
+                            .verify_two_publication_uninstall_scope(&active_stage, &previous_stage)
+                            .unwrap(),
+                        (1, 1)
+                    );
+                    assert!(
+                        deployment
+                            .verify_two_publication_uninstall_scope(&previous_stage, &active_stage)
+                            .is_err()
+                    );
+                    let (current_pin, previous_pin) = deployment
+                        .pin_two_publication_uninstall_scope(&active_stage, &previous_stage)
+                        .unwrap();
+                    assert!(current_pin.windows_root_identity.is_some());
+                    assert!(previous_pin.windows_root_identity.is_some());
+                    assert_ne!(
+                        current_pin.windows_root_identity,
+                        previous_pin.windows_root_identity
+                    );
+                    assert_eq!(current_pin.files.len(), 1);
+                    assert_eq!(previous_pin.files.len(), 1);
+                    assert!(current_pin.files[0].windows_file_identity.is_some());
+                    assert!(previous_pin.files[0].windows_file_identity.is_some());
+                    assert_ne!(
+                        current_pin.files[0].windows_file_identity,
+                        previous_pin.files[0].windows_file_identity
+                    );
+                    for publication in [&updated_active, &active] {
+                        assert!(
+                            fs::OpenOptions::new()
+                                .write(true)
+                                .open(publication.directory().join("App.exe"))
+                                .is_err()
+                        );
+                        let renamed = publication.directory().with_extension("qa-rename");
+                        assert!(fs::rename(publication.directory(), renamed).is_err());
+                    }
+                    drop((current_pin, previous_pin));
+                    for publication in [&updated_active, &active] {
+                        assert!(
+                            fs::OpenOptions::new()
+                                .write(true)
+                                .open(publication.directory().join("App.exe"))
+                                .is_ok()
+                        );
+                    }
+                    let extra = active.directory().join("foreign.txt");
+                    fs::write(&extra, b"foreign old publication file").unwrap();
+                    assert!(
+                        deployment
+                            .verify_two_publication_uninstall_scope(&active_stage, &previous_stage)
+                            .is_err()
+                    );
+                    assert_eq!(fs::read(&extra).unwrap(), b"foreign old publication file");
+                    fs::remove_file(extra).unwrap();
+                    let unknown = active.directory().parent().unwrap().join("unclassified");
+                    fs::create_dir(&unknown).unwrap();
+                    assert!(
+                        deployment
+                            .verify_two_publication_uninstall_scope(&active_stage, &previous_stage)
+                            .is_err()
+                    );
+                    fs::remove_dir(unknown).unwrap();
+                    assert_eq!(
+                        deployment
+                            .verify_two_publication_uninstall_scope(&active_stage, &previous_stage)
+                            .unwrap(),
+                        (1, 1)
+                    );
+                }
+                use turkuaz_installer_install_workflow::UpdatedShortcutRemovalRequest;
+                let removal_request = async || UpdatedShortcutRemovalRequest {
+                    current_release: &next_release,
+                    previous_release: &release,
+                    current_artifact: verify_staged_artifact(&next_archive, &next_descriptor)
+                        .await
+                        .unwrap(),
+                    previous_artifact: verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                    current_source: source(),
+                    previous_source: source(),
+                    target_path: &target_text,
+                    limits,
+                    receipt_folder: &receipts,
+                };
+                let mut candidate = workflow
+                    .preflight_updated_shortcut_removal_candidate(removal_request().await)
+                    .await
+                    .unwrap();
+                let scope = candidate.publication_scope().unwrap();
+                assert_eq!(
+                    scope.current.release.version,
+                    next_release.version().to_string()
+                );
+                assert_eq!(
+                    scope.previous.release.version,
+                    release.version().to_string()
+                );
+                assert_eq!(scope.current.files.len(), 1);
+                assert_eq!(scope.previous.files.len(), 1);
+                assert!(candidate.begin_next().is_err());
+                let repeated = workflow
+                    .preflight_updated_shortcut_removal_candidate(removal_request().await)
+                    .await
+                    .unwrap();
+                candidate.verify_initial_evidence(&repeated).unwrap();
+                assert!(journal.get(&package).await.unwrap().is_none());
+                let foreign = active.directory().join("preflight-foreign.txt");
+                fs::write(&foreign, b"preserve").unwrap();
+                assert!(
+                    workflow
+                        .preflight_updated_shortcut_removal_candidate(removal_request().await)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(fs::read(&foreign).unwrap(), b"preserve");
+                fs::remove_file(&foreign).unwrap();
+                let reservation = workflow
+                    .reserve_updated_shortcut_removal_candidate(removal_request().await)
+                    .await
+                    .unwrap();
+                let stored = journal.get(&package).await.unwrap().unwrap();
+                assert_eq!(stored.operation_id, reservation.operation_id);
+                assert_eq!(stored.shortcut_removal_plan.as_ref(), Some(&candidate));
+                assert!(
+                    workflow
+                        .reserve_updated_shortcut_removal_candidate(removal_request().await)
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    workflow
+                        .cancel_updated_shortcut_removal_candidate(
+                            removal_request().await,
+                            uuid::Uuid::new_v4(),
+                        )
+                        .await
+                        .is_err()
+                );
+                fs::write(&foreign, b"preserve").unwrap();
+                assert!(
+                    workflow
+                        .cancel_updated_shortcut_removal_candidate(
+                            removal_request().await,
+                            reservation.operation_id,
+                        )
+                        .await
+                        .is_err()
+                );
+                assert_eq!(
+                    journal.get(&package).await.unwrap().unwrap().operation_id,
+                    reservation.operation_id
+                );
+                assert_eq!(fs::read(&foreign).unwrap(), b"preserve");
+                fs::remove_file(&foreign).unwrap();
+                workflow
+                    .cancel_updated_shortcut_removal_candidate(
+                        removal_request().await,
+                        reservation.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert!(journal.get(&package).await.unwrap().is_none());
+                // The scoped plan is not executable until recovery and
+                // disposition are implemented. Legacy removal stays blocked.
+                let foreign_path = target.join("unrelated.txt");
+                fs::write(&foreign_path, b"preserve unrelated file").unwrap();
+                let update_guards = update
+                    .desired_targets
+                    .iter()
+                    .map(|evidence| {
+                        pin_published_integration_target(updated_active.directory(), evidence)
+                            .unwrap()
+                    })
+                    .collect();
+                let removal = workflow
+                    .uninstall_initial_shortcuts_candidate(
+                        &next_release,
+                        source(),
+                        &target_text,
+                        update_guards,
+                        &receipts,
+                    )
+                    .await;
+                assert!(matches!(
+                    removal,
+                    Err(InstallWorkflowError::ActiveAndInstalledStateMismatch)
+                ));
+                assert!(journal.get(&package).await.unwrap().is_none());
+                assert_eq!(state.get(&package).await.unwrap(), Some(updated_state));
+                assert_eq!(deployment.current(&package).unwrap(), Some(updated_active));
+                assert!(!deployment.has_uninstall_quarantine(&package).unwrap());
+                assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
+                assert_eq!(
+                    fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
+                        .unwrap(),
+                    replacement_bytes
+                );
+                assert!(active.directory().is_dir());
+                // Verify exact ownership before exercising the real scoped link phase.
+                use turkuaz_installer_package_engine::{
+                    pin_current_user_shortcut_folder, prepare_recorded_shortcut_removal,
+                };
+                for (action, outcome) in actions.iter().zip(transferred_plan.new_links()) {
+                    let folder = pin_current_user_shortcut_folder(action.location()).unwrap();
+                    let link = pin_current_user_shortcut(action).unwrap().unwrap();
+                    let old = receipt.entry(action.id()).unwrap();
+                    assert_ne!(link.object_id(), old.windows_object_id().unwrap());
+                    assert_eq!(link.object_id(), outcome.object_id);
+                    assert_eq!(link.folder_object_id(), folder.object_id());
+                    assert_eq!(link.observation().sha256, outcome.sha256);
+                    assert_eq!(link.observation().size_bytes, outcome.size_bytes);
+                    let recorded = replacement_receipt.entry(action.id()).unwrap();
+                    assert_eq!(
+                        link.classify(Some(recorded)),
+                        ShortcutStatus::RecordedObjectMatch
+                    );
+                }
+                let reserved = workflow
+                    .reserve_updated_shortcut_removal_candidate(removal_request().await)
+                    .await
+                    .unwrap();
+                let first = workflow
+                    .advance_updated_shortcut_removal_link_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    first
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .confirmed_steps(),
+                    1
+                );
+                assert!(pin_current_user_shortcut(&actions[0]).unwrap().is_none());
+                assert!(pin_current_user_shortcut(&actions[1]).unwrap().is_some());
+                assert!(
+                    workflow
+                        .cancel_updated_shortcut_removal_candidate(
+                            removal_request().await,
+                            reserved.operation_id,
+                        )
+                        .await
+                        .is_err()
+                );
+                // Simulate interruption after the next durable intent and
+                // exact link disposition but before confirmation.
+                let mut pending = first.clone();
+                pending
+                    .shortcut_removal_plan
+                    .as_mut()
+                    .unwrap()
+                    .begin_scoped_link()
+                    .unwrap();
+                {
+                    let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+                    let _lease =
+                        turkuaz_installer_operation_lock::acquire_package_lock(&lock, &package)
+                            .unwrap();
+                    journal
+                        .save_shortcut_removal_checkpoint(&pending)
+                        .await
+                        .unwrap();
+                    let action = &actions[1];
+                    let folder = pin_current_user_shortcut_folder(action.location()).unwrap();
+                    let recorded = replacement_receipt.entry(action.id()).unwrap();
+                    prepare_recorded_shortcut_removal(&folder, action, recorded)
+                        .unwrap()
+                        .unwrap()
+                        .remove()
+                        .unwrap();
+                }
+                let finished_links = workflow
+                    .advance_updated_shortcut_removal_link_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    finished_links
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .confirmed_steps(),
+                    actions.len()
+                );
+                assert!(
+                    !finished_links
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .is_complete()
+                );
+                for action in &actions {
+                    assert!(pin_current_user_shortcut(action).unwrap().is_none());
+                    let folder = pin_current_user_shortcut_folder(action.location()).unwrap();
+                    notify_shell_removed(&folder.path().join(format!("{name}.lnk")));
+                }
+                assert!(deployment.current(&package).unwrap().is_some());
+                assert!(active.directory().is_dir());
+                assert!(state.get(&package).await.unwrap().is_some());
+                assert!(!deployment.has_uninstall_quarantine(&package).unwrap());
+                assert_eq!(
+                    fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
+                        .unwrap(),
+                    replacement_bytes
+                );
+                let quarantined = workflow
+                    .quarantine_updated_shortcut_removal_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                let quarantine_plan = quarantined.shortcut_removal_plan.as_ref().unwrap();
+                assert_eq!(quarantine_plan.confirmed_steps(), actions.len() + 1);
+                assert!(!quarantine_plan.pending());
+                assert!(deployment.current(&package).unwrap().is_none());
+                assert!(deployment.has_uninstall_quarantine(&package).unwrap());
+                assert!(state.get(&package).await.unwrap().is_some());
+                let moved = deployment
+                    .verify_uninstall_quarantine(&package)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    fs::read(moved.active().directory().join("App.exe")).unwrap(),
+                    fs::read(next_payload.join("App.exe")).unwrap()
+                );
+                assert_eq!(
+                    fs::read(moved.active().previous_directory().unwrap().join("App.exe")).unwrap(),
+                    fs::read(&fixture_exe).unwrap()
+                );
+                let replay = workflow
+                    .quarantine_updated_shortcut_removal_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    replay.shortcut_removal_plan,
+                    quarantined.shortcut_removal_plan
+                );
+                assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
+                let quarantined_foreign = moved.active().directory().join("state-foreign.txt");
+                fs::write(&quarantined_foreign, b"preserve").unwrap();
+                assert!(
+                    workflow
+                        .remove_updated_shortcut_installed_state_candidate(
+                            removal_request().await,
+                            reserved.operation_id,
+                        )
+                        .await
+                        .is_err()
+                );
+                assert!(state.get(&package).await.unwrap().is_some());
+                assert!(
+                    state
+                        .get_shortcut_removal_anchor(&package)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                fs::remove_file(&quarantined_foreign).unwrap();
+                // Simulate interruption after durable state intent and
+                // anchor creation, before the installed-state deletion.
+                let mut state_pending = quarantined.clone();
+                state_pending
+                    .shortcut_removal_plan
+                    .as_mut()
+                    .unwrap()
+                    .begin_scoped_state_removal()
+                    .unwrap();
+                let removal_anchor =
+                    turkuaz_installer_install_state_store::ShortcutRemovalAnchor {
+                        state: state.get(&package).await.unwrap().unwrap(),
+                        operation_id: reserved.operation_id,
+                        plan_sha256: turkuaz_installer_domain::artifact_digest::ArtifactDigest::parse_sha256(
+                            quarantine_plan.plan_sha256(),
+                        )
+                        .unwrap(),
+                    };
+                {
+                    let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+                    let _lease =
+                        turkuaz_installer_operation_lock::acquire_package_lock(&lock, &package)
+                            .unwrap();
+                    journal
+                        .save_shortcut_removal_checkpoint(&state_pending)
+                        .await
+                        .unwrap();
+                    state
+                        .retain_shortcut_removal_anchor(&removal_anchor)
+                        .await
+                        .unwrap();
+                }
+                let removed_state = workflow
+                    .remove_updated_shortcut_installed_state_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    removed_state
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .confirmed_steps(),
+                    actions.len() + 2
+                );
+                assert!(state.get(&package).await.unwrap().is_none());
+                assert_eq!(
+                    state.get_shortcut_removal_anchor(&package).await.unwrap(),
+                    Some(removal_anchor)
+                );
+                let state_replay = workflow
+                    .remove_updated_shortcut_installed_state_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    state_replay.shortcut_removal_plan,
+                    removed_state.shortcut_removal_plan
+                );
+                assert!(moved.active().directory().is_dir());
+                assert!(moved.active().previous_directory().unwrap().is_dir());
+                assert_eq!(
+                    fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
+                        .unwrap(),
+                    replacement_bytes
+                );
+                assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
+                // Test-only disposal of isolated fixture, not product removal.
+                drop(receipts);
+                fs::remove_dir_all(root).unwrap();
+                return;
+            }
+
+            // Separate deployment root: exercise publication without
+            // changing the live shortcut lifecycle fixture.
+            use turkuaz_installer_package_engine::stage_full_package;
+            use uuid::Uuid;
+            let isolated = VersionedDeploymentStore::new(
+                DeploymentActivationOptions::new(root.join("maintenance-test")).unwrap(),
+            );
+            let old_stage = stage_full_package(
+                verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                &release,
+                root.join("maintenance-old-stage"),
+                limits,
+            )
+            .await
+            .unwrap();
+            let old_active = isolated.publish_and_activate(old_stage).unwrap();
+            let new_stage = stage_full_package(
+                verify_staged_artifact(&next_archive, &next_descriptor)
+                    .await
+                    .unwrap(),
+                &next_release,
+                root.join("maintenance-new-stage"),
+                limits,
+            )
+            .await
+            .unwrap();
+            let operation_id = Uuid::new_v4();
+            let prepared = isolated
+                .prepare_maintenance_publication(&new_stage, &old_active, operation_id)
+                .unwrap();
+            assert_ne!(prepared.directory(), old_active.directory());
+            assert_eq!(prepared.version(), next_release.version());
+            assert_eq!(prepared.operation_id(), operation_id);
+            assert_eq!(prepared.entry_point(), Some("App.exe"));
+            assert_eq!(prepared.previous_active(), &old_active);
+            assert_eq!(
+                isolated.current(&package).unwrap(),
+                Some(old_active.clone())
+            );
+            assert_eq!(
+                isolated
+                    .verify_maintenance_publication(&new_stage, &old_active, operation_id)
+                    .unwrap(),
+                prepared
+            );
+            assert!(
+                isolated
+                    .prepare_maintenance_publication(&new_stage, &old_active, operation_id)
+                    .is_err()
+            );
+            assert!(
+                isolated
+                    .verify_maintenance_publication(&new_stage, &old_active, Uuid::new_v4())
+                    .is_err()
+            );
+            fs::write(prepared.directory().join("unexpected.txt"), b"foreign").unwrap();
+            assert!(
+                isolated
+                    .verify_maintenance_publication(&new_stage, &old_active, operation_id)
+                    .is_err()
+            );
+            assert_eq!(isolated.current(&package).unwrap(), Some(old_active));
+        }
+        assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
+        assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
+        assert!(journal.get(&package).await.unwrap().is_none());
+
+        // Exercise the complete journaled uninstall, not path-based cleanup.
+        let evidence = IntegrationTargetEvidence {
+            relative_path: "App.exe".to_owned(),
+            size_bytes: fs::metadata(&fixture_exe).unwrap().len(),
+            sha256: format!("{:x}", Sha256::digest(fs::read(&fixture_exe).unwrap())),
+        };
+        let guards = || {
+            let directory = if deployment.has_uninstall_quarantine(&package).unwrap() {
+                deployment
+                    .verify_uninstall_quarantine(&package)
+                    .unwrap()
+                    .unwrap()
+                    .active()
+                    .directory()
+                    .to_path_buf()
+            } else {
+                active.directory().to_path_buf()
+            };
+            vec![pin_published_integration_target(&directory, &evidence).unwrap()]
+        };
+        let foreign_path = target.join("unrelated.txt");
+        fs::write(&foreign_path, b"preserve unrelated file").unwrap();
+        // An active-only inventory must not authorize deleting unrelated
+        // root files, an unclassified publication, or orphan inventory.
+        if boundary == RemovalBoundary::Normal {
+            let versions = active.directory().parent().unwrap();
+            let package_root = versions.parent().unwrap();
+            let inactive = versions.join("repair-unclassified");
+            let inactive_file = inactive.join("foreign.txt");
+            let root_file = package_root.join("foreign.txt");
+            let inventory_file = package_root.join("integrity").join("orphan.json");
+            for unexpected in [&inactive_file, &root_file, &inventory_file] {
+                if unexpected == &inactive_file {
+                    fs::create_dir(&inactive).unwrap();
+                }
+                fs::write(unexpected, b"preserve unclassified bytes").unwrap();
+                assert!(
+                    workflow
+                        .uninstall_initial_shortcuts_candidate(
+                            &release,
+                            source(),
+                            &target_text,
+                            guards(),
+                            &receipts,
+                        )
+                        .await
+                        .is_err()
+                );
+                assert!(journal.get(&package).await.unwrap().is_none());
+                assert_eq!(
+                    state.get(&package).await.unwrap().as_ref(),
+                    Some(&installed)
+                );
+                assert_eq!(
+                    deployment.current(&package).unwrap().as_ref(),
+                    Some(&active)
+                );
+                assert_eq!(
+                    fs::read(unexpected).unwrap(),
+                    b"preserve unclassified bytes"
+                );
+                for action in &actions {
+                    assert!(pin_current_user_shortcut(action).unwrap().is_some());
+                }
+                fs::remove_file(unexpected).unwrap();
+                if unexpected == &inactive_file {
+                    fs::remove_dir(&inactive).unwrap();
+                }
+            }
+        }
+        // A tampered receipt must stop before any link or journal changes.
+        let receipt_path = receipt_dir.join(format!("shortcut-{}.json", package.as_str()));
+        fs::write(&receipt_path, b"changed receipt").unwrap();
+        assert!(
+            workflow
+                .uninstall_initial_shortcuts_candidate(
+                    &release,
+                    source(),
+                    &target_text,
+                    guards(),
+                    &receipts,
+                )
+                .await
+                .is_err()
+        );
+        assert!(journal.get(&package).await.unwrap().is_none());
+        for action in &actions {
+            assert!(pin_current_user_shortcut(action).unwrap().is_some());
+        }
+        fs::write(&receipt_path, &bytes).unwrap();
+        let removal = if interrupted {
+            use turkuaz_installer_operation_context::InstallerOperationContext;
+            use turkuaz_installer_operation_journal::{
+                ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity, ShortcutRemovalItem,
+                ShortcutRemovalPlan, ShortcutRemovalStep,
+            };
+            use turkuaz_installer_operation_lock::acquire_package_lock;
+            use turkuaz_installer_package_engine::{
+                current_user_sid_sha256, pin_current_user_shortcut_folder,
+                prepare_recorded_shortcut_removal,
+            };
+
+            // Simulate a process interruption after the first real DELETE
+            // but before its result checkpoint. Retain the original journal.
+            let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+            {
+                let _lease = acquire_package_lock(&lock, &package).unwrap();
+                let root_guard = pin_shortcut_folder(active.directory()).unwrap();
+                let mut items = Vec::new();
+                for action in &actions {
+                    let folder = pin_current_user_shortcut_folder(action.location()).unwrap();
+                    let record = receipt.entry(action.id()).unwrap();
+                    let link = record.link_observation();
+                    items.push(ShortcutRemovalItem {
+                        intent: ShortcutIntent {
+                            action_id: action.id().to_owned(),
+                            name: action.name().to_owned(),
+                            desktop: action.location() == WindowsShortcutLocation::Desktop,
+                            executable_relative_path: action.executable_relative_path().to_owned(),
+                            target_sha256: record.target_sha256().to_owned(),
+                            folder_object_id: folder.object_id().to_owned(),
+                        },
+                        recorded: ShortcutOutcome {
+                            object_id: record.windows_object_id().unwrap().to_owned(),
+                            sha256: link.sha256,
+                            size_bytes: link.size_bytes,
+                        },
+                    });
+                }
+                let mut plan = ShortcutRemovalPlan::new(
+                    ShortcutPlanIdentity {
+                        artifact_sha256: descriptor.digest().to_string(),
+                        manifest_sha256: source().manifest_sha256.to_string(),
+                        trust_policy_sha256: source().trust_policy_sha256.to_string(),
+                        user_sid_sha256: current_user_sid_sha256().unwrap(),
+                        publication_root_id: root_guard.object_id().to_owned(),
+                    },
+                    binding.receipt_sha256().to_string(),
+                    receipts.object_id().to_owned(),
+                    items,
+                )
+                .unwrap();
+                let mut context = InstallerOperationContext::start_shortcut_removal_required(
+                    package.clone(),
+                    version.to_string(),
+                    target_text.to_string(),
+                    Some(journal.clone()),
+                    plan.clone(),
+                )
+                .await
+                .unwrap();
+                let count = if quarantined { actions.len() } else { 1 };
+                for (index, action) in actions.iter().take(count).enumerate() {
+                    assert_eq!(plan.begin_next().unwrap(), ShortcutRemovalStep::Link(index));
+                    context
+                        .checkpoint_shortcut_removal_required(plan.clone())
+                        .await
+                        .unwrap();
+                    let folder = pin_current_user_shortcut_folder(action.location()).unwrap();
+                    prepare_recorded_shortcut_removal(
+                        &folder,
+                        action,
+                        receipt.entry(action.id()).unwrap(),
+                    )
+                    .unwrap()
+                    .unwrap()
+                    .remove()
+                    .unwrap();
+                    if quarantined {
+                        plan.confirm_next().unwrap();
+                        context
+                            .checkpoint_shortcut_removal_required(plan.clone())
+                            .await
+                            .unwrap();
+                    }
+                }
+                if quarantined {
+                    assert_eq!(
+                        plan.begin_next().unwrap(),
+                        ShortcutRemovalStep::QuarantinePayload
+                    );
+                    context
+                        .checkpoint_shortcut_removal_required(plan.clone())
+                        .await
+                        .unwrap();
+                    drop(root_guard);
+                    deployment.begin_uninstall(&package, &version).unwrap();
+                    if state_removed {
+                        use turkuaz_installer_install_state_store::ShortcutRemovalAnchor;
+                        plan.confirm_next().unwrap();
+                        context
+                            .checkpoint_shortcut_removal_required(plan.clone())
+                            .await
+                            .unwrap();
+                        assert_eq!(
+                            plan.begin_next().unwrap(),
+                            ShortcutRemovalStep::RemoveInstalledState
+                        );
+                        context
+                            .checkpoint_shortcut_removal_required(plan.clone())
+                            .await
+                            .unwrap();
+                        state
+                            .retain_shortcut_removal_anchor(&ShortcutRemovalAnchor {
+                                state: installed.clone(),
+                                operation_id: context.entry().operation_id,
+                                plan_sha256: ArtifactDigest::parse_sha256(plan.plan_sha256())
+                                    .unwrap(),
+                            })
+                            .await
+                            .unwrap();
+                        state.delete_bound_shortcut_state(&installed).await.unwrap();
+                        if payload_removed {
+                            plan.confirm_next().unwrap();
+                            context
+                                .checkpoint_shortcut_removal_required(plan.clone())
+                                .await
+                                .unwrap();
+                            assert_eq!(
+                                plan.begin_next().unwrap(),
+                                ShortcutRemovalStep::RemovePayload
+                            );
+                            context
+                                .checkpoint_shortcut_removal_required(plan.clone())
+                                .await
+                                .unwrap();
+                            deployment.finish_uninstall(&package).unwrap();
+                            if receipt_removed {
+                                plan.confirm_next().unwrap();
+                                context
+                                    .checkpoint_shortcut_removal_required(plan.clone())
+                                    .await
+                                    .unwrap();
+                                assert_eq!(
+                                    plan.begin_next().unwrap(),
+                                    ShortcutRemovalStep::RemoveReceipt
+                                );
+                                context
+                                    .checkpoint_shortcut_removal_required(plan)
+                                    .await
+                                    .unwrap();
+                                turkuaz_installer_package_engine::prepare_bound_shortcut_receipt_removal(
+                                    &receipts,
+                                    &release,
+                                    binding.receipt_sha256(),
+                                )
+                                .unwrap()
+                                .remove()
+                                .unwrap();
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(pin_current_user_shortcut(&actions[0]).unwrap().is_none());
+            assert_eq!(
+                pin_current_user_shortcut(&actions[1]).unwrap().is_none(),
+                quarantined
+            );
+            if state_removed {
+                assert!(state.get(&package).await.unwrap().is_none());
+                assert!(
+                    state
+                        .get_shortcut_removal_anchor(&package)
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
+            }
+            if quarantined && !payload_removed {
+                let audit = deployment
+                    .verify_uninstall_quarantine(&package)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(audit.active().version(), &version);
+                let extra = audit.active().directory().join("foreign.txt");
+                fs::write(&extra, b"unexpected payload file").unwrap();
+                assert!(deployment.verify_uninstall_quarantine(&package).is_err());
+                fs::remove_file(extra).unwrap();
+            }
+            if payload_removed {
+                assert!(deployment.uninstall_roots_absent(&package).unwrap());
+                assert!(state.get(&package).await.unwrap().is_none());
+                let mut wrong_source = source();
+                wrong_source.manifest_sha256 =
+                    ArtifactDigest::parse_sha256(&"d".repeat(64)).unwrap();
+                assert!(
+                    workflow
+                        .finish_removed_shortcut_payload_candidate(
+                            &release,
+                            wrong_source,
+                            &target_text,
+                            &receipts,
+                        )
+                        .await
+                        .is_err()
+                );
+                assert_eq!(receipt_path.exists(), !receipt_removed);
+                assert!(
+                    state
+                        .get_shortcut_removal_anchor(&package)
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
+                workflow
+                    .finish_removed_shortcut_payload_candidate(
+                        &release,
+                        source(),
+                        &target_text,
+                        &receipts,
+                    )
+                    .await
+                    .unwrap()
+            } else {
+                assert!(
+                    workflow
+                        .uninstall_initial_shortcuts_candidate(
+                            &release,
+                            source(),
+                            &target_text,
+                            guards(),
+                            &receipts,
+                        )
+                        .await
+                        .is_err()
+                );
+                let mut wrong_source = source();
+                wrong_source.manifest_sha256 =
+                    ArtifactDigest::parse_sha256(&"d".repeat(64)).unwrap();
+                assert!(
+                    workflow
+                        .resume_initial_shortcuts_uninstall_candidate(
+                            &release,
+                            wrong_source,
+                            &target_text,
+                            guards(),
+                            &receipts,
+                        )
+                        .await
+                        .is_err()
+                );
+                assert_eq!(
+                    pin_current_user_shortcut(&actions[1]).unwrap().is_none(),
+                    quarantined
+                );
+                assert!(
+                    journal
+                        .get(&package)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .shortcut_removal_plan
+                        .unwrap()
+                        .pending()
+                );
+                workflow
+                    .resume_initial_shortcuts_uninstall_candidate(
+                        &release,
+                        source(),
+                        &target_text,
+                        guards(),
+                        &receipts,
+                    )
+                    .await
+                    .unwrap()
+            }
+        } else {
+            workflow
+                .uninstall_initial_shortcuts_candidate(
+                    &release,
+                    source(),
+                    &target_text,
+                    guards(),
+                    &receipts,
+                )
+                .await
+                .unwrap()
+        };
+        let plan = removal.shortcut_removal_plan.as_ref().unwrap();
+        assert_eq!(plan.confirmed_steps(), actions.len() + 4);
+        assert!(!plan.pending());
+        assert!(plan.is_complete());
+        assert!(journal.get(&package).await.unwrap().is_none());
+        assert!(state.get(&package).await.unwrap().is_none());
+        assert!(
+            state
+                .get_shortcut_removal_anchor(&package)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(deployment.current(&package).unwrap().is_none());
+        assert!(!deployment.has_uninstall_quarantine(&package).unwrap());
+        assert!(!active.directory().exists());
+        assert!(!receipt_path.exists());
+        assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
+        for action in &actions {
+            assert!(pin_current_user_shortcut(action).unwrap().is_none());
+            let folder = resolve_current_user_shortcut_folder(action.location()).unwrap();
+            notify_shell_removed(&folder.join(format!("{name}.lnk")));
+        }
+        // Only the isolated test source and unrelated fixture remain here.
+        drop(receipts);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn selected_desktop_collision_rolls_back_start_link_without_overwrite() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("test clock")
+            .as_nanos();
+        let display_name = format!("QA Mandatory Desktop {} {unique}", std::process::id());
+        let root = std::env::temp_dir().join(format!("turkuaz-shortcut-pair-{unique}"));
+        fs::create_dir(&root).expect("fixture root");
+        fs::write(root.join("App.exe"), b"MZ fixture").expect("fixture executable");
+        let desktop_link = known_folder(&FOLDERID_Desktop)
+            .expect("Desktop")
+            .join(format!("{display_name}.lnk"));
+        let start_group = known_folder(&FOLDERID_Programs)
+            .expect("Programs")
+            .join(&display_name);
+        let _cleanup = ShortcutTestCleanup {
+            root: root.clone(),
+            desktop_link: desktop_link.clone(),
+            start_group: start_group.clone(),
+        };
+        let foreign = b"foreign desktop shortcut";
+        fs::write(&desktop_link, foreign).expect("foreign Desktop fixture");
+
+        let error = create_installed_shortcuts(
+            &root,
+            "App.exe",
+            &display_name,
+            InstallScope::CurrentUser,
+            true,
+        )
+        .err()
+        .expect("selected Desktop collision must fail");
+
+        assert!(error.contains("Masaüstü"));
+        assert_eq!(
+            fs::read(&desktop_link).expect("foreign link preserved"),
+            foreign
+        );
+        assert!(
+            !start_group.exists(),
+            "partial Start menu group survived selected Desktop failure"
+        );
+    }
+
+    #[test]
+    fn desktop_opt_out_creates_start_link_without_touching_foreign_desktop_file() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("test clock")
+            .as_nanos();
+        let display_name = format!("QA Optional Desktop {} {unique}", std::process::id());
+        let root = std::env::temp_dir().join(format!("turkuaz-shortcut-opt-out-{unique}"));
+        fs::create_dir(&root).expect("fixture root");
+        fs::write(root.join("App.exe"), b"MZ fixture").expect("fixture executable");
+        let desktop_link = known_folder(&FOLDERID_Desktop)
+            .expect("Desktop")
+            .join(format!("{display_name}.lnk"));
+        let start_group = known_folder(&FOLDERID_Programs)
+            .expect("Programs")
+            .join(&display_name);
+        let _cleanup = ShortcutTestCleanup {
+            root: root.clone(),
+            desktop_link: desktop_link.clone(),
+            start_group: start_group.clone(),
+        };
+        let foreign = b"foreign desktop shortcut";
+        fs::write(&desktop_link, foreign).expect("foreign Desktop fixture");
+
+        let report = create_installed_shortcuts(
+            &root,
+            "App.exe",
+            &display_name,
+            InstallScope::CurrentUser,
+            false,
+        )
+        .expect("Desktop opt-out");
+
+        assert_eq!(report.created.len(), 1);
+        assert!(report.created[0].starts_with(&start_group));
+        assert_eq!(
+            fs::read(&desktop_link).expect("foreign link preserved"),
+            foreign
+        );
+    }
+
+    #[test]
+    fn uninstall_label_uses_product_name_and_legacy_cleanup() {
+        let display_name = "Türkçe Uygulama 2.0";
+        assert_eq!(
+            uninstall_display_label(display_name),
+            "Türkçe Uygulama 2.0 Kaldır"
+        );
+        let root = known_folder(&FOLDERID_Programs)
+            .expect("CurrentUser Start menu folder")
+            .join(display_name);
+        let named = root.join("Türkçe Uygulama 2.0 Kaldır.lnk");
+        let legacy = root.join("Kaldır.lnk");
+        let unrelated = root.join("Yabancı Kaldır.lnk");
+        for path in [&named, &legacy] {
+            assert!(
+                shortcut_location_is_owned(path, InstallScope::CurrentUser, display_name, true)
+                    .expect("eligible owned uninstall shortcut"),
+                "{path:?}"
+            );
+            assert!(
+                !shortcut_location_is_owned(path, InstallScope::CurrentUser, display_name, false)
+                    .expect("not a normal application shortcut"),
+                "{path:?}"
+            );
+        }
+        assert!(
+            !shortcut_location_is_owned(&unrelated, InstallScope::CurrentUser, display_name, true)
+                .expect("foreign link must not be owned")
+        );
+    }
+
+    #[test]
+    fn display_name_rejects_windows_path_syntax() {
+        assert!(valid_display_name("PixelTone"));
+        assert!(valid_display_name("Türkçe Uygulama 2.0"));
+        for name in [
+            "",
+            ".",
+            "..",
+            "Bad/Name",
+            "Bad\\Name",
+            "Bad:",
+            "Bad. ",
+            " Leading",
+            "Trailing ",
+            "\tTab",
+            "CON",
+            "con.txt",
+            "PRN.txt",
+            "NUL",
+            "nul.log",
+            "AUX",
+            "CONIN$",
+            "CONOUT$",
+            "COM1",
+            "Com9.log",
+            "LPT1",
+            "lpt3.txt",
+            "LPT¹",
+            "COM².dat",
+        ] {
+            assert!(!valid_display_name(name), "{name:?}");
+        }
     }
 }

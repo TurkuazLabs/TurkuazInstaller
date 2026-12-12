@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.1
+# Version: 0.3.15
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -121,6 +121,174 @@ function Invoke-InstallerExpectFailure {
         throw "Installer unexpectedly accepted '$Step'."
     }
     return $result.Output
+}
+
+# @dev-id TI-SIGNED-JOURNAL-FAULT-001
+# Compare active deployment, state and unmanaged files byte-for-byte.
+function Get-ManagedStateFingerprint {
+    $records = @(
+        foreach ($root in @($script:TargetPath, (Join-Path $script:DataRoot 'state'))) {
+            if (Test-Path -LiteralPath $root -PathType Container) {
+                foreach ($file in (Get-ChildItem -LiteralPath $root -Recurse -Force -File)) {
+                    $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+                    "$($file.FullName)|$($file.Length)|$hash"
+                }
+            }
+        }
+    )
+    return (($records | Sort-Object -CaseSensitive) -join "`n")
+}
+
+function Assert-JournalStorageRejection {
+    param(
+        [Parameter(Mandatory = $true)][string]$Label,
+        [Parameter(Mandatory = $true)][string[]]$Arguments
+    )
+
+    # Isolated CI data root only. A regular file at journal/ deterministically
+    # simulates unavailable journal storage without changing ACLs or filling a disk.
+    New-Item -ItemType Directory -Path $script:DataRoot -Force | Out-Null
+    $journal = Join-Path $script:DataRoot 'journal'
+    $backup = Join-Path $script:DataRoot ('journal-ci-backup-' + [Guid]::NewGuid().ToString('N'))
+    $hadJournal = Test-Path -LiteralPath $journal -PathType Container
+    if ((Test-Path -LiteralPath $journal) -and !$hadJournal) {
+        throw 'Unexpected preexisting journal storage obstruction.'
+    }
+    if ($hadJournal) {
+        Move-Item -LiteralPath $journal -Destination $backup
+    }
+    $marker = 'turkuaz-ci-journal-storage-obstruction'
+    try {
+        [IO.File]::WriteAllText($journal, $marker)
+        $before = Get-ManagedStateFingerprint
+        $failure = Invoke-InstallerExpectFailure -Step "journal storage unavailable: $Label" -Arguments $Arguments
+        if ($failure -notmatch '(?i)journal') {
+            throw "Expected a journal-related failure for $Label."
+        }
+        if (!(Test-Path -LiteralPath $journal -PathType Leaf) -or
+            [IO.File]::ReadAllText($journal) -cne $marker) {
+            throw "Journal obstruction was modified during $Label."
+        }
+        $after = Get-ManagedStateFingerprint
+        if ($before -cne $after) {
+            throw "Managed deployment, installed state or user files changed during rejected $Label."
+        }
+        Write-Host "PASS: journal storage failure rejected $Label; existing files unchanged."
+    }
+    finally {
+        if (Test-Path -LiteralPath $journal -PathType Leaf) {
+            Remove-Item -LiteralPath $journal -Force
+        }
+        if ($hadJournal -and !(Test-Path -LiteralPath $journal)) {
+            Move-Item -LiteralPath $backup -Destination $journal
+        }
+    }
+}
+
+# @dev-id TI-SIGNED-RECOVERY-FAULT-001
+# Synthesize only documented interruption boundaries using disposable CI files.
+function Write-RecoveryJournal {
+    param(
+        [Parameter(Mandatory = $true)][int]$Operation,
+        [Parameter(Mandatory = $true)][int]$Phase,
+        [AllowNull()][string]$Version
+    )
+    $root = Join-Path $script:DataRoot 'journal'
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    $now = [DateTimeOffset]::UtcNow.ToString('o')
+    $entry = [ordered]@{
+        OperationId = [Guid]::NewGuid().ToString()
+        PackageId = $script:PackageId
+        Operation = $Operation
+        Version = $Version
+        TargetPath = $script:TargetPath
+        Phase = $Phase
+        StartedAtUtc = $now
+        UpdatedAtUtc = $now
+        Failure = $null
+        PendingPrerequisiteId = $null
+    }
+    $path = Join-Path $root ($script:PackageId + '.json')
+    [IO.File]::WriteAllText($path, ($entry | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+}
+
+function Invoke-RecoveryCheck {
+    param([Parameter(Mandatory = $true)][string]$Label)
+    Invoke-Installer -Step $Label -Arguments @(
+        'recover', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot
+    ) | Out-Null
+}
+
+function Assert-RecoveryRejection {
+    param(
+        [Parameter(Mandatory = $true)][string]$Label,
+        [Parameter(Mandatory = $true)][string]$Expected
+    )
+    $before = Get-ManagedStateFingerprint
+    $journal = Join-Path (Join-Path $script:DataRoot 'journal') ($script:PackageId + '.json')
+    $journalBefore = if (Test-Path -LiteralPath $journal -PathType Leaf) {
+        (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash
+    } else { 'absent' }
+    $failure = Invoke-InstallerExpectFailure -Step $Label -Arguments @(
+        'recover', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot
+    )
+    if (!$failure.Contains($Expected)) {
+        throw "Unexpected recovery diagnostic for $Label."
+    }
+    $journalAfter = if (Test-Path -LiteralPath $journal -PathType Leaf) {
+        (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash
+    } else { 'absent' }
+    if ($before -cne (Get-ManagedStateFingerprint) -or $journalBefore -cne $journalAfter) {
+        throw "Rejected recovery changed files or journal for $Label."
+    }
+}
+
+# @dev-id TI-SIGNED-STATE-FAULT-001
+# Permit reads while preventing replacement/deletion of the existing state file.
+function Assert-StateWriteCompensation {
+    param(
+        [Parameter(Mandatory = $true)][string]$Label,
+        [Parameter(Mandatory = $true)][string[]]$Arguments
+    )
+    $statePath = Join-Path (Join-Path $script:DataRoot 'state') ($script:PackageId + '.json')
+    $activePath = Join-Path (Join-Path (Join-Path $script:TargetPath '.turkuaz-installer') $script:PackageId) 'active.json'
+    $stateHash = (Get-FileHash -LiteralPath $statePath -Algorithm SHA256).Hash
+    $activeBefore = Get-Content -LiteralPath $activePath -Raw | ConvertFrom-Json
+    $activeHash = (Get-FileHash -LiteralPath $activePath -Algorithm SHA256).Hash
+    $handle = [IO.File]::Open($statePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $failure = Invoke-InstallerExpectFailure -Step "state write failure: $Label" -Arguments $Arguments
+        if (!$failure.Contains('Install state I/O failed') -or $failure.Contains('activation rollback also failed')) {
+            throw "Expected compensated state write failure for $Label."
+        }
+    }
+    finally {
+        $handle.Dispose()
+    }
+    if ((Get-FileHash -LiteralPath $statePath -Algorithm SHA256).Hash -cne $stateHash -or
+        (Get-FileHash -LiteralPath $activePath -Algorithm SHA256).Hash -cne $activeHash) {
+        throw "State compensation changed the prior state or active history for $Label."
+    }
+    $journalPath = Join-Path (Join-Path $script:DataRoot 'journal') ($script:PackageId + '.json')
+    $journal = Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json
+    if ($journal.Phase -ne 10 -or !$journal.Failure.Contains('Install state I/O failed')) {
+        throw "State failure did not leave a Failed recovery record for $Label."
+    }
+    Invoke-RecoveryCheck -Label "recover compensated $Label"
+    if (Test-Path -LiteralPath $journalPath) { throw "Recovery left a pending journal for $Label." }
+    $verified = Invoke-Installer -Step "verify compensated $Label" -Arguments @(
+        'verify', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot
+    )
+    if (!$verified.Contains("version=$($activeBefore.version)")) {
+        throw "Compensated $Label selected the wrong active version."
+    }
+    $sentinel = Join-Path $script:TargetPath 'keep-me.txt'
+    if ([IO.File]::ReadAllText($sentinel) -cne 'unmanaged') {
+        throw "Compensated $Label changed the unmanaged sentinel."
+    }
 }
 
 function Invoke-AppLaunchCheck {
@@ -336,6 +504,9 @@ extern "system" {
 fn main() {
     if let Some(marker) = env::var_os("TURKUAZ_CI_SMOKE_MARKER") {
         fs::write(marker, "launched").expect("could not write the launch marker");
+        if env::var_os("TURKUAZ_CI_SMOKE_HOLD").is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(120));
+        }
         return;
     }
 
@@ -359,6 +530,12 @@ fn main() {
     $versionOne = New-SignedBundle -Version '1.0.0'
     $versionTwo = New-SignedBundle -Version '1.1.0'
 
+    Assert-JournalStorageRejection -Label 'install' -Arguments @(
+        'install-bundle', '--package-id', $script:PackageId,
+        '--bundle', $versionOne.Bundle, '--trust-store', $script:TrustStorePath,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--operation', 'install'
+    )
     Invoke-Installer -Step 'install version 1.0.0 from offline bundle' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,
         '--bundle', $versionOne.Bundle, '--trust-store', $script:TrustStorePath,
@@ -370,13 +547,206 @@ fn main() {
     $sentinelPath = Join-Path $script:TargetPath 'keep-me.txt'
     [IO.File]::WriteAllText($sentinelPath, 'unmanaged', [Text.UTF8Encoding]::new($false))
     Invoke-AppLaunchCheck -Label 'version 1.0.0'
+    $statePath = Join-Path (Join-Path $script:DataRoot 'state') ($script:PackageId + '.json')
+    $preUpdateState = [IO.File]::ReadAllBytes($statePath)
+    # Fail the exact update that will be retried; the inactive publication
+    # must remain untouched and must not become the next active payload.
+    Assert-StateWriteCompensation -Label 'update' -Arguments @(
+        'install-bundle', '--package-id', $script:PackageId,
+        '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--operation', 'update'
+    )
 
+    $orphanRoot = Join-Path (Join-Path (Join-Path $script:TargetPath '.turkuaz-installer') $script:PackageId) 'versions'
+    $orphanPath = Join-Path $orphanRoot '1.1.0'
+    $orphanRelease = Join-Path $orphanPath 'release.txt'
+    if (!(Test-Path -LiteralPath $orphanRelease -PathType Leaf)) {
+        throw 'Failed update did not leave the expected inactive publication.'
+    }
+    $auditArgs = @(
+        'retention-plan', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--audit-key', '1.1.0', '--audit-version', '1.1.0'
+    )
+    $beforeAudit = Get-ManagedStateFingerprint
+    $audit = Invoke-Installer -Step 'audit intact inactive publication' -Arguments $auditArgs
+    if (!$audit.Contains('Inactive publication matches local inventory') -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Inactive audit did not preserve intact publication.'
+    }
+    $signedAuditArgs = $auditArgs + @(
+        '--audit-bundle', $versionTwo.Bundle, '--audit-trust-store', $script:TrustStorePath
+    )
+    $signedAudit = Invoke-Installer -Step 'audit inactive publication against signed package' -Arguments $signedAuditArgs
+    if (!$signedAudit.Contains('Inactive publication matches verified signed package') -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Signed inactive audit did not preserve existing files.'
+    }
+    $previewArgs = $signedAuditArgs + @('--preview-cleanup', 'YES')
+    $previewOne = Invoke-Installer -Step 'preview signed cleanup plan' -Arguments $previewArgs
+    $previewTwo = Invoke-Installer -Step 'repeat signed cleanup plan' -Arguments $previewArgs
+    $previewPattern = '(?m)^Cleanup preview: files=(\d+) plan-sha256=([a-f0-9]{64})'
+    $one = [regex]::Match($previewOne, $previewPattern)
+    $two = [regex]::Match($previewTwo, $previewPattern)
+    if (!$one.Success -or !$two.Success -or $one.Value -cne $two.Value -or
+        [int]$one.Groups[1].Value -lt 1 -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Cleanup preview is not deterministic or changed installed files.'
+    }
+    # Keep the original file object alive so its ID cannot be recycled.
+    # Copy identical bytes to the original name and require a different plan.
+    $originalIdentityFixture = Join-Path $script:WorkDirectory ('retention-original-' + [Guid]::NewGuid().ToString('N') + '.txt')
+    Move-Item -LiteralPath $orphanRelease -Destination $originalIdentityFixture -ErrorAction Stop
+    try {
+        Copy-Item -LiteralPath $originalIdentityFixture -Destination $orphanRelease -ErrorAction Stop
+        if ($beforeAudit -cne (Get-ManagedStateFingerprint)) {
+            throw 'Replacement fixture did not preserve managed content bytes.'
+        }
+        $replacementPreview = Invoke-Installer -Step 'preview byte-identical replacement identity' -Arguments $previewArgs
+        $replacement = [regex]::Match($replacementPreview, $previewPattern)
+        if (!$replacement.Success -or $replacement.Value -ceq $one.Value) {
+            throw 'Cleanup preview did not distinguish a byte-identical replacement.'
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $orphanRelease) {
+            Remove-Item -LiteralPath $orphanRelease -ErrorAction Stop
+        }
+        Move-Item -LiteralPath $originalIdentityFixture -Destination $orphanRelease -ErrorAction Stop
+    }
+    $restoredPreview = Invoke-Installer -Step 'preview restored original identity' -Arguments $previewArgs
+    if ([regex]::Match($restoredPreview, $previewPattern).Value -cne $one.Value -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Original object restoration did not restore the preview.'
+    }
+    $previewJournal = Join-Path (Join-Path $script:DataRoot 'journal') ($script:PackageId + '.json')
+    if (Test-Path -LiteralPath $previewJournal) {
+        throw 'Read-only cleanup preview created a journal.'
+    }
+    Invoke-InstallerExpectFailure -Step 'reject unsigned cleanup preview' -Arguments ($auditArgs + @('--preview-cleanup', 'YES')) | Out-Null
+    if (!$signedAudit.Contains('Windows handle preflight: verified DELETE access')) {
+        throw 'Signed inactive audit did not report handle preflight.'
+    }
+    $lockedHandle = [IO.File]::Open($orphanRelease, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $beforeLockedAudit = Get-ManagedStateFingerprint
+        $lockedAudit = Invoke-InstallerExpectFailure -Step 'signed audit rejects locked inactive data file' -Arguments $signedAuditArgs
+        if (!$lockedAudit.Contains('Retention handle preflight failed') -or
+            $beforeLockedAudit -cne (Get-ManagedStateFingerprint)) {
+            throw 'Handle preflight did not reject locked data without changing files.'
+        }
+    }
+    finally {
+        $lockedHandle.Dispose()
+    }
+    Invoke-Installer -Step 'signed audit succeeds after data handle release' -Arguments $signedAuditArgs | Out-Null
+    if ($beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Handle preflight modified deployment or installed state.'
+    }
+    $externalLink = Join-Path $script:WorkDirectory 'external-retention-hardlink.txt'
+    New-Item -ItemType HardLink -Path $externalLink -Target $orphanRelease | Out-Null
+    try {
+        $beforeLinkAudit = Get-ManagedStateFingerprint
+        $linkHash = (Get-FileHash -LiteralPath $externalLink -Algorithm SHA256).Hash
+        $linkAudit = Invoke-InstallerExpectFailure -Step 'signed audit rejects externally linked inactive file' -Arguments $signedAuditArgs
+        if (!$linkAudit.Contains('hard links') -or
+            $beforeLinkAudit -cne (Get-ManagedStateFingerprint) -or
+            (Get-FileHash -LiteralPath $externalLink -Algorithm SHA256).Hash -cne $linkHash) {
+            throw 'Hard-link preflight did not preserve both names.'
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $externalLink -ErrorAction Stop
+    }
+    Invoke-Installer -Step 'signed audit succeeds after hard link removal' -Arguments $signedAuditArgs | Out-Null
+    # Start only the disposable fixture from the inactive publication.
+    $runningMarker = Join-Path $script:WorkDirectory ('retention-running-' + [Guid]::NewGuid().ToString('N') + '.txt')
+    $runningFixture = $null
+    try {
+        $env:TURKUAZ_CI_SMOKE_MARKER = $runningMarker
+        $env:TURKUAZ_CI_SMOKE_HOLD = '1'
+        $runningFixture = Start-Process -FilePath (Join-Path $orphanPath 'smoke-app.exe') -PassThru
+        for ($attempt = 0; $attempt -lt 100 -and !(Test-Path -LiteralPath $runningMarker -PathType Leaf); $attempt++) {
+            Start-Sleep -Milliseconds 100
+        }
+        if (!(Test-Path -LiteralPath $runningMarker -PathType Leaf) -or $runningFixture.HasExited) {
+            throw 'Inactive running fixture did not start.'
+        }
+        $beforeRunningAudit = Get-ManagedStateFingerprint
+        $runningAudit = Invoke-InstallerExpectFailure -Step 'inactive audit rejects running application' -Arguments $auditArgs
+        if ($runningAudit -notmatch '(?i)running|in use|close' -or $runningFixture.HasExited -or
+            $beforeRunningAudit -cne (Get-ManagedStateFingerprint)) {
+            throw 'Running inactive audit did not reject safely.'
+        }
+    }
+    finally {
+        Remove-Item Env:TURKUAZ_CI_SMOKE_MARKER -ErrorAction SilentlyContinue
+        Remove-Item Env:TURKUAZ_CI_SMOKE_HOLD -ErrorAction SilentlyContinue
+        if ($null -ne $runningFixture) {
+            if (!$runningFixture.HasExited) {
+                $runningFixture.Kill()
+                $runningFixture.WaitForExit()
+            }
+            $runningFixture.Dispose()
+        }
+    }
+    Invoke-Installer -Step 'inactive audit succeeds after fixture exit' -Arguments $auditArgs | Out-Null
+    [IO.File]::WriteAllText($orphanRelease, 'untrusted-old-publication', [Text.UTF8Encoding]::new($false))
+    $beforeAudit = Get-ManagedStateFingerprint
+    $audit = Invoke-InstallerExpectFailure -Step 'audit rejects changed inactive publication' -Arguments $auditArgs
+    if (!$audit.Contains('Deployment files do not match') -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Inactive audit did not reject changed bytes without mutation.'
+    }
+    # A locally modified inventory can agree with modified payload bytes.
+    # The independent signed package comparison must still reject them.
+    $inventoryPath = Join-Path (Join-Path (Split-Path -Parent $orphanRoot) 'integrity') '1.1.0.json'
+    $inventoryBytes = [IO.File]::ReadAllBytes($inventoryPath)
+    try {
+        $forged = Get-Content -LiteralPath $inventoryPath -Raw | ConvertFrom-Json
+        $entry = @($forged.files | Where-Object { $_.path -ceq 'release.txt' })
+        if ($entry.Count -ne 1) { throw 'Inactive inventory fixture is missing release.txt.' }
+        $entry[0].sizeBytes = (Get-Item -LiteralPath $orphanRelease).Length
+        $entry[0].sha256 = (Get-FileHash -LiteralPath $orphanRelease -Algorithm SHA256).Hash.ToLowerInvariant()
+        [IO.File]::WriteAllText($inventoryPath, ($forged | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+        $beforeForgedAudit = Get-ManagedStateFingerprint
+        Invoke-Installer -Step 'local audit accepts internally consistent altered inventory' -Arguments $auditArgs | Out-Null
+        $failure = Invoke-InstallerExpectFailure -Step 'signed audit rejects altered inventory and payload' -Arguments $signedAuditArgs
+        if (!$failure.Contains('differs from the verified signed package') -or
+            $beforeForgedAudit -cne (Get-ManagedStateFingerprint)) {
+            throw 'Signed inactive audit did not independently reject modified content.'
+        }
+    }
+    finally {
+        [IO.File]::WriteAllBytes($inventoryPath, $inventoryBytes)
+    }
+    $orphanHash = (Get-FileHash -LiteralPath $orphanRelease -Algorithm SHA256).Hash
+
+    Assert-JournalStorageRejection -Label 'update' -Arguments @(
+        'install-bundle', '--package-id', $script:PackageId,
+        '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--operation', 'update'
+    )
     Invoke-Installer -Step 'update to version 1.1.0 from offline bundle' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,
         '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
         '--target', $script:TargetPath, '--data-root', $script:DataRoot,
         '--operation', 'update'
     ) | Out-Null
+
+    # Simulate interruption after active version switch, before installed-state write.
+    [IO.File]::WriteAllBytes($statePath, $preUpdateState)
+    Write-RecoveryJournal -Operation 1 -Phase 4 -Version '1.1.0'
+    Assert-RecoveryRejection -Label 'reject pre-apply update journal' -Expected 'does not prove a safe update/rollback recovery'
+    Write-RecoveryJournal -Operation 1 -Phase 5 -Version '1.1.0'
+    Invoke-RecoveryCheck -Label 'recover interrupted signed update'
+    $recovered = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+    if ($recovered.Version -cne '1.1.0') { throw 'Update recovery did not persist the active version.' }
+    $journalPath = Join-Path (Join-Path $script:DataRoot 'journal') ($script:PackageId + '.json')
+    if (Test-Path -LiteralPath $journalPath) { throw 'Update recovery left a pending journal.' }
+    Invoke-RecoveryCheck -Label 'repeat update recovery without journal'
 
     $verification = Invoke-Installer -Step 'verify version 1.1.0' -Arguments @(
         'verify', '--package-id', $script:PackageId,
@@ -390,6 +760,76 @@ fn main() {
         throw 'Could not identify the active package directory from verify output.'
     }
     $activeDirectory = $directoryMatch.Groups[1].Value.Trim()
+    if ([IO.Path]::GetFileName($activeDirectory) -notlike 'retry-*' -or
+        (Get-FileHash -LiteralPath $orphanRelease -Algorithm SHA256).Hash -cne $orphanHash) {
+        throw 'Same-version retry selected or modified the inactive publication.'
+    }
+    Write-Host 'PASS: same signed update retried with a fresh verified publication; inactive bytes preserved.'
+    $foreignEntry = Join-Path $orphanRoot 'foreign.txt'
+    [IO.File]::WriteAllText($foreignEntry, 'unmanaged-retention-fixture')
+    $beforePlan = Get-ManagedStateFingerprint
+    $plan = Invoke-Installer -Step 'read-only retention classification' -Arguments @(
+        'retention-plan', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot
+    )
+    foreach ($role in @('active', 'rollback', 'inactive-unverified', 'unknown')) {
+        if ($plan -notmatch "(?m)^role=$role directory=") {
+            throw "Retention plan did not report $role."
+        }
+    }
+    if ($beforePlan -cne (Get-ManagedStateFingerprint)) {
+        throw 'Retention planning modified deployment or installed state.'
+    }
+    Write-RecoveryJournal -Operation 1 -Phase 0 -Version '1.2.0'
+    $journalBeforePlan = (Get-FileHash -LiteralPath $journalPath -Algorithm SHA256).Hash
+    $rejectedPlan = Invoke-InstallerExpectFailure -Step 'retention blocked by pending journal' -Arguments @(
+        'retention-plan', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot
+    )
+    if (!$rejectedPlan.Contains('Pending journal') -or
+        (Get-FileHash -LiteralPath $journalPath -Algorithm SHA256).Hash -cne $journalBeforePlan -or
+        $beforePlan -cne (Get-ManagedStateFingerprint)) {
+        throw 'Retention planning changed pending recovery evidence.'
+    }
+    Invoke-RecoveryCheck -Label 'clear retention test journal'
+
+    # Reserved retention operation records must not be silently cleared even
+    # when active.json and installed state agree. These are synthetic records;
+    # only the test harness removes them after validating refusal.
+    foreach ($phase in @(0, 5, 8, 10)) {
+        Write-RecoveryJournal -Operation 5 -Phase $phase -Version '1.1.0'
+        Assert-RecoveryRejection -Label "retain cleanup evidence phase $phase" -Expected 'Retention cleanup journal requires dedicated recovery'
+        $cleanupJournalHash = (Get-FileHash -LiteralPath $journalPath -Algorithm SHA256).Hash
+        $blocked = Invoke-InstallerExpectFailure -Step "verify blocks pending cleanup phase $phase" -Arguments @(
+            'verify', '--package-id', $script:PackageId,
+            '--target', $script:TargetPath, '--data-root', $script:DataRoot
+        )
+        if (!$blocked.Contains('Retention cleanup journal requires dedicated recovery') -or
+            (Get-FileHash -LiteralPath $journalPath -Algorithm SHA256).Hash -cne $cleanupJournalHash -or
+            $beforePlan -cne (Get-ManagedStateFingerprint)) {
+            throw 'Legacy recovery cleared or changed a retention cleanup record.'
+        }
+        Remove-Item -LiteralPath $journalPath -ErrorAction Stop
+    }
+
+    # A matching deployed version does not authorize clearing integration
+    # intent. Exercise every legacy operation kind without mutating shortcuts.
+    foreach ($operation in @(0, 1, 2, 3, 4)) {
+        Write-RecoveryJournal -Operation $operation -Phase 13 -Version '1.1.0'
+        Assert-RecoveryRejection -Label "retain integration checkpoint operation $operation" -Expected 'Integration checkpoint requires dedicated recovery'
+        $integrationJournalHash = (Get-FileHash -LiteralPath $journalPath -Algorithm SHA256).Hash
+        $blocked = Invoke-InstallerExpectFailure -Step "verify blocks integration operation $operation" -Arguments @(
+            'verify', '--package-id', $script:PackageId,
+            '--target', $script:TargetPath, '--data-root', $script:DataRoot
+        )
+        if (!$blocked.Contains('Integration checkpoint requires dedicated recovery') -or
+            (Get-FileHash -LiteralPath $journalPath -Algorithm SHA256).Hash -cne $integrationJournalHash -or
+            $beforePlan -cne (Get-ManagedStateFingerprint)) {
+            throw 'Legacy recovery changed an integration checkpoint.'
+        }
+        Remove-Item -LiteralPath $journalPath -ErrorAction Stop
+    }
+
     $releasePath = Join-Path $activeDirectory 'release.txt'
     if (!(Test-Path -LiteralPath $releasePath -PathType Leaf)) {
         throw 'The active deployment is missing release.txt.'
@@ -400,6 +840,12 @@ fn main() {
         '--target', $script:TargetPath, '--data-root', $script:DataRoot
     ) | Out-Null
 
+    Assert-JournalStorageRejection -Label 'repair' -Arguments @(
+        'install-bundle', '--package-id', $script:PackageId,
+        '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--operation', 'repair'
+    )
     Invoke-Installer -Step 'repair version 1.1.0 from offline bundle' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,
         '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
@@ -414,6 +860,38 @@ fn main() {
         throw 'Repair did not restore version 1.1.0.'
     }
 
+    $rollbackRelease = Join-Path (Join-Path $orphanRoot '1.0.0') 'release.txt'
+    $rollbackBytes = [IO.File]::ReadAllBytes($rollbackRelease)
+    try {
+        [IO.File]::WriteAllText($rollbackRelease, 'tampered-rollback')
+        $beforeRollback = Get-ManagedStateFingerprint
+        $failure = Invoke-InstallerExpectFailure -Step 'reject tampered rollback publication' -Arguments @(
+            'install-bundle', '--package-id', $script:PackageId,
+            '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
+            '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+            '--operation', 'rollback'
+        )
+        if (!$failure.Contains('Deployment files do not match') -or
+            $beforeRollback -cne (Get-ManagedStateFingerprint)) {
+            throw 'Tampered rollback did not fail closed.'
+        }
+    }
+    finally {
+        [IO.File]::WriteAllBytes($rollbackRelease, $rollbackBytes)
+    }
+    Invoke-RecoveryCheck -Label 'clear rejected rollback record'
+    Assert-StateWriteCompensation -Label 'rollback' -Arguments @(
+        'install-bundle', '--package-id', $script:PackageId,
+        '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--operation', 'rollback'
+    )
+    Assert-JournalStorageRejection -Label 'rollback' -Arguments @(
+        'install-bundle', '--package-id', $script:PackageId,
+        '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--operation', 'rollback'
+    )
     Invoke-Installer -Step 'rollback to version 1.0.0 under signed policy' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,
         '--bundle', $versionTwo.Bundle, '--trust-store', $script:TrustStorePath,
@@ -429,6 +907,16 @@ fn main() {
     }
     Invoke-AppLaunchCheck -Label 'version 1.0.0 after rollback'
 
+    Assert-StateWriteCompensation -Label 'uninstall' -Arguments @(
+        'uninstall', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--confirm-uninstall', 'YES'
+    )
+    Assert-JournalStorageRejection -Label 'uninstall' -Arguments @(
+        'uninstall', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--confirm-uninstall', 'YES'
+    )
     Invoke-Installer -Step 'uninstall managed package' -Arguments @(
         'uninstall', '--package-id', $script:PackageId,
         '--target', $script:TargetPath, '--data-root', $script:DataRoot,
@@ -504,11 +992,21 @@ fn main() {
         throw 'The signed self-extracting setup installed the wrong version.'
     }
     Invoke-AppLaunchCheck -Label 'version 1.1.0 from signed self-extracting setup'
-    Invoke-Installer -Step 'uninstall self-extractor smoke package' -Arguments @(
-        'uninstall', '--package-id', $script:PackageId,
-        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
-        '--confirm-uninstall', 'YES'
-    ) | Out-Null
+    # Simulate interruption immediately after the managed directory was quarantined.
+    $deploymentRoot = Join-Path $script:TargetPath '.turkuaz-installer'
+    $packageRoot = Join-Path $deploymentRoot $script:PackageId
+    $quarantine = Join-Path $deploymentRoot ('.uninstall-' + $script:PackageId)
+    Move-Item -LiteralPath $packageRoot -Destination $quarantine
+    Assert-RecoveryRejection -Label 'reject orphan uninstall quarantine' -Expected 'no recovery journal'
+    Write-RecoveryJournal -Operation 4 -Phase 0 -Version $null
+    Assert-RecoveryRejection -Label 'reject pre-apply uninstall journal' -Expected 'does not authorize quarantine cleanup'
+    Write-RecoveryJournal -Operation 4 -Phase 5 -Version $null
+    Invoke-RecoveryCheck -Label 'recover interrupted signed uninstall'
+    if ((Test-Path -LiteralPath $quarantine) -or (Test-Path -LiteralPath $statePath) -or
+        (Test-Path -LiteralPath $journalPath)) {
+        throw 'Uninstall recovery did not clear quarantine, state and journal.'
+    }
+    Invoke-RecoveryCheck -Label 'repeat uninstall recovery without journal'
     $listOutput = Invoke-Installer -Step 'confirm self-extractor smoke package is uninstalled' -Arguments @(
         'list', '--data-root', $script:DataRoot
     )

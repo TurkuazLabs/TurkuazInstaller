@@ -1,9 +1,31 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/lib.rs
 // Amac: Verified full package'i stage edip versioned deployment ve installed state akisina baglamak
 // Modul - Rust Library
-// Version: 0.3.0
+// Version: 0.3.12
 // Aciklama: Package-scoped lock altinda install/update state gecislerini orkestre eder
 // Bagimli Oldugu Katman: Service
+
+pub mod shortcut_completion;
+#[cfg(windows)]
+mod shortcut_install;
+#[cfg(windows)]
+pub use shortcut_install::VerifiedShortcutSource;
+#[cfg(windows)]
+mod shortcut_maintenance;
+#[cfg(windows)]
+pub use shortcut_maintenance::{
+    ShortcutMaintenanceCheck, ShortcutMaintenanceKind, ShortcutMaintenanceRequest,
+};
+#[cfg(windows)]
+pub mod shortcut_publication;
+#[cfg(windows)]
+mod shortcut_state_commit;
+#[cfg(windows)]
+mod shortcut_uninstall;
+#[cfg(windows)]
+mod shortcut_uninstall_preflight;
+#[cfg(windows)]
+pub use shortcut_uninstall_preflight::UpdatedShortcutRemovalRequest;
 
 use std::{
     error::Error,
@@ -21,7 +43,7 @@ use turkuaz_installer_domain::{
     state::InstalledPackageState,
 };
 use turkuaz_installer_install_state_store::{InstallStateStoreError, JsonInstallStateRepository};
-use turkuaz_installer_operation_context::InstallerOperationContext;
+use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJournalError};
 use turkuaz_installer_operation_journal::JsonOperationJournalRepository;
 use turkuaz_installer_operation_lock::{
     FileOperationLockOptions, OperationLockError, acquire_package_lock,
@@ -35,6 +57,8 @@ use uuid::Uuid;
 pub enum InstallWorkflowError {
     Io(io::Error),
     Lock(OperationLockError),
+    Journal(RequiredJournalError),
+    CommittedJournalCleanup(RequiredJournalError),
     State(InstallStateStoreError),
     Package(PackageEngineError),
     Activation(DeploymentActivationError),
@@ -52,6 +76,7 @@ pub enum InstallWorkflowError {
     PreviousVersionUnavailable,
     ActivationCompensationFailed(String, String),
     UninstallHasPendingOperation,
+    UninstallQuarantineRequiresRecovery,
     RepairHasPendingOperation,
 }
 
@@ -60,6 +85,14 @@ impl fmt::Display for InstallWorkflowError {
         match self {
             Self::Io(error) => write!(formatter, "Install workflow I/O failed: {error}"),
             Self::Lock(error) => write!(formatter, "{error}"),
+            Self::Journal(error) => write!(
+                formatter,
+                "Operation blocked before deployment mutation: {error}"
+            ),
+            Self::CommittedJournalCleanup(error) => write!(
+                formatter,
+                "Operation committed; journal completion failed, recovery required: {error}"
+            ),
             Self::State(error) => write!(formatter, "{error}"),
             Self::Package(error) => write!(formatter, "{error}"),
             Self::Activation(error) => write!(formatter, "{error}"),
@@ -106,6 +139,9 @@ impl fmt::Display for InstallWorkflowError {
             Self::UninstallHasPendingOperation => formatter.write_str(
                 "A journaled operation is pending; recover it before uninstalling this package.",
             ),
+            Self::UninstallQuarantineRequiresRecovery => formatter.write_str(
+                "An uninstall quarantine exists; recover it before starting a new operation.",
+            ),
             Self::RepairHasPendingOperation => formatter.write_str(
                 "A journaled operation is pending; recover it before repairing this package.",
             ),
@@ -118,6 +154,7 @@ impl Error for InstallWorkflowError {
         match self {
             Self::Io(error) => Some(error),
             Self::Lock(error) => Some(error),
+            Self::Journal(error) | Self::CommittedJournalCleanup(error) => Some(error),
             Self::State(error) => Some(error),
             Self::Package(error) => Some(error),
             Self::Activation(error) => Some(error),
@@ -135,6 +172,7 @@ impl Error for InstallWorkflowError {
             | Self::PreviousVersionUnavailable
             | Self::ActivationCompensationFailed(_, _)
             | Self::UninstallHasPendingOperation
+            | Self::UninstallQuarantineRequiresRecovery
             | Self::RepairHasPendingOperation => None,
         }
     }
@@ -188,6 +226,21 @@ impl InstallWorkflow {
         Self { options }
     }
 
+    fn require_no_uninstall_quarantine(
+        &self,
+        package_id: &turkuaz_installer_domain::package_id::PackageId,
+    ) -> Result<(), InstallWorkflowError> {
+        if self
+            .options
+            .deployment
+            .has_uninstall_quarantine(package_id)
+            .map_err(InstallWorkflowError::Activation)?
+        {
+            return Err(InstallWorkflowError::UninstallQuarantineRequiresRecovery);
+        }
+        Ok(())
+    }
+
     /// @dev-id TIZ-WORKFLOW-INSTALL-010
     /// @purpose Apply a verified full package for a first install or forward update.
     /// @reason Package verification, extraction, activation, and installed-state writes must share one serialized operation boundary.
@@ -236,6 +289,17 @@ impl InstallWorkflow {
         let package_id = release.package_id().clone();
         let _lock_lease = acquire_package_lock(&self.options.lock, &package_id)
             .map_err(InstallWorkflowError::Lock)?;
+        self.require_no_uninstall_quarantine(&package_id)?;
+        if self
+            .options
+            .state
+            .get_shortcut_removal_anchor(&package_id)
+            .await
+            .map_err(InstallWorkflowError::State)?
+            .is_some()
+        {
+            return Err(InstallWorkflowError::UninstallHasPendingOperation);
+        }
         let previous_state = self
             .options
             .state
@@ -263,6 +327,9 @@ impl InstallWorkflow {
                 return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
             }
             (InstallerOperationType::Update, Some(state), Some(active)) => {
+                if state.shortcut_evidence().is_some() {
+                    return Err(InstallWorkflowError::UnsupportedWindowsIntegrations);
+                }
                 if state.version() != active.version() {
                     return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
                 }
@@ -280,16 +347,23 @@ impl InstallWorkflow {
             _ => return Err(InstallWorkflowError::UnsupportedOperation),
         }
 
-        let mut context = InstallerOperationContext::start(
+        let mut context = InstallerOperationContext::start_required(
             package_id.clone(),
             operation,
             Some(release.version().to_string()),
             target_path.to_owned(),
             self.options.journal.clone(),
         )
-        .await;
-        context.set_phase(InstallerOperationPhase::Verifying).await;
-        context.set_phase(InstallerOperationPhase::Staging).await;
+        .await
+        .map_err(InstallWorkflowError::Journal)?;
+        context
+            .checkpoint_required(InstallerOperationPhase::Verifying)
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
+        context
+            .checkpoint_required(InstallerOperationPhase::Staging)
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
 
         let stage_directory =
             self.options
@@ -304,7 +378,13 @@ impl InstallWorkflow {
                 }
             };
 
-        context.set_phase(InstallerOperationPhase::Applying).await;
+        if let Err(error) = context
+            .checkpoint_required(InstallerOperationPhase::Applying)
+            .await
+        {
+            let _ = fs::remove_dir_all(&stage_directory);
+            return Err(InstallWorkflowError::Journal(error));
+        }
         let active = match self.options.deployment.publish_and_activate(stage) {
             Ok(active) => active,
             Err(error) => {
@@ -328,8 +408,7 @@ impl InstallWorkflow {
                 Some(previous) => self
                     .options
                     .deployment
-                    .activate_existing(&package_id, previous.version())
-                    .map(|_| ()),
+                    .restore_active_snapshot(&active, previous),
                 None => self
                     .options
                     .deployment
@@ -347,7 +426,10 @@ impl InstallWorkflow {
         }
 
         let _ = fs::remove_dir_all(&stage_directory);
-        context.complete().await;
+        context
+            .complete_required()
+            .await
+            .map_err(InstallWorkflowError::CommittedJournalCleanup)?;
         Ok(active)
     }
 
@@ -391,6 +473,7 @@ impl InstallWorkflow {
         let package_id = release.package_id().clone();
         let _lock_lease = acquire_package_lock(&self.options.lock, &package_id)
             .map_err(InstallWorkflowError::Lock)?;
+        self.require_no_uninstall_quarantine(&package_id)?;
         let installed = self
             .options
             .state
@@ -398,6 +481,9 @@ impl InstallWorkflow {
             .await
             .map_err(InstallWorkflowError::State)?
             .ok_or(InstallWorkflowError::NotInstalled)?;
+        if installed.shortcut_evidence().is_some() {
+            return Err(InstallWorkflowError::UnsupportedWindowsIntegrations);
+        }
         if !installed.target_path().eq_ignore_ascii_case(target_path) {
             return Err(InstallWorkflowError::TargetPathChanged);
         }
@@ -424,16 +510,23 @@ impl InstallWorkflow {
             }
         }
 
-        let mut context = InstallerOperationContext::start(
+        let mut context = InstallerOperationContext::start_required(
             package_id.clone(),
             InstallerOperationType::Repair,
             Some(release.version().to_string()),
             target_path.to_owned(),
             self.options.journal.clone(),
         )
-        .await;
-        context.set_phase(InstallerOperationPhase::Verifying).await;
-        context.set_phase(InstallerOperationPhase::Staging).await;
+        .await
+        .map_err(InstallWorkflowError::Journal)?;
+        context
+            .checkpoint_required(InstallerOperationPhase::Verifying)
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
+        context
+            .checkpoint_required(InstallerOperationPhase::Staging)
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
         let stage_directory = self.options.staging_root.join(format!(
             "{}-repair-{}",
             package_id.as_str(),
@@ -448,7 +541,13 @@ impl InstallWorkflow {
                 }
             };
 
-        context.set_phase(InstallerOperationPhase::Applying).await;
+        if let Err(error) = context
+            .checkpoint_required(InstallerOperationPhase::Applying)
+            .await
+        {
+            let _ = fs::remove_dir_all(&stage_directory);
+            return Err(InstallWorkflowError::Journal(error));
+        }
         let repaired = match self.options.deployment.repair_current(stage) {
             Ok(active) => active,
             Err(error) => {
@@ -458,7 +557,10 @@ impl InstallWorkflow {
             }
         };
         let _ = fs::remove_dir_all(&stage_directory);
-        context.complete().await;
+        context
+            .complete_required()
+            .await
+            .map_err(InstallWorkflowError::CommittedJournalCleanup)?;
         Ok(repaired)
     }
 
@@ -482,6 +584,7 @@ impl InstallWorkflow {
 
         let _lock_lease = acquire_package_lock(&self.options.lock, package_id)
             .map_err(InstallWorkflowError::Lock)?;
+        self.require_no_uninstall_quarantine(package_id)?;
         let installed = self
             .options
             .state
@@ -489,6 +592,9 @@ impl InstallWorkflow {
             .await
             .map_err(InstallWorkflowError::State)?
             .ok_or(InstallWorkflowError::NotInstalled)?;
+        if installed.shortcut_evidence().is_some() {
+            return Err(InstallWorkflowError::UnsupportedWindowsIntegrations);
+        }
         if !installed.target_path().eq_ignore_ascii_case(target_path) {
             return Err(InstallWorkflowError::TargetPathChanged);
         }
@@ -511,15 +617,19 @@ impl InstallWorkflow {
             }
         }
 
-        let mut context = InstallerOperationContext::start(
+        let mut context = InstallerOperationContext::start_required(
             package_id.clone(),
             InstallerOperationType::Uninstall,
             None,
             target_path.to_owned(),
             self.options.journal.clone(),
         )
-        .await;
-        context.set_phase(InstallerOperationPhase::Applying).await;
+        .await
+        .map_err(InstallWorkflowError::Journal)?;
+        context
+            .checkpoint_required(InstallerOperationPhase::Applying)
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
         if let Err(error) = self
             .options
             .deployment
@@ -548,7 +658,10 @@ impl InstallWorkflow {
             context.fail(&error.to_string()).await;
             return Err(InstallWorkflowError::Activation(error));
         }
-        context.complete().await;
+        context
+            .complete_required()
+            .await
+            .map_err(InstallWorkflowError::CommittedJournalCleanup)?;
         Ok(())
     }
 
@@ -564,6 +677,7 @@ impl InstallWorkflow {
         let package_id = current_release.package_id().clone();
         let _lock_lease = acquire_package_lock(&self.options.lock, &package_id)
             .map_err(InstallWorkflowError::Lock)?;
+        self.require_no_uninstall_quarantine(&package_id)?;
         let current_state = self
             .options
             .state
@@ -578,6 +692,9 @@ impl InstallWorkflow {
             .map_err(InstallWorkflowError::Activation)?
             .ok_or(InstallWorkflowError::ActiveAndInstalledStateMismatch)?;
 
+        if current_state.shortcut_evidence().is_some() {
+            return Err(InstallWorkflowError::UnsupportedWindowsIntegrations);
+        }
         if current_state.version() != current_active.version() {
             return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
         }
@@ -592,15 +709,19 @@ impl InstallWorkflow {
             .cloned()
             .ok_or(InstallWorkflowError::PreviousVersionUnavailable)?;
 
-        let mut context = InstallerOperationContext::start(
+        let mut context = InstallerOperationContext::start_required(
             package_id.clone(),
             InstallerOperationType::Rollback,
             Some(previous_version.to_string()),
             current_state.target_path().to_owned(),
             self.options.journal.clone(),
         )
-        .await;
-        context.set_phase(InstallerOperationPhase::Applying).await;
+        .await
+        .map_err(InstallWorkflowError::Journal)?;
+        context
+            .checkpoint_required(InstallerOperationPhase::Applying)
+            .await
+            .map_err(InstallWorkflowError::Journal)?;
         let active = match self
             .options
             .deployment
@@ -626,7 +747,7 @@ impl InstallWorkflow {
             let compensation = self
                 .options
                 .deployment
-                .activate_existing(&package_id, current_active.version());
+                .restore_active_snapshot(&active, &current_active);
             context.fail(&state_error.to_string()).await;
             if let Err(activation_error) = compensation {
                 return Err(InstallWorkflowError::ActivationCompensationFailed(
@@ -637,7 +758,10 @@ impl InstallWorkflow {
             return Err(InstallWorkflowError::State(state_error));
         }
 
-        context.complete().await;
+        context
+            .complete_required()
+            .await
+            .map_err(InstallWorkflowError::CommittedJournalCleanup)?;
         Ok(active)
     }
 }

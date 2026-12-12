@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/lib.rs
 // Amac: Verified Turkuaz package archive'larini uygulamadan once guvenli staging alanina cikarmak
 // Modul - Rust Library
-// Version: 1.0.10
+// Version: 1.0.26
 // Aciklama: ZIP-slip, Windows path collision, symlink, duplicate entry ve archive bomb sinirlarini uygular
 // Bagimli Oldugu Katman: Service | Tool
 
@@ -9,14 +9,18 @@ mod builder;
 mod clamav_adapter;
 mod cloudmersive_adapter;
 mod format;
+mod integration_preflight;
 mod local_install_receipt;
 mod malware_scan;
 mod package_scan;
 mod setup_bundle;
 mod setup_executable;
 mod setup_theme;
+mod shortcut_receipt;
 mod turkuaz_av_adapter;
 mod unsigned_setup;
+#[cfg(windows)]
+mod windows_shortcut_folders;
 mod wizard_config;
 
 pub use builder::{PackageBuildError, build_full_package, build_full_package_with_entry_point};
@@ -24,7 +28,19 @@ pub use clamav_adapter::ClamAvScanner;
 pub use cloudmersive_adapter::{
     CLOUDMERSIVE_KEY_ENV, CloudmersiveScanner, MAX_CLOUD_SCAN_FILE_BYTES,
 };
-pub use local_install_receipt::{LocalUninstallSummary, uninstall_local_install};
+pub use integration_preflight::{IntegrationTargetEvidence, inspect_integration_targets};
+#[cfg(windows)]
+pub use integration_preflight::{PinnedIntegrationTarget, pin_published_integration_target};
+pub use local_install_receipt::{
+    LOCAL_INSTALL_RECEIPT_FILE_NAME, LOCAL_INSTALL_RUNNING_APPLICATION_ERROR,
+    LocalUninstallSummary, uninstall_local_install,
+};
+#[cfg(windows)]
+pub use local_install_receipt::{
+    PinnedWindowsRetention, capture_verified_windows_file_identities,
+    pin_verified_windows_retention, preflight_verified_windows_files,
+    refuse_running_binary_resources, running_resource,
+};
 pub use malware_scan::{
     MalwareScanner, ScanGateError, ScanPhase, ScanSummary, ScanVerdict, scan_directory,
 };
@@ -41,6 +57,17 @@ pub use setup_theme::{
     MAXIMUM_SETUP_THEME_BYTES, SetupThemeConfig, SetupThemeError, SetupThemePalette,
     SetupThemePreset,
 };
+#[cfg(windows)]
+pub use shortcut_receipt::{
+    PinnedShortcutObservation, PinnedShortcutReceipt, PreparedShortcutReceiptRemoval,
+    PreparedShortcutRemoval, pin_bound_shortcut_receipt, pin_shortcut_observation,
+    prepare_bound_shortcut_receipt_removal, prepare_recorded_shortcut_removal,
+    publish_initial_shortcut_receipt, publish_staged_shortcut, replace_bound_shortcut_receipt,
+};
+pub use shortcut_receipt::{
+    RecordedShortcut, ShortcutObservation, ShortcutReceipt, ShortcutReceiptError, ShortcutStatus,
+    classify_shortcut,
+};
 pub use turkuaz_av_adapter::{NoMatchPolicy, TurkuazAvScanner};
 pub use unsigned_setup::{
     LocalInstallPhase, UnsignedLocalIdentity, create_unsigned_local_setup,
@@ -48,6 +75,11 @@ pub use unsigned_setup::{
     has_unsigned_local_setup, install_unsigned_local_setup, install_unsigned_local_setup_scanned,
     install_unsigned_local_setup_with_progress, install_unsigned_local_setup_with_replacement,
     read_unsigned_local_wizard_config, unsigned_local_identity,
+};
+#[cfg(windows)]
+pub use windows_shortcut_folders::{
+    PinnedShortcutFolder, current_user_sid_sha256, pin_current_user_shortcut,
+    pin_current_user_shortcut_folder, pin_shortcut_folder, resolve_current_user_shortcut_folder,
 };
 pub use wizard_config::{MAX_WIZARD_CONFIG_BYTES, WizardConfig, WizardPageId, WizardPageSettings};
 
@@ -379,9 +411,9 @@ fn extract_archive_contents(
     }
     validate_entry_conflicts(&entry_kinds)?;
     if let Some(entry_point) = entry_point.as_deref() {
-        if !entry_kinds
+        if entry_kinds
             .get(&entry_point.to_lowercase())
-            .is_some_and(|is_directory| !*is_directory)
+            .is_none_or(|is_directory| *is_directory)
         {
             return Err(PackageEngineError::InvalidPackage(
                 "package entry point must name a regular payload file",

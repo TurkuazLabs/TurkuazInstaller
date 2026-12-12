@@ -2877,9 +2877,10 @@ dependencies = [
 
 [[package]]
 name = "turkuaz-installer-cli"
-version = "0.2.20"
+version = "0.2.24"
 dependencies = [
  "eframe",
+ "raw-window-handle",
  "reqwest",
  "rfd",
  "serde",
@@ -2896,10 +2897,12 @@ dependencies = [
  "turkuaz-installer-manifest-pipeline",
  "turkuaz-installer-manifest-trust-store",
  "turkuaz-installer-metadata",
+ "turkuaz-installer-operation-context",
  "turkuaz-installer-operation-journal",
  "turkuaz-installer-operation-lock",
  "turkuaz-installer-package-engine",
  "url",
+ "uuid",
  "windows",
 ]
 
@@ -3000,6 +3003,7 @@ name = "turkuaz-installer-operation-context"
 version = "0.1.0"
 dependencies = [
  "time",
+ "tokio",
  "turkuaz-installer-domain",
  "turkuaz-installer-operation-journal",
  "uuid",
@@ -3011,10 +3015,12 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2",
  "time",
  "tokio",
  "turkuaz-installer-domain",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3037,6 +3043,7 @@ dependencies = [
  "turkuaz-installer-artifact-validation",
  "turkuaz-installer-domain",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

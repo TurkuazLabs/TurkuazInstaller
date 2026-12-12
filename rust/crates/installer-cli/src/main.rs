@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.29
+// Version: 0.2.48
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -61,6 +61,9 @@ mod setup_authoring_gui;
 #[cfg(all(windows, feature = "setup-authoring-gui"))]
 mod unsigned_local_gui;
 
+#[cfg(any(test, all(windows, feature = "setup-authoring-gui")))]
+mod setup_window_layout;
+
 #[cfg(all(windows, feature = "setup-authoring-gui"))]
 mod windows_elevation;
 
@@ -80,6 +83,12 @@ mod windows_owned_browser_cleanup;
 mod windows_local_uninstall_gui;
 
 #[cfg(all(windows, feature = "setup-authoring-gui"))]
+mod windows_uninstaller_cleanup;
+
+#[cfg(all(windows, feature = "setup-authoring-gui"))]
+mod windows_cleanup_process;
+
+#[cfg(all(windows, feature = "setup-authoring-gui"))]
 mod windows_shortcuts;
 
 #[cfg(all(windows, feature = "setup-authoring-gui"))]
@@ -90,7 +99,9 @@ use turkuaz_installer_package_engine::has_unsigned_local_setup;
 
 #[tokio::main]
 async fn main() {
-    if let Err(error) = run().await {
+    // Keep the large command-dispatch future off the comparatively small
+    // Windows main-thread stack, including unoptimized test binaries.
+    if let Err(error) = Box::pin(run()).await {
         eprintln!("Turkuaz Installer failed: {error}");
         process::exit(1);
     }
@@ -206,7 +217,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
         return build_package_command();
     }
     if std::env::args().nth(1).as_deref() == Some("verify") {
-        return verify_command().await;
+        return verify_command(false).await;
+    }
+    if std::env::args().nth(1).as_deref() == Some("retention-plan") {
+        return verify_command(true).await;
     }
     if std::env::args().nth(1).as_deref() == Some("list") {
         return list_command().await;
@@ -1324,7 +1338,15 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
     )?);
     let installed = state.get(&package_id).await?;
     let active = deployment.current(&package_id)?;
+    let has_quarantine = deployment.has_uninstall_quarantine(&package_id)?;
     let Some(entry) = journal.get(&package_id).await? else {
+        if has_quarantine {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Uninstall quarantine has no recovery journal. Manual recovery is required.",
+            )
+            .into());
+        }
         match (installed.as_ref(), active.as_ref()) {
             (None, None) => println!("No installed package or pending operation."),
             (Some(installed), Some(active))
@@ -1363,6 +1385,73 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
         .into());
     }
 
+    // A consistent active version is not evidence that an interrupted
+    // retention cleanup completed. Never clear or replay this journal through
+    // the legacy install/update/repair/uninstall recovery paths.
+    if entry.operation == InstallerOperationType::RetentionCleanup {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Retention cleanup journal requires dedicated recovery. No files or state were changed.",
+        )
+        .into());
+    }
+
+    // Matching installed and active versions do not prove that a shortcut
+    // or registry operation finished. Preserve the reserved checkpoint.
+    if entry.phase == InstallerOperationPhase::ApplyingIntegrations {
+        let detail = match entry.shortcut_plan.as_ref() {
+            Some(plan) => format!(
+                " Recorded shortcut outcomes: {}/{}; pending intent: {}; receipt checkpoint: {}.",
+                plan.outcomes().len(),
+                plan.actions().len(),
+                plan.pending(),
+                plan.receipt_sha256().is_some()
+            ),
+            None => match entry.shortcut_removal_plan.as_ref() {
+                Some(plan) => format!(
+                    " Confirmed removal steps: {}/{}; pending intent: {}.",
+                    plan.confirmed_steps(),
+                    plan.items().len() + 4,
+                    plan.pending()
+                ),
+                None => match entry.shortcut_maintenance_plan.as_ref() {
+                    Some(plan) => format!(
+                        " Confirmed maintenance steps: {}; pending intent: {}.",
+                        plan.confirmed_steps(),
+                        plan.pending()
+                    ),
+                    None => " No typed shortcut plan is available.".to_owned(),
+                },
+            },
+        };
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "Integration checkpoint requires dedicated recovery. No files or state were changed.{detail}"
+            ),
+        )
+        .into());
+    }
+
+    if installed
+        .as_ref()
+        .is_some_and(|state| state.shortcut_evidence().is_some())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Recorded shortcut installation requires dedicated recovery. No files or state were changed.",
+        )
+        .into());
+    }
+
+    if has_quarantine && entry.operation != InstallerOperationType::Uninstall {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Uninstall quarantine conflicts with the operation journal. No files or state were changed.",
+        )
+        .into());
+    }
+
     if entry.operation == InstallerOperationType::Repair {
         match (installed.as_ref(), active.as_ref()) {
             (Some(installed), Some(active))
@@ -1388,7 +1477,20 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
     }
 
     if entry.operation == InstallerOperationType::Uninstall {
-        let has_quarantine = deployment.has_uninstall_quarantine(&package_id)?;
+        if has_quarantine
+            && !matches!(
+                entry.phase,
+                InstallerOperationPhase::Applying
+                    | InstallerOperationPhase::SavingState
+                    | InstallerOperationPhase::Failed
+            )
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Uninstall journal phase does not authorize quarantine cleanup. No files or state were changed.",
+            )
+            .into());
+        }
         match (installed.as_ref(), active.as_ref(), has_quarantine) {
             (Some(installed), Some(active), false)
                 if installed.version() == active.version()
@@ -1846,13 +1948,23 @@ async fn list_command() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-async fn verify_command() -> Result<(), Box<dyn Error>> {
+async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(2).peekable();
     if arguments
         .peek()
         .is_some_and(|argument| matches!(argument.as_str(), "--help" | "-h"))
     {
-        println!("Usage: turkuaz-installer verify --package-id ID --target DIR --data-root DIR");
+        let command = if retention_only {
+            "retention-plan"
+        } else {
+            "verify"
+        };
+        println!("Usage: turkuaz-installer {command} --package-id ID --target DIR --data-root DIR");
+        if retention_only {
+            println!("Optional: --audit-key DIRECTORY_KEY --audit-version SEMVER");
+            println!("Signed audit: --audit-bundle FILE.tzsetup --audit-trust-store POLICY.yaml");
+            println!("Read-only cleanup preview: --preview-cleanup YES (requires signed audit)");
+        }
         return Ok(());
     }
 
@@ -1876,7 +1988,20 @@ async fn verify_command() -> Result<(), Box<dyn Error>> {
             .into());
         }
     }
-    let allowed = ["package-id", "target", "data-root"];
+    let allowed: &[&str] = if retention_only {
+        &[
+            "package-id",
+            "target",
+            "data-root",
+            "audit-key",
+            "audit-version",
+            "audit-bundle",
+            "audit-trust-store",
+            "preview-cleanup",
+        ]
+    } else {
+        &["package-id", "target", "data-root"]
+    };
     if values.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1885,14 +2010,61 @@ async fn verify_command() -> Result<(), Box<dyn Error>> {
         .into());
     }
 
+    let audit = match (values.get("audit-key"), values.get("audit-version")) {
+        (Some(key), Some(version)) => Some((key, SemanticVersion::parse(version)?)),
+        (None, None) => None,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Retention audit requires both --audit-key and --audit-version.",
+            )
+            .into());
+        }
+    };
+    let signed_audit = match (values.get("audit-bundle"), values.get("audit-trust-store")) {
+        (Some(bundle), Some(trust)) if audit.is_some() => Some((bundle, trust)),
+        (None, None) => None,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Signed audit requires audit key, version, bundle and trust store.",
+            )
+            .into());
+        }
+    };
+    let preview_cleanup = match values.get("preview-cleanup").map(String::as_str) {
+        None => false,
+        Some("YES") if signed_audit.is_some() => true,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Cleanup preview requires --preview-cleanup YES and signed audit options.",
+            )
+            .into());
+        }
+    };
     let package_id = PackageId::parse(required(&values, "package-id")?)?;
     let target_directory = absolute_path(Path::new(required(&values, "target")?.trim()))?;
     let target_argument = target_directory.to_string_lossy().into_owned();
     let data_root = absolute_path(Path::new(required(&values, "data-root")?))?;
-    recover_pending_journal(&package_id, &target_directory, &data_root).await?;
+    if !retention_only {
+        recover_pending_journal(&package_id, &target_directory, &data_root).await?;
+    }
     let lock = FileOperationLockOptions::new(data_root.join("locks"))?;
     let _lock_lease = turkuaz_installer_operation_lock::acquire_package_lock(&lock, &package_id)
         .map_err(|_| io::Error::other("Could not acquire package operation lock."))?;
+
+    if retention_only {
+        let journal = JsonOperationJournalRepository::new(
+            JsonOperationJournalRepositoryOptions::new(data_root.join("journal"))?,
+        );
+        if journal.get(&package_id).await?.is_some() {
+            return Err(io::Error::other(
+                "Pending journal requires explicit recovery before retention planning.",
+            )
+            .into());
+        }
+    }
 
     let state = JsonInstallStateRepository::new(JsonInstallStateRepositoryOptions::new(
         data_root.join("state"),
@@ -1944,6 +2116,163 @@ async fn verify_command() -> Result<(), Box<dyn Error>> {
         .into());
     }
 
+    if retention_only {
+        if let Some((key, version)) = audit {
+            let count = if let Some((bundle, trust)) = signed_audit {
+                let bundle_path = absolute_path(Path::new(bundle))?;
+                let trust_path = absolute_path(Path::new(trust))?;
+                let nonce = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_nanos();
+                let extraction =
+                    data_root.join(format!(".retention-audit-{}-{nonce}", process::id()));
+                let files = tokio::task::spawn_blocking(move || {
+                    extract_setup_bundle(bundle_path, extraction)
+                })
+                .await??;
+                let _guard = SetupBundleExtractionGuard(files.root().to_path_buf());
+                let manifest = std::fs::read(files.manifest_path())?;
+                let signature = std::fs::read(files.signature_path())?;
+                // Hash exactly the trust bytes used by this audit, not a second
+                // independent read of the operator-supplied policy file.
+                let (policy_bytes, _) = read_bounded_local_file(&trust_path, 1024 * 1024)?;
+                let policy_snapshot = files.root().join("audit-policy.yaml");
+                std::fs::write(&policy_snapshot, &policy_bytes)?;
+                let trust_store = YamlManifestTrustPolicyRepository::new(policy_snapshot)?;
+                let release = read_verified_release(
+                    &mut std::io::Cursor::new(manifest.as_slice()),
+                    &mut std::io::Cursor::new(signature.as_slice()),
+                    Some(manifest.len() as u64),
+                    Some(signature.len() as u64),
+                    &package_id,
+                    &trust_store,
+                )
+                .await?;
+                if release.version() != &version {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Signed audit bundle version does not match the requested version.",
+                    )
+                    .into());
+                }
+                let artifact =
+                    verify_staged_artifact(files.artifact_path(), release.artifact()).await?;
+                let stage = turkuaz_installer_package_engine::stage_full_package(
+                    artifact,
+                    &release,
+                    files.root().join("audit-payload"),
+                    PackageExtractionLimits::default(),
+                )
+                .await?;
+                let mut audited = deployment.audit_inactive_signed_pinned(key, &stage)?;
+                let count = audited.files.len();
+                if preview_cleanup {
+                    use turkuaz_installer_operation_journal::{
+                        RetentionCleanupPlan, RetentionFile, RetentionIdentity,
+                    };
+                    let windows_active_identity =
+                        audited.pin_protected_directory(report.active().directory())?;
+                    let windows_rollback_identity = match report.active().previous_directory() {
+                        Some(directory) => audited.pin_protected_directory(directory)?,
+                        None => None,
+                    };
+                    let current = deployment.current(&package_id)?;
+                    if current.as_ref() != Some(report.active()) {
+                        return Err(io::Error::other(
+                            "Protected deployment changed during cleanup preview.",
+                        )
+                        .into());
+                    }
+                    let active_key = report
+                        .active()
+                        .directory()
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or_else(|| io::Error::other("Invalid active directory key"))?
+                        .to_owned();
+                    let rollback_key = report
+                        .active()
+                        .previous_directory()
+                        .map(|directory| {
+                            directory
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .map(str::to_owned)
+                                .ok_or_else(|| io::Error::other("Invalid rollback directory key"))
+                        })
+                        .transpose()?;
+                    let files: Vec<_> = audited
+                        .files
+                        .iter()
+                        .map(|file| RetentionFile {
+                            path: file.path.clone(),
+                            size_bytes: file.size_bytes,
+                            sha256: file.sha256.clone(),
+                            windows_file_identity: file.windows_file_identity.clone(),
+                        })
+                        .collect();
+                    let inventory_sha256 = RetentionCleanupPlan::inventory_sha256(&files)?;
+                    let plan = RetentionCleanupPlan::new(
+                        RetentionIdentity {
+                            directory_key: key.clone(),
+                            windows_root_identity: audited.windows_root_identity.clone(),
+                            active_key,
+                            windows_active_identity,
+                            rollback_key,
+                            windows_rollback_identity,
+                            artifact_sha256: release.artifact().digest().to_string(),
+                            trust_policy_sha256: format!("{:x}", Sha256::digest(&policy_bytes)),
+                            inventory_sha256,
+                        },
+                        files,
+                    )?;
+                    let encoded = serde_json::to_vec(&plan)?;
+                    if encoded.len() > 900 * 1024 {
+                        return Err(
+                            io::Error::other("Cleanup preview exceeds plan size limit.").into()
+                        );
+                    }
+                    println!(
+                        "Cleanup preview: files={} plan-sha256={:x}",
+                        plan.files().len(),
+                        Sha256::digest(&encoded)
+                    );
+                    println!("Preview only; no cleanup journal or deletion was created.");
+                }
+                // The audit result owns the verified handles until this point.
+                drop(audited);
+                println!("Inactive publication matches verified signed package.");
+                if cfg!(windows) {
+                    println!(
+                        "Windows handle preflight: verified DELETE access, no deletion performed."
+                    );
+                }
+                count
+            } else {
+                deployment.audit_inactive_publication(&package_id, key, &version)?
+            };
+            println!(
+                "Inactive publication matches local inventory: key={key} version={version} files={count}"
+            );
+            if cfg!(windows) {
+                println!("Running binary check: no use reported at query time.");
+            } else {
+                println!("Running binary check: unavailable on this platform.");
+            }
+            println!("Read-only audit; no deletion authority granted.");
+            return Ok(());
+        }
+        for entry in deployment.retention_plan(&package_id)? {
+            println!(
+                "role={} directory={:?}",
+                entry.role.as_str(),
+                entry.directory
+            );
+        }
+        println!("Read-only retention plan; no deployment files were deleted.");
+        return Ok(());
+    }
+
     println!(
         "Deployment files match the recorded inventory: package={} version={} files={} directory={}",
         package_id,
@@ -1963,7 +2292,7 @@ fn parse_arguments() -> Result<(InstallerOperationType, HashMap<String, String>)
         Some("rollback") => InstallerOperationType::Rollback,
         Some("--help" | "-h") => {
             println!(
-                "Usage:\n  turkuaz-installer <install|update|repair|rollback> --package-id ID --manifest-url HTTPS_URL --signature-url HTTPS_URL --trust-store FILE --target DIR --data-root DIR\n  turkuaz-installer verify --package-id ID --target DIR --data-root DIR\n  turkuaz-installer list --data-root DIR\n  turkuaz-installer launch --package-id ID --target DIR --data-root DIR --executable RELATIVE_PATH [-- APP_ARGS...]\n  turkuaz-installer recover --package-id ID --target DIR --data-root DIR\n  turkuaz-installer uninstall --package-id ID --target DIR --data-root DIR --confirm-uninstall YES\n  turkuaz-installer build-package --package-id ID --version SEMVER --source DIR --output FILE.tzpkg\n  turkuaz-installer build-setup-bundle --package-id ID --manifest FILE --signature FILE --trust-store FILE --package FILE.tzpkg --output FILE.tzsetup [--theme PRESET | --theme-config FILE.json]\n  turkuaz-installer build-self-extracting-setup --stub FILE.exe --bundle FILE.tzsetup --output FILE.exe\n  turkuaz-installer build-web-setup --stub GUI.exe --package-id ID --manifest-url HTTPS_URL --signature-url HTTPS_URL --trust-store FILE --target DIR --output WebSetup.exe [--theme-config FILE.json]\n  turkuaz-installer web-setup-info --file WebSetup.exe\n  TurkuazSetup.exe install-self --package-id ID --trust-store FILE --target DIR --data-root DIR --operation install|update|repair|rollback\n  turkuaz-installer install-bundle --package-id ID --bundle FILE.tzsetup --trust-store FILE --target DIR --data-root DIR --operation install|update|repair|rollback\n  turkuaz-installer describe-package --package-id ID --version SEMVER --channel stable|beta --package FILE.tzpkg --uri HTTPS_URL --target TARGET --output MANIFEST.yaml\n  turkuaz-installer check-release-source --package-id ID --manifest-url HTTPS_URL --signature-url HTTPS_URL --trust-store POLICY.yaml\n  turkuaz-installer build-native-setup --stub STUDIO.exe --package FILE.tzpkg --output SETUP.exe\n  TurkuazSetup.exe install-local-self --target NEW_DIRECTORY\n  turkuaz-installer uninstall-local --package-id ID --target DIR --confirm-uninstall YES\n  turkuaz-installer --version"
+                "Usage:\n  turkuaz-installer <install|update|repair|rollback> --package-id ID --manifest-url HTTPS_URL --signature-url HTTPS_URL --trust-store FILE --target DIR --data-root DIR\n  turkuaz-installer verify --package-id ID --target DIR --data-root DIR\n  turkuaz-installer retention-plan --package-id ID --target DIR --data-root DIR [--audit-key KEY --audit-version SEMVER]\n  turkuaz-installer list --data-root DIR\n  turkuaz-installer launch --package-id ID --target DIR --data-root DIR --executable RELATIVE_PATH [-- APP_ARGS...]\n  turkuaz-installer recover --package-id ID --target DIR --data-root DIR\n  turkuaz-installer uninstall --package-id ID --target DIR --data-root DIR --confirm-uninstall YES\n  turkuaz-installer build-package --package-id ID --version SEMVER --source DIR --output FILE.tzpkg\n  turkuaz-installer build-setup-bundle --package-id ID --manifest FILE --signature FILE --trust-store FILE --package FILE.tzpkg --output FILE.tzsetup [--theme PRESET | --theme-config FILE.json]\n  turkuaz-installer build-self-extracting-setup --stub FILE.exe --bundle FILE.tzsetup --output FILE.exe\n  turkuaz-installer build-web-setup --stub GUI.exe --package-id ID --manifest-url HTTPS_URL --signature-url HTTPS_URL --trust-store FILE --target DIR --output WebSetup.exe [--theme-config FILE.json]\n  turkuaz-installer web-setup-info --file WebSetup.exe\n  TurkuazSetup.exe install-self --package-id ID --trust-store FILE --target DIR --data-root DIR --operation install|update|repair|rollback\n  turkuaz-installer install-bundle --package-id ID --bundle FILE.tzsetup --trust-store FILE --target DIR --data-root DIR --operation install|update|repair|rollback\n  turkuaz-installer describe-package --package-id ID --version SEMVER --channel stable|beta --package FILE.tzpkg --uri HTTPS_URL --target TARGET --output MANIFEST.yaml\n  turkuaz-installer check-release-source --package-id ID --manifest-url HTTPS_URL --signature-url HTTPS_URL --trust-store POLICY.yaml\n  turkuaz-installer build-native-setup --stub STUDIO.exe --package FILE.tzpkg --output SETUP.exe\n  TurkuazSetup.exe install-local-self --target NEW_DIRECTORY\n  turkuaz-installer uninstall-local --package-id ID --target DIR --confirm-uninstall YES\n  turkuaz-installer --version"
             );
             process::exit(0);
         }

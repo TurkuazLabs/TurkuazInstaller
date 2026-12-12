@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/lib.rs
 // Amac: Kurulum payload'ini immutable surum dizinine yayinlayip etkin surumu atomik secmek
 // Modul - Rust Library
-// Version: 0.3.0
+// Version: 0.3.9
 // Aciklama: Yeni deployment hazirlanirken etkin surum isaretcisini korur
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -17,7 +17,13 @@ use turkuaz_installer_package_engine::PackageStage;
 use uuid::Uuid;
 
 mod integrity;
-pub use integrity::DeploymentIntegrityReport;
+pub use integrity::{
+    AuditedRetentionFile, AuditedRetentionPublication, DeploymentIntegrityReport, InventoryEntry,
+};
+mod maintenance;
+pub use maintenance::PreparedMaintenancePublication;
+mod retention;
+pub use retention::{RetentionEntry, RetentionRole};
 
 const ACTIVE_FILE: &str = "active.json";
 const MAXIMUM_ACTIVE_FILE_BYTES: u64 = 4 * 1024;
@@ -174,11 +180,34 @@ impl VersionedDeploymentStore {
         ensure_directory(&package_root)?;
         ensure_directory(&versions_root)?;
 
-        let destination = versions_root.join(version.to_string());
+        // A failed state commit can leave an inactive publication behind.
+        // Never reuse its bytes or overwrite its inventory. A same-version
+        // active deployment must still use the explicit repair workflow.
+        if self
+            .current(&package_id)?
+            .is_some_and(|active| active.version() == &version)
+        {
+            return Err(DeploymentActivationError::VersionAlreadyPublished);
+        }
+        let canonical_key = version.to_string();
+        let canonical = versions_root.join(&canonical_key);
+        let directory_key = match fs::symlink_metadata(&canonical) {
+            Ok(metadata) if metadata.file_type().is_dir() => {
+                format!("retry-{}", Uuid::new_v4())
+            }
+            Ok(_) => {
+                return Err(DeploymentActivationError::InvalidLayout(
+                    "existing version publication is not a real directory",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => canonical_key.clone(),
+            Err(error) => return Err(DeploymentActivationError::Io(error)),
+        };
+        let destination = versions_root.join(&directory_key);
         match fs::symlink_metadata(&destination) {
-            Ok(_) => return Err(DeploymentActivationError::VersionAlreadyPublished),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(DeploymentActivationError::Io(error)),
+            Ok(_) => return Err(DeploymentActivationError::VersionAlreadyPublished),
         }
 
         let temporary_directory = versions_root.join(format!(".stage-{}", Uuid::new_v4()));
@@ -197,7 +226,11 @@ impl VersionedDeploymentStore {
             integrity::write_inventory(&package_root, &package_id, &version, &destination)
         {
             let _ = fs::remove_dir_all(&destination);
-            let _ = integrity::remove_inventory(&package_root, &version);
+            let _ = if directory_key == canonical_key {
+                integrity::remove_inventory(&package_root, &version)
+            } else {
+                integrity::remove_inventory_for_key(&package_root, &directory_key)
+            };
             return Err(error);
         }
 
@@ -210,7 +243,11 @@ impl VersionedDeploymentStore {
             Ok(active) => Ok(active),
             Err(error) => {
                 let _ = fs::remove_dir_all(&destination);
-                let _ = integrity::remove_inventory(&package_root, &version);
+                let _ = if directory_key == canonical_key {
+                    integrity::remove_inventory(&package_root, &version)
+                } else {
+                    integrity::remove_inventory_for_key(&package_root, &directory_key)
+                };
                 Err(error)
             }
         }
@@ -327,7 +364,50 @@ impl VersionedDeploymentStore {
                 .then(|| active.previous_entry_point.clone())
                 .flatten()
         });
+        self.verify_directory_inventory(package_id, version, &directory)?;
         self.activate_published(package_id, version, &directory, entry_point)
+    }
+
+    /// @dev-id TIZ-DEPLOY-017
+    /// Restore a prior active snapshot without adding the rejected activation to history.
+    /// Caller holds the package lock; both snapshots originate from this store.
+    pub fn restore_active_snapshot(
+        &self,
+        expected: &ActiveDeployment,
+        previous: &ActiveDeployment,
+    ) -> Result<(), DeploymentActivationError> {
+        let package_id = expected.package_id();
+        if previous.package_id() != package_id
+            || self.current(package_id)?.as_ref() != Some(expected)
+        {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+        }
+        ensure_existing_directory(previous.directory())?;
+        let directory_key = previous
+            .directory()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(DeploymentActivationError::InvalidLayout(
+                "deployment directory name is invalid",
+            ))?
+            .to_owned();
+        if self.deployment_directory(package_id, &directory_key) != previous.directory() {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+        }
+        let document = ActiveDeploymentDocument {
+            package_id: package_id.to_string(),
+            version: previous.version().to_string(),
+            previous_version: previous.previous_version().map(ToString::to_string),
+            directory_key: Some(directory_key),
+            previous_directory_key: previous
+                .previous_directory()
+                .and_then(|path| path.file_name())
+                .and_then(|name| name.to_str())
+                .map(str::to_owned),
+            entry_point: previous.entry_point().map(str::to_owned),
+            previous_entry_point: previous.previous_entry_point().map(str::to_owned),
+        };
+        write_active_document(&self.package_root(package_id), &document)
     }
 
     /// @dev-id TIZ-DEPLOY-014
@@ -395,6 +475,25 @@ impl VersionedDeploymentStore {
         }
     }
 
+    /// A missing active pointer is not proof of a removed package root.
+    /// Check both internally resolved paths without following a reparse point.
+    pub fn uninstall_roots_absent(
+        &self,
+        package_id: &PackageId,
+    ) -> Result<bool, DeploymentActivationError> {
+        for path in [
+            self.package_root(package_id),
+            self.uninstall_quarantine(package_id),
+        ] {
+            match fs::symlink_metadata(path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(DeploymentActivationError::Io(error)),
+                Ok(_) => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
     /// Restore a quarantined package if uninstall could not remove installed state.
     pub fn restore_uninstall(
         &self,
@@ -440,9 +539,18 @@ impl VersionedDeploymentStore {
         &self,
         package_id: &PackageId,
     ) -> Result<Option<ActiveDeployment>, DeploymentActivationError> {
-        let package_root = self.package_root(package_id);
-        match fs::symlink_metadata(&package_root) {
-            Ok(metadata) if metadata.file_type().is_dir() => {}
+        Self::read_active_at(package_id, &self.package_root(package_id))
+    }
+
+    // The caller selects only an internally resolved package or quarantine
+    // root. A manifest or journal cannot supply an arbitrary filesystem path.
+    fn read_active_at(
+        package_id: &PackageId,
+        package_root: &Path,
+    ) -> Result<Option<ActiveDeployment>, DeploymentActivationError> {
+        match fs::symlink_metadata(package_root) {
+            Ok(metadata)
+                if metadata.file_type().is_dir() && !integrity::is_reparse_point(&metadata) => {}
             Ok(_) => {
                 return Err(DeploymentActivationError::InvalidLayout(
                     "package deployment root is not a real directory",
@@ -452,10 +560,11 @@ impl VersionedDeploymentStore {
             Err(error) => return Err(DeploymentActivationError::Io(error)),
         }
         let versions_root = package_root.join("versions");
-        ensure_existing_directory(&versions_root)?;
+        integrity::ensure_existing_real_directory(&versions_root)?;
         let active_path = package_root.join(ACTIVE_FILE);
         match fs::symlink_metadata(&active_path) {
-            Ok(metadata) if metadata.file_type().is_file() => {}
+            Ok(metadata)
+                if metadata.file_type().is_file() && !integrity::is_reparse_point(&metadata) => {}
             Ok(_) => {
                 return Err(DeploymentActivationError::InvalidLayout(
                     "active deployment record is not a regular file",
@@ -514,10 +623,9 @@ impl VersionedDeploymentStore {
         if &recorded_package != package_id {
             return Err(DeploymentActivationError::ActiveDeploymentMismatch);
         }
-        let directory = self.deployment_directory(package_id, &directory_key);
-        ensure_existing_directory(&directory)?;
-        let previous_directory =
-            previous_directory_key.map(|key| self.deployment_directory(package_id, &key));
+        let directory = versions_root.join(&directory_key);
+        integrity::ensure_existing_real_directory(&directory)?;
+        let previous_directory = previous_directory_key.map(|key| versions_root.join(key));
         Ok(Some(ActiveDeployment {
             package_id: recorded_package,
             version,

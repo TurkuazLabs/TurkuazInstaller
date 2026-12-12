@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.1
+// Version: 0.1.16
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -54,10 +54,56 @@ struct DeploymentInventory {
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct InventoryEntry {
-    path: String,
-    size_bytes: u64,
-    sha256: String,
+pub struct InventoryEntry {
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+/// Audited content and observed Windows file identity, separate from the
+/// existing persistent content-only deployment inventory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditedRetentionFile {
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub windows_file_identity: Option<String>,
+}
+
+/// Owns the live Windows guard until the audit result is dropped.
+pub struct AuditedRetentionPublication {
+    pub files: Vec<AuditedRetentionFile>,
+    pub windows_root_identity: Option<String>,
+    #[cfg(windows)]
+    _guard: Option<turkuaz_installer_package_engine::PinnedWindowsRetention>,
+}
+
+impl AuditedRetentionPublication {
+    /// Pin protected publication roots through the same live audit guard.
+    /// Other platforms have no Windows object identity evidence.
+    pub fn pin_protected_directory(
+        &mut self,
+        directory: &Path,
+    ) -> Result<Option<String>, DeploymentActivationError> {
+        #[cfg(windows)]
+        {
+            let guard = self
+                ._guard
+                .as_mut()
+                .ok_or(DeploymentActivationError::InvalidLayout(
+                    "signed retention guard is missing",
+                ))?;
+            guard
+                .pin_protected_sibling(directory)
+                .map(Some)
+                .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = directory;
+            Ok(None)
+        }
+    }
 }
 
 impl DeploymentInventory {
@@ -84,7 +130,236 @@ impl VersionedDeploymentStore {
         let Some(active) = self.current(package_id)? else {
             return Ok(None);
         };
-        let inventory = read_inventory(self, &active)?;
+        let verified_file_count =
+            self.verify_directory_inventory(package_id, active.version(), active.directory())?;
+        Ok(Some(DeploymentIntegrityReport {
+            active,
+            verified_file_count,
+        }))
+    }
+
+    /// Read-only audit of a package that was already moved to quarantine.
+    /// Reject a simultaneously present live package root. The caller must
+    /// separately establish signed provenance and retained object identity.
+    pub fn verify_uninstall_quarantine(
+        &self,
+        package_id: &PackageId,
+    ) -> Result<Option<DeploymentIntegrityReport>, DeploymentActivationError> {
+        match fs::symlink_metadata(self.package_root(package_id)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(DeploymentActivationError::Io(error)),
+            Ok(_) => return Err(DeploymentActivationError::ActiveDeploymentMismatch),
+        }
+        let quarantine = self.uninstall_quarantine(package_id);
+        let Some(active) = Self::read_active_at(package_id, &quarantine)? else {
+            if self.has_uninstall_quarantine(package_id)? {
+                return Err(DeploymentActivationError::InvalidLayout(
+                    "quarantine has no active deployment record",
+                ));
+            }
+            return Ok(None);
+        };
+        let verified_file_count = Self::verified_directory_files_at(
+            &quarantine,
+            package_id,
+            active.version(),
+            active.directory(),
+        )?
+        .len();
+        Ok(Some(DeploymentIntegrityReport {
+            active,
+            verified_file_count,
+        }))
+    }
+
+    /// @dev-id TIZ-DEPLOY-UNINSTALL-SCOPE-010
+    /// Check the complete single-publication removal scope. Caller holds the
+    /// package lock and separately validates the release and payload bytes.
+    /// Reject unclassified root files, inactive publications and inventories.
+    /// This is an observation, not a deletion authorization or a live pin.
+    pub fn verify_single_publication_uninstall_layout(
+        &self,
+        active: &ActiveDeployment,
+        quarantined: bool,
+    ) -> Result<(), DeploymentActivationError> {
+        let package = active.package_id();
+        let root = if quarantined {
+            self.uninstall_quarantine(package)
+        } else {
+            self.package_root(package)
+        };
+        if active.previous_version().is_some()
+            || active.previous_directory().is_some()
+            || Self::read_active_at(package, &root)?.as_ref() != Some(active)
+        {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+        }
+        verify_uninstall_layout(&root, &[active.directory()])
+    }
+
+    /// @dev-id TIZ-DEPLOY-UNINSTALL-SCOPE-020
+    /// Read-only evidence for exactly the current and previous publications.
+    /// Caller holds the package lock and independently verifies both signed
+    /// release sources before staging. Never derive stages from local inventory.
+    /// No deletion authorization or automatic recovery. Drops any live
+    /// guards before returning the counts.
+    pub fn verify_two_publication_uninstall_scope(
+        &self,
+        active_stage: &turkuaz_installer_package_engine::PackageStage,
+        previous_stage: &turkuaz_installer_package_engine::PackageStage,
+    ) -> Result<(usize, usize), DeploymentActivationError> {
+        let (current, previous) =
+            self.pin_two_publication_uninstall_scope(active_stage, previous_stage)?;
+        Ok((current.files.len(), previous.files.len()))
+    }
+
+    /// @dev-id TIZ-DEPLOY-UNINSTALL-SCOPE-021
+    /// Hold both independently audited publication guards through caller-side
+    /// validation. Windows denies file mutation and ordinary directory rename
+    /// while these guards live. Does not freeze directory membership, pin
+    /// metadata records, authorize deletion, or establish recovery evidence.
+    pub fn pin_two_publication_uninstall_scope(
+        &self,
+        active_stage: &turkuaz_installer_package_engine::PackageStage,
+        previous_stage: &turkuaz_installer_package_engine::PackageStage,
+    ) -> Result<(AuditedRetentionPublication, AuditedRetentionPublication), DeploymentActivationError>
+    {
+        self.pin_two_publication_scope_at(active_stage, previous_stage, false)
+    }
+
+    /// Independently audit an intact quarantined pair, never a partial deletion.
+    pub fn pin_two_publication_uninstall_quarantine(
+        &self,
+        active_stage: &turkuaz_installer_package_engine::PackageStage,
+        previous_stage: &turkuaz_installer_package_engine::PackageStage,
+    ) -> Result<(AuditedRetentionPublication, AuditedRetentionPublication), DeploymentActivationError>
+    {
+        self.pin_two_publication_scope_at(active_stage, previous_stage, true)
+    }
+
+    fn pin_two_publication_scope_at(
+        &self,
+        active_stage: &turkuaz_installer_package_engine::PackageStage,
+        previous_stage: &turkuaz_installer_package_engine::PackageStage,
+        quarantined: bool,
+    ) -> Result<(AuditedRetentionPublication, AuditedRetentionPublication), DeploymentActivationError>
+    {
+        let package = active_stage.package_id();
+        if previous_stage.package_id() != package
+            || self.has_uninstall_quarantine(package)? != quarantined
+        {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+        }
+        let root = if quarantined {
+            let report = self
+                .verify_uninstall_quarantine(package)?
+                .ok_or(DeploymentActivationError::ActiveDeploymentMismatch)?;
+            if report.active().version() != active_stage.version() {
+                return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+            }
+            self.uninstall_quarantine(package)
+        } else {
+            self.package_root(package)
+        };
+        let active = Self::read_active_at(package, &root)?
+            .ok_or(DeploymentActivationError::ActiveDeploymentMismatch)?;
+        let previous = active
+            .previous_directory()
+            .ok_or(DeploymentActivationError::ActiveDeploymentMismatch)?;
+        if active.version() != active_stage.version()
+            || active.previous_version() != Some(previous_stage.version())
+            || active.entry_point() != active_stage.entry_point()
+            || active.previous_entry_point() != previous_stage.entry_point()
+            || active.directory() == previous
+        {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+        }
+        let directories = [active.directory(), previous];
+        verify_uninstall_layout(&root, &directories)?;
+        let current_audit = Self::audit_directory_usage_at(
+            &root,
+            package,
+            active_stage.version(),
+            active.directory(),
+            Some(active_stage.payload_directory()),
+        )?;
+        let previous_audit = Self::audit_directory_usage_at(
+            &root,
+            package,
+            previous_stage.version(),
+            previous,
+            Some(previous_stage.payload_directory()),
+        )?;
+        #[cfg(windows)]
+        {
+            let mut identities = std::collections::HashSet::new();
+            for audit in [&current_audit, &previous_audit] {
+                let root_id = audit.windows_root_identity.as_deref().ok_or(
+                    DeploymentActivationError::InvalidLayout("uninstall root identity missing"),
+                )?;
+                if !identities.insert(root_id) {
+                    return Err(DeploymentActivationError::IntegrityMismatch);
+                }
+                for file in &audit.files {
+                    let file_id = file.windows_file_identity.as_deref().ok_or(
+                        DeploymentActivationError::InvalidLayout("uninstall file identity missing"),
+                    )?;
+                    if !identities.insert(file_id) {
+                        return Err(DeploymentActivationError::IntegrityMismatch);
+                    }
+                }
+            }
+        }
+        verify_uninstall_layout(&root, &directories)?;
+        // Directory handles deny rename but do not prevent adding a child.
+        // Recheck complete payload sets while both guards remain alive.
+        for (directory, stage) in directories.into_iter().zip([active_stage, previous_stage]) {
+            let local =
+                Self::verified_directory_files_at(&root, package, stage.version(), directory)?;
+            if local != collect_inventory(stage.payload_directory())? {
+                return Err(DeploymentActivationError::IntegrityMismatch);
+            }
+        }
+        if Self::read_active_at(package, &root)?.as_ref() != Some(&active) {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+        }
+        Ok((current_audit, previous_audit))
+    }
+
+    /// Verify a selected publication against its own local integrity inventory.
+    /// The caller must resolve the directory inside the trusted package root.
+    pub(super) fn verify_directory_inventory(
+        &self,
+        package_id: &PackageId,
+        version: &SemanticVersion,
+        directory: &Path,
+    ) -> Result<usize, DeploymentActivationError> {
+        Ok(self
+            .verified_directory_files(package_id, version, directory)?
+            .len())
+    }
+
+    fn verified_directory_files(
+        &self,
+        package_id: &PackageId,
+        version: &SemanticVersion,
+        directory: &Path,
+    ) -> Result<Vec<InventoryEntry>, DeploymentActivationError> {
+        Self::verified_directory_files_at(
+            &self.package_root(package_id),
+            package_id,
+            version,
+            directory,
+        )
+    }
+
+    fn verified_directory_files_at(
+        package_root: &Path,
+        package_id: &PackageId,
+        version: &SemanticVersion,
+        directory: &Path,
+    ) -> Result<Vec<InventoryEntry>, DeploymentActivationError> {
+        let inventory = read_inventory(package_root, package_id, version, directory)?;
         let mut expected_files = inventory.files;
         expected_files.sort();
 
@@ -97,15 +372,109 @@ impl VersionedDeploymentStore {
             ));
         }
 
-        let actual_files = collect_inventory(&active.directory)?;
+        let actual_files = collect_inventory(directory)?;
         if actual_files != expected_files {
             return Err(DeploymentActivationError::IntegrityMismatch);
         }
 
-        Ok(Some(DeploymentIntegrityReport {
-            active,
-            verified_file_count: actual_files.len(),
-        }))
+        Ok(actual_files)
+    }
+
+    pub(super) fn audit_directory_usage(
+        &self,
+        package_id: &PackageId,
+        version: &SemanticVersion,
+        directory: &Path,
+        signed_payload: Option<&Path>,
+    ) -> Result<AuditedRetentionPublication, DeploymentActivationError> {
+        Self::audit_directory_usage_at(
+            &self.package_root(package_id),
+            package_id,
+            version,
+            directory,
+            signed_payload,
+        )
+    }
+
+    fn audit_directory_usage_at(
+        package_root: &Path,
+        package_id: &PackageId,
+        version: &SemanticVersion,
+        directory: &Path,
+        signed_payload: Option<&Path>,
+    ) -> Result<AuditedRetentionPublication, DeploymentActivationError> {
+        let files =
+            Self::verified_directory_files_at(package_root, package_id, version, directory)?;
+        if let Some(payload) = signed_payload {
+            if collect_inventory(payload)? != files {
+                return Err(DeploymentActivationError::InvalidInventory(
+                    "inactive publication differs from the verified signed package",
+                ));
+            }
+        }
+        #[cfg(windows)]
+        let guard = {
+            use turkuaz_installer_package_engine::{
+                refuse_running_binary_resources, running_resource,
+            };
+            // Bounded Restart Manager query for the selected publication only.
+            const MAX_RUNNING_RESOURCES: usize = 4096;
+            let mut resources = Vec::new();
+            for file in &files {
+                let relative = Path::new(&file.path);
+                if running_resource(relative) {
+                    if resources.len() >= MAX_RUNNING_RESOURCES {
+                        return Err(DeploymentActivationError::InvalidInventory(
+                            "running resource audit exceeds the 4096-file limit",
+                        ));
+                    }
+                    resources.push(directory.join(relative));
+                }
+            }
+            refuse_running_binary_resources(&resources)
+                .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))?;
+            if signed_payload.is_some() {
+                Some(
+                    turkuaz_installer_package_engine::pin_verified_windows_retention(
+                        directory,
+                        files.iter().map(|file| {
+                            (file.path.as_str(), file.size_bytes, file.sha256.as_str())
+                        }),
+                    )
+                    .map_err(|error| {
+                        DeploymentActivationError::Io(io::Error::other(format!(
+                            "Retention handle preflight failed: {error}"
+                        )))
+                    })?,
+                )
+            } else {
+                None
+            }
+        };
+        #[cfg(windows)]
+        let identities = guard.as_ref().map_or(&[][..], |pin| pin.file_identities());
+        #[cfg(not(windows))]
+        let identities: &[String] = &[];
+        #[cfg(windows)]
+        let windows_root_identity = guard.as_ref().map(|pin| pin.root_identity().to_owned());
+        #[cfg(not(windows))]
+        let windows_root_identity = None;
+        let files = files
+            .into_iter()
+            .enumerate()
+            .map(|(index, file)| AuditedRetentionFile {
+                path: file.path,
+                size_bytes: file.size_bytes,
+                sha256: file.sha256,
+                windows_file_identity: identities.get(index).cloned(),
+            })
+            .collect();
+        Ok(AuditedRetentionPublication {
+            files,
+            windows_root_identity,
+            #[cfg(windows)]
+            _guard: guard,
+        })
     }
 }
 
@@ -153,22 +522,22 @@ pub(super) fn write_inventory(
 }
 
 fn read_inventory(
-    store: &VersionedDeploymentStore,
-    active: &ActiveDeployment,
+    package_root: &Path,
+    package_id: &PackageId,
+    version: &SemanticVersion,
+    directory: &Path,
 ) -> Result<DeploymentInventory, DeploymentActivationError> {
-    let package_root = store.package_root(&active.package_id);
     let inventory_root = package_root.join(INVENTORY_DIRECTORY);
     ensure_existing_real_directory(&inventory_root)?;
-    let directory_key = active
-        .directory
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or(DeploymentActivationError::InvalidInventory(
-            "deployment directory name is invalid",
-        ))?;
-    let path = inventory_path(&package_root, directory_key);
+    let directory_key = directory.file_name().and_then(|name| name.to_str()).ok_or(
+        DeploymentActivationError::InvalidInventory("deployment directory name is invalid"),
+    )?;
+    let path = inventory_path(package_root, directory_key);
     let metadata = fs::symlink_metadata(&path).map_err(DeploymentActivationError::Io)?;
-    if !metadata.file_type().is_file() || metadata.len() > MAXIMUM_INVENTORY_BYTES {
+    if is_reparse_point(&metadata)
+        || !metadata.file_type().is_file()
+        || metadata.len() > MAXIMUM_INVENTORY_BYTES
+    {
         return Err(DeploymentActivationError::InvalidInventory(
             "inventory is not a bounded regular file",
         ));
@@ -198,11 +567,16 @@ fn read_inventory(
     let recorded_version = SemanticVersion::parse(&inventory.version)
         .map_err(|_| DeploymentActivationError::InvalidInventory("version is invalid"))?;
     if inventory.format_version != INVENTORY_FORMAT_VERSION
-        || recorded_package != active.package_id
-        || recorded_version != active.version
+        || &recorded_package != package_id
+        || &recorded_version != version
     {
         return Err(DeploymentActivationError::InvalidInventory(
             "inventory identity does not match the active deployment",
+        ));
+    }
+    if inventory.files.len() > MAXIMUM_INVENTORY_ENTRIES {
+        return Err(DeploymentActivationError::InvalidInventory(
+            "inventory exceeds the configured entry limit",
         ));
     }
     for entry in &inventory.files {
@@ -217,13 +591,13 @@ fn read_inventory(
     Ok(inventory)
 }
 
-fn inventory_path(package_root: &Path, directory_key: &str) -> PathBuf {
+pub(super) fn inventory_path(package_root: &Path, directory_key: &str) -> PathBuf {
     package_root
         .join(INVENTORY_DIRECTORY)
         .join(format!("{directory_key}.json"))
 }
 
-fn collect_inventory(
+pub(super) fn collect_inventory(
     deployment_directory: &Path,
 ) -> Result<Vec<InventoryEntry>, DeploymentActivationError> {
     ensure_existing_real_directory(deployment_directory)?;
@@ -277,6 +651,11 @@ fn collect_directory(
         if *total_entries > MAXIMUM_INVENTORY_ENTRIES {
             return Err(DeploymentActivationError::InvalidInventory(
                 "deployment exceeds the inventory entry limit",
+            ));
+        }
+        if is_reparse_point(&metadata) {
+            return Err(DeploymentActivationError::InvalidInventory(
+                "deployment contains a reparse point",
             ));
         }
         if metadata.file_type().is_dir() {
@@ -421,9 +800,76 @@ fn validate_inventory_path(path: &str) -> Result<(), DeploymentActivationError> 
     Ok(())
 }
 
-fn ensure_existing_real_directory(path: &Path) -> Result<(), DeploymentActivationError> {
+fn verify_uninstall_layout(
+    root: &Path,
+    directories: &[&Path],
+) -> Result<(), DeploymentActivationError> {
+    let versions = root.join("versions");
+    let inventory = root.join(INVENTORY_DIRECTORY);
+    let active_record = root.join(super::ACTIVE_FILE);
+    require_exact_entries(root, &[&versions, &inventory, &active_record])?;
+    require_exact_entries(&versions, directories)?;
+    let mut inventories = Vec::with_capacity(directories.len());
+    for directory in directories {
+        ensure_existing_real_directory(directory)?;
+        let key = directory.file_name().and_then(|name| name.to_str()).ok_or(
+            DeploymentActivationError::InvalidLayout("invalid publication key"),
+        )?;
+        inventories.push(inventory_path(root, key));
+    }
+    let inventory_paths: Vec<_> = inventories.iter().map(PathBuf::as_path).collect();
+    require_exact_entries(&inventory, &inventory_paths)?;
+    for path in std::iter::once(active_record.as_path()).chain(inventory_paths) {
+        let metadata = fs::symlink_metadata(path).map_err(DeploymentActivationError::Io)?;
+        if !metadata.is_file() || is_reparse_point(&metadata) {
+            return Err(DeploymentActivationError::InvalidLayout(
+                "uninstall metadata is not a regular file",
+            ));
+        }
+    }
+    Ok(())
+}
+
+// Reject on the first unknown entry, without traversing its contents.
+fn require_exact_entries(
+    directory: &Path,
+    expected: &[&Path],
+) -> Result<(), DeploymentActivationError> {
+    ensure_existing_real_directory(directory)?;
+    let mut count = 0;
+    for entry in fs::read_dir(directory).map_err(DeploymentActivationError::Io)? {
+        let path = entry.map_err(DeploymentActivationError::Io)?.path();
+        if !expected.contains(&path.as_path()) {
+            return Err(DeploymentActivationError::InvalidLayout(
+                "unclassified entry in uninstall scope",
+            ));
+        }
+        count += 1;
+    }
+    if count != expected.len() {
+        return Err(DeploymentActivationError::InvalidLayout(
+            "incomplete uninstall scope",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+pub(super) fn ensure_existing_real_directory(path: &Path) -> Result<(), DeploymentActivationError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_dir() => Ok(()),
+        Ok(metadata) if metadata.file_type().is_dir() && !is_reparse_point(&metadata) => Ok(()),
         Ok(_) => Err(DeploymentActivationError::InvalidInventory(
             "deployment path is not a real directory",
         )),
@@ -433,7 +879,7 @@ fn ensure_existing_real_directory(path: &Path) -> Result<(), DeploymentActivatio
 
 fn ensure_real_directory(path: &Path) -> Result<(), DeploymentActivationError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_dir() => Ok(()),
+        Ok(metadata) if metadata.file_type().is_dir() && !is_reparse_point(&metadata) => Ok(()),
         Ok(_) => Err(DeploymentActivationError::InvalidInventory(
             "inventory path is not a real directory",
         )),
