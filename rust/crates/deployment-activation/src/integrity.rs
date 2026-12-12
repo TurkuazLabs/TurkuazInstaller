@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.12
+// Version: 0.1.13
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -194,26 +194,57 @@ impl VersionedDeploymentStore {
         {
             return Err(DeploymentActivationError::ActiveDeploymentMismatch);
         }
-        let versions = root.join("versions");
-        let inventory = root.join(INVENTORY_DIRECTORY);
-        let active_record = root.join(super::ACTIVE_FILE);
-        let key = active.directory().file_name().and_then(|name| name.to_str()).ok_or(
-            DeploymentActivationError::InvalidLayout("invalid active publication key"),
-        )?;
-        let inventory_file = inventory_path(&root, key);
-        require_exact_entries(&root, &[&versions, &inventory, &active_record])?;
-        require_exact_entries(&versions, &[active.directory()])?;
-        require_exact_entries(&inventory, &[&inventory_file])?;
-        ensure_existing_real_directory(active.directory())?;
-        for path in [&active_record, &inventory_file] {
-            let metadata = fs::symlink_metadata(path).map_err(DeploymentActivationError::Io)?;
-            if !metadata.is_file() || is_reparse_point(&metadata) {
-                return Err(DeploymentActivationError::InvalidLayout(
-                    "uninstall metadata is not a regular file",
-                ));
-            }
+        verify_uninstall_layout(&root, &[active.directory()])
+    }
+
+    /// @dev-id TIZ-DEPLOY-UNINSTALL-SCOPE-020
+    /// Read-only evidence for exactly the current and previous publications.
+    /// Caller holds the package lock and independently verifies both signed
+    /// release sources before staging. Never derive stages from local inventory.
+    /// No deletion authorization, live handles or automatic recovery.
+    pub fn verify_two_publication_uninstall_scope(
+        &self,
+        active_stage: &turkuaz_installer_package_engine::PackageStage,
+        previous_stage: &turkuaz_installer_package_engine::PackageStage,
+    ) -> Result<(usize, usize), DeploymentActivationError> {
+        let package = active_stage.package_id();
+        if previous_stage.package_id() != package || self.has_uninstall_quarantine(package)? {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
         }
-        Ok(())
+        let active = self
+            .current(package)?
+            .ok_or(DeploymentActivationError::ActiveDeploymentMismatch)?;
+        let previous = active
+            .previous_directory()
+            .ok_or(DeploymentActivationError::ActiveDeploymentMismatch)?;
+        if active.version() != active_stage.version()
+            || active.previous_version() != Some(previous_stage.version())
+            || active.entry_point() != active_stage.entry_point()
+            || active.previous_entry_point() != previous_stage.entry_point()
+            || active.directory() == previous
+        {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+        }
+        let root = self.package_root(package);
+        let directories = [active.directory(), previous];
+        verify_uninstall_layout(&root, &directories)?;
+        let mut counts = [0; 2];
+        for (index, (directory, stage)) in directories
+            .into_iter()
+            .zip([active_stage, previous_stage])
+            .enumerate()
+        {
+            let local = self.verified_directory_files(package, stage.version(), directory)?;
+            if local != collect_inventory(stage.payload_directory())? {
+                return Err(DeploymentActivationError::IntegrityMismatch);
+            }
+            counts[index] = local.len();
+        }
+        verify_uninstall_layout(&root, &directories)?;
+        if self.current(package)?.as_ref() != Some(&active) {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+        }
+        Ok((counts[0], counts[1]))
     }
 
     /// Verify a selected publication against its own local integrity inventory.
@@ -673,6 +704,39 @@ fn validate_inventory_path(path: &str) -> Result<(), DeploymentActivationError> 
     Ok(())
 }
 
+fn verify_uninstall_layout(
+    root: &Path,
+    directories: &[&Path],
+) -> Result<(), DeploymentActivationError> {
+    let versions = root.join("versions");
+    let inventory = root.join(INVENTORY_DIRECTORY);
+    let active_record = root.join(super::ACTIVE_FILE);
+    require_exact_entries(root, &[&versions, &inventory, &active_record])?;
+    require_exact_entries(&versions, directories)?;
+    let mut inventories = Vec::with_capacity(directories.len());
+    for directory in directories {
+        ensure_existing_real_directory(directory)?;
+        let key = directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(DeploymentActivationError::InvalidLayout(
+                "invalid publication key",
+            ))?;
+        inventories.push(inventory_path(root, key));
+    }
+    let inventory_paths: Vec<_> = inventories.iter().map(PathBuf::as_path).collect();
+    require_exact_entries(&inventory, &inventory_paths)?;
+    for path in std::iter::once(active_record.as_path()).chain(inventory_paths) {
+        let metadata = fs::symlink_metadata(path).map_err(DeploymentActivationError::Io)?;
+        if !metadata.is_file() || is_reparse_point(&metadata) {
+            return Err(DeploymentActivationError::InvalidLayout(
+                "uninstall metadata is not a regular file",
+            ));
+        }
+    }
+    Ok(())
+}
+
 // Reject on the first unknown entry, without traversing its contents.
 fn require_exact_entries(
     directory: &Path,
@@ -682,7 +746,10 @@ fn require_exact_entries(
     let mut count = 0;
     for entry in fs::read_dir(directory).map_err(DeploymentActivationError::Io)? {
         let path = entry.map_err(DeploymentActivationError::Io)?.path();
-        if !expected.iter().any(|candidate| *candidate == path.as_path()) {
+        if !expected
+            .iter()
+            .any(|candidate| *candidate == path.as_path())
+        {
             return Err(DeploymentActivationError::InvalidLayout(
                 "unclassified entry in uninstall scope",
             ));

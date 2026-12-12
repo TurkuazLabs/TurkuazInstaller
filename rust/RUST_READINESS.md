@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.3
+Version: 1.2.4
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -111,6 +111,19 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   kaniti degildir; private deployment root varsayimi korunur.
 - Birden cok publication icin bagimsiz signed paket kaniti ve kurtarma
   hala acik; yeni aday CI sonucu gereklidir.
+
+### Iki publication icin bagimsiz kapsam denetimi
+
+- 82. asama Windows CI #48944916519 SUCCESS; Linux rustfmt nedeniyle
+  sonraki kontroller calismadi. 81. asama CI #48944337894 SUCCESS.
+- Aktif ve rollback publication icin ayri dogrulanmis stage, package,
+  version, entry point, dosya icerigi ve tam root/versions/integrity
+  kapsam eslesmesi salt okunur denetlenir.
+- Windows maintenance fixture iki farkli payload, ters stage sirasi,
+  eski publication icinde yabanci dosya ve tanimsiz ek publication
+  senaryolarini kapsar. Yeni CI sonucu gereklidir.
+- Live Windows handle, durable plan ve quarantine recovery baglari
+  tamamlanmadan iki publication silme yetkisi verilmez.
 
 ## Henuz acik kabul kapilari
 

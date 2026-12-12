@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.39
+// Version: 0.1.40
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1518,9 +1518,68 @@ mod tests {
                         .await
                         .is_err()
                 );
-                // Updated deployments retain an older publication. Until its
-                // independent removal evidence is supported, reject uninstall
-                // without mutating the active state, receipt or live links.
+                // Independently stage both artifacts, rather than trusting
+                // the locally recorded inventory to authorize removal.
+                use turkuaz_installer_package_engine::stage_full_package;
+                let previous_stage = stage_full_package(
+                    verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                    &release,
+                    root.join("uninstall-old-stage"),
+                    limits,
+                )
+                .await
+                .unwrap();
+                let active_stage = stage_full_package(
+                    verify_staged_artifact(&next_archive, &next_descriptor)
+                        .await
+                        .unwrap(),
+                    &next_release,
+                    root.join("uninstall-new-stage"),
+                    limits,
+                )
+                .await
+                .unwrap();
+                {
+                    use turkuaz_installer_operation_lock::acquire_package_lock;
+                    let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+                    let _lease = acquire_package_lock(&lock, &package).unwrap();
+                    assert_eq!(
+                        deployment
+                            .verify_two_publication_uninstall_scope(&active_stage, &previous_stage)
+                            .unwrap(),
+                        (1, 1)
+                    );
+                    assert!(
+                        deployment
+                            .verify_two_publication_uninstall_scope(&previous_stage, &active_stage)
+                            .is_err()
+                    );
+                    let extra = active.directory().join("foreign.txt");
+                    fs::write(&extra, b"foreign old publication file").unwrap();
+                    assert!(
+                        deployment
+                            .verify_two_publication_uninstall_scope(&active_stage, &previous_stage)
+                            .is_err()
+                    );
+                    assert_eq!(fs::read(&extra).unwrap(), b"foreign old publication file");
+                    fs::remove_file(extra).unwrap();
+                    let unknown = active.directory().parent().unwrap().join("unclassified");
+                    fs::create_dir(&unknown).unwrap();
+                    assert!(
+                        deployment
+                            .verify_two_publication_uninstall_scope(&active_stage, &previous_stage)
+                            .is_err()
+                    );
+                    fs::remove_dir(unknown).unwrap();
+                    assert_eq!(
+                        deployment
+                            .verify_two_publication_uninstall_scope(&active_stage, &previous_stage)
+                            .unwrap(),
+                        (1, 1)
+                    );
+                }
+                // Until live identity and durable removal evidence are bound,
+                // reject uninstall without changing state, receipt or links.
                 let foreign_path = target.join("unrelated.txt");
                 fs::write(&foreign_path, b"preserve unrelated file").unwrap();
                 let update_guards = update
@@ -1704,9 +1763,18 @@ mod tests {
                         .is_err()
                 );
                 assert!(journal.get(&package).await.unwrap().is_none());
-                assert_eq!(state.get(&package).await.unwrap().as_ref(), Some(&installed));
-                assert_eq!(deployment.current(&package).unwrap().as_ref(), Some(&active));
-                assert_eq!(fs::read(unexpected).unwrap(), b"preserve unclassified bytes");
+                assert_eq!(
+                    state.get(&package).await.unwrap().as_ref(),
+                    Some(&installed)
+                );
+                assert_eq!(
+                    deployment.current(&package).unwrap().as_ref(),
+                    Some(&active)
+                );
+                assert_eq!(
+                    fs::read(unexpected).unwrap(),
+                    b"preserve unclassified bytes"
+                );
                 for action in &actions {
                     assert!(pin_current_user_shortcut(action).unwrap().is_some());
                 }
