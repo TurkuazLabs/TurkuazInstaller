@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.10
+Version: 1.2.11
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -204,6 +204,21 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Private managed root varsayimi korunur; metadata object pin ve
   kismi payload disposition recovery tamamlanmadi. Installed state,
   receipt ve payload silme halen kapali.
+
+### Scoped installed state removal ve anchor
+
+- 88/89 Windows CI SUCCESS; Linux rustfmt FAIL. 89. asama
+  #49001005654 diagnostic duzeltmeleri uygulandi.
+- Intact quarantine, iki signed stage, receipt ve link absence
+  yeniden dogrulanir. State intent journal'a yazildiktan sonra
+  exact state/operation ID/plan digest anchor olarak tutulur.
+- State silme ve anchor postcondition dogrulanir; pending intent ve
+  confirmed replay ayri denetlenir. Eksik state anchorsiz kabul edilmez.
+- Windows fixture yabanci dosya reddi, pending intent/anchor sonrasi
+  state removal, confirmed replay ve payload/receipt preservation
+  kapsar. Exact-head CI gereklidir.
+- Payload disposition ve receipt cleanup kapali; tam guc kesintisi
+  dayanikliligi veya production kabul iddiasi yoktur.
 
 ## Henuz acik kabul kapilari
 

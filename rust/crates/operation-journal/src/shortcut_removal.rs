@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
 // Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
 // Modul - Rust Repository Contract
-// Version: 0.1.6
+// Version: 0.1.7
 // Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -349,6 +349,32 @@ impl ShortcutRemovalPlan {
         Ok(())
     }
 
+    /// The workflow must retain exact installed state and confirm quarantine.
+    pub fn begin_scoped_state_removal(&mut self) -> Result<(), JournalError> {
+        self.validate()?;
+        if self.publication_scope.is_none()
+            || self.pending
+            || self.next_step() != Some(ShortcutRemovalStep::RemoveInstalledState)
+        {
+            return Err(invalid("scoped state removal intent is not available"));
+        }
+        self.pending = true;
+        Ok(())
+    }
+
+    pub fn confirm_scoped_state_removal(&mut self) -> Result<(), JournalError> {
+        self.validate()?;
+        if self.publication_scope.is_none()
+            || !self.pending
+            || self.next_step() != Some(ShortcutRemovalStep::RemoveInstalledState)
+        {
+            return Err(invalid("scoped state removal confirmation is not available"));
+        }
+        self.confirmed_steps += 1;
+        self.pending = false;
+        Ok(())
+    }
+
     /// Caller independently proves the exact postcondition of the pending
     /// step. This does not infer deletion from a name or trust local JSON.
     pub fn confirm_next(&mut self) -> Result<(), JournalError> {
@@ -377,10 +403,10 @@ impl ShortcutRemovalPlan {
         }
         if let Some(scope) = &self.publication_scope {
             scope.validate(&self.identity)?;
-            if self.confirmed_steps > self.items.len() + 1
-                || (self.pending && self.confirmed_steps == self.items.len() + 1)
+            if self.confirmed_steps > self.items.len() + 2
+                || (self.pending && self.confirmed_steps == self.items.len() + 2)
             {
-                return Err(invalid("scoped removal cannot progress beyond quarantine"));
+                return Err(invalid("scoped removal cannot progress beyond state"));
             }
         }
         // Reuse creation evidence validation, without claiming that these
@@ -537,6 +563,18 @@ pub(super) mod tests {
         );
         assert!(plan.begin_scoped_quarantine().is_err());
         assert!(plan.begin_next().is_err());
+        assert!(plan.confirm_scoped_state_removal().is_err());
+        let before_state = plan.clone();
+        plan.begin_scoped_state_removal().unwrap();
+        assert!(plan.follows(&before_state));
+        let pending_state = plan.clone();
+        assert!(plan.begin_scoped_state_removal().is_err());
+        plan.confirm_scoped_state_removal().unwrap();
+        assert!(plan.follows(&pending_state));
+        assert_eq!(plan.next_step(), Some(ShortcutRemovalStep::RemovePayload));
+        assert!(plan.begin_scoped_state_removal().is_err());
+        assert!(plan.begin_next().is_err());
+        assert!(!plan.is_complete());
     }
 
     #[test]

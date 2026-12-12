@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall_preflight.rs
 // Amac: Guncellenmis kurulum icin bagimsiz ve salt okunur kaldirma plani hazirlamak
 // Modul - Rust Windows Service
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Iki verified artifact, live publication ve bound receipt kanitlarini birlestirir
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -9,7 +9,10 @@ use std::{fs, io, path::Path};
 
 use turkuaz_installer_artifact_validation::VerifiedArtifact;
 use turkuaz_installer_deployment_activation::AuditedRetentionPublication;
-use turkuaz_installer_domain::{integrations::WindowsShortcutLocation, release::PackageRelease};
+use turkuaz_installer_domain::{
+    artifact_digest::ArtifactDigest, integrations::WindowsShortcutLocation, release::PackageRelease,
+};
+use turkuaz_installer_install_state_store::ShortcutRemovalAnchor;
 use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJournalError};
 use turkuaz_installer_operation_journal::{
     JournalEntry, PublicationRemovalEvidence, RetentionFile, ShortcutIntent,
@@ -45,6 +48,7 @@ enum RemovalPreparation {
     Cancel(Uuid),
     AdvanceLink(Uuid),
     Quarantine(Uuid),
+    RemoveState(Uuid),
 }
 
 fn invalid(message: &'static str) -> InstallWorkflowError {
@@ -154,6 +158,20 @@ impl InstallWorkflow {
             .ok_or_else(|| invalid("removal quarantine checkpoint is missing"))
     }
 
+    /// Retain a bound recovery anchor before deleting the exact installed
+    /// state. Replay only a matching pending or confirmed state checkpoint.
+    /// Both quarantined publications and the bound receipt remain intact.
+    pub async fn remove_updated_shortcut_installed_state_candidate(
+        &self,
+        request: UpdatedShortcutRemovalRequest<'_>,
+        operation_id: Uuid,
+    ) -> Result<JournalEntry, InstallWorkflowError> {
+        self.prepare_updated_removal(request, RemovalPreparation::RemoveState(operation_id))
+            .await?
+            .1
+            .ok_or_else(|| invalid("removal state checkpoint is missing"))
+    }
+
     async fn prepare_updated_removal(
         &self,
         request: UpdatedShortcutRemovalRequest<'_>,
@@ -201,7 +219,10 @@ impl InstallWorkflow {
             .deployment
             .has_uninstall_quarantine(package)
             .map_err(InstallWorkflowError::Activation)?;
-        if !matches!(preparation, RemovalPreparation::Quarantine(_)) {
+        if !matches!(
+            preparation,
+            RemovalPreparation::Quarantine(_) | RemovalPreparation::RemoveState(_)
+        ) {
             self.require_no_uninstall_quarantine(package)?;
         }
         let journal = self
@@ -215,14 +236,13 @@ impl InstallWorkflow {
             .get(package)
             .await
             .map_err(|error| InstallWorkflowError::Journal(RequiredJournalError::Storage(error)))?;
-        if self
+        let retained = self
             .options
             .state
             .get_shortcut_removal_anchor(package)
             .await
-            .map_err(InstallWorkflowError::State)?
-            .is_some()
-        {
+            .map_err(InstallWorkflowError::State)?;
+        if retained.is_some() && !matches!(preparation, RemovalPreparation::RemoveState(_)) {
             return Err(InstallWorkflowError::UninstallHasPendingOperation);
         }
         match (preparation, pending.as_ref()) {
@@ -260,15 +280,48 @@ impl InstallWorkflow {
                                     && !plan.pending()
                                     && plan.confirmed_steps() == plan.items().len() + 1))
                     }) => {}
+            (RemovalPreparation::RemoveState(operation_id), Some(entry))
+                if quarantined
+                    && entry.operation_id == operation_id
+                    && entry.target_path == target_path
+                    && entry.version.as_deref()
+                        == Some(current_release.version().to_string().as_str())
+                    && entry.shortcut_removal_plan.as_ref().is_some_and(|plan| {
+                        plan.publication_scope().is_some()
+                            && (plan.confirmed_steps() == plan.items().len() + 1
+                                || (!plan.pending()
+                                    && plan.confirmed_steps() == plan.items().len() + 2))
+                            && (retained.is_none()
+                                || plan.pending()
+                                || plan.confirmed_steps() == plan.items().len() + 2)
+                    }) => {}
             _ => return Err(InstallWorkflowError::UninstallHasPendingOperation),
         }
-        let state = self
+        let live_state = self
             .options
             .state
             .get(package)
             .await
-            .map_err(InstallWorkflowError::State)?
-            .ok_or(InstallWorkflowError::NotInstalled)?;
+            .map_err(InstallWorkflowError::State)?;
+        let state_missing = live_state.is_none();
+        let state = match (live_state, retained.as_ref()) {
+            (Some(state), None) => state,
+            (Some(state), Some(anchor)) if state == anchor.state => state,
+            (None, Some(anchor)) if matches!(preparation, RemovalPreparation::RemoveState(_)) => {
+                let entry = pending
+                    .as_ref()
+                    .ok_or_else(|| invalid("removal reservation is missing"))?;
+                let plan = entry
+                    .shortcut_removal_plan
+                    .as_ref()
+                    .ok_or_else(|| invalid("removal plan is missing"))?;
+                if !plan.pending() && plan.confirmed_steps() != plan.items().len() + 2 {
+                    return Err(invalid("installed state missing without removal intent"));
+                }
+                anchor.state.clone()
+            }
+            _ => return Err(InstallWorkflowError::NotInstalled),
+        };
         if state.target_path() != target_path {
             return Err(InstallWorkflowError::TargetPathChanged);
         }
@@ -364,7 +417,9 @@ impl InstallWorkflow {
             let mut removals = Vec::new();
             let advancing = matches!(
                 preparation,
-                RemovalPreparation::AdvanceLink(_) | RemovalPreparation::Quarantine(_)
+                RemovalPreparation::AdvanceLink(_)
+                    | RemovalPreparation::Quarantine(_)
+                    | RemovalPreparation::RemoveState(_)
             );
             let progress = pending
                 .as_ref()
@@ -515,9 +570,10 @@ impl InstallWorkflow {
                     previous: publication_evidence(
                         previous_release,
                         &previous_source,
-                        moved.active().previous_directory().ok_or(
-                            InstallWorkflowError::PreviousVersionUnavailable,
-                        )?,
+                        moved
+                            .active()
+                            .previous_directory()
+                            .ok_or(InstallWorkflowError::PreviousVersionUnavailable)?,
                         &previous_pin,
                     )?,
                 };
@@ -551,6 +607,93 @@ impl InstallWorkflow {
             let entry = match preparation {
                 RemovalPreparation::Quarantine(_) => {
                     return Err(invalid("unexpected quarantine preparation"));
+                }
+                RemovalPreparation::RemoveState(_) => {
+                    let entry = pending
+                        .as_ref()
+                        .ok_or_else(|| invalid("removal reservation is missing"))?;
+                    let mut durable = entry
+                        .shortcut_removal_plan
+                        .clone()
+                        .ok_or_else(|| invalid("removal plan is missing"))?;
+                    durable.verify_initial_evidence(&plan).map_err(|error| {
+                        InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+                    })?;
+                    let anchor = ShortcutRemovalAnchor {
+                        state: state.clone(),
+                        operation_id: entry.operation_id,
+                        plan_sha256: ArtifactDigest::parse_sha256(durable.plan_sha256())
+                            .map_err(|_| invalid("removal plan digest is invalid"))?,
+                    };
+                    if retained.as_ref().is_some_and(|old| old != &anchor) {
+                        return Err(invalid("scoped removal anchor changed"));
+                    }
+                    if durable.confirmed_steps() == actions.len() + 2 {
+                        if !state_missing || retained.as_ref() != Some(&anchor) {
+                            return Err(invalid("confirmed state removal evidence changed"));
+                        }
+                        Some(entry.clone())
+                    } else {
+                        if current_user_sid_sha256().map_err(InstallWorkflowError::Package)?
+                            != user
+                        {
+                            return Err(invalid("state removal user changed"));
+                        }
+                        let mut context =
+                            InstallerOperationContext::resume_shortcut_removal_required(
+                                entry.clone(),
+                                journal.clone(),
+                            )
+                            .await
+                            .map_err(InstallWorkflowError::Journal)?;
+                        if !durable.pending() {
+                            durable.begin_scoped_state_removal().map_err(|error| {
+                                InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+                            })?;
+                            context
+                                .checkpoint_shortcut_removal_required(durable.clone())
+                                .await
+                                .map_err(InstallWorkflowError::Journal)?;
+                        }
+                        if !state_missing {
+                            self.options
+                                .state
+                                .retain_shortcut_removal_anchor(&anchor)
+                                .await
+                                .map_err(InstallWorkflowError::State)?;
+                            self.options
+                                .state
+                                .delete_bound_shortcut_state(&state)
+                                .await
+                                .map_err(InstallWorkflowError::State)?;
+                        }
+                        if self
+                            .options
+                            .state
+                            .get(package)
+                            .await
+                            .map_err(InstallWorkflowError::State)?
+                            .is_some()
+                            || self
+                                .options
+                                .state
+                                .get_shortcut_removal_anchor(package)
+                                .await
+                                .map_err(InstallWorkflowError::State)?
+                                .as_ref()
+                                != Some(&anchor)
+                        {
+                            return Err(invalid("scoped state removal postcondition failed"));
+                        }
+                        durable.confirm_scoped_state_removal().map_err(|error| {
+                            InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+                        })?;
+                        context
+                            .checkpoint_shortcut_removal_required(durable)
+                            .await
+                            .map_err(InstallWorkflowError::Journal)?;
+                        Some(context.entry().clone())
+                    }
                 }
                 RemovalPreparation::Inspect => None,
                 RemovalPreparation::Reserve => {

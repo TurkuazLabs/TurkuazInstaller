@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.45
+// Version: 0.1.46
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1867,14 +1867,16 @@ mod tests {
                 assert!(deployment.current(&package).unwrap().is_none());
                 assert!(deployment.has_uninstall_quarantine(&package).unwrap());
                 assert!(state.get(&package).await.unwrap().is_some());
-                let moved = deployment.verify_uninstall_quarantine(&package).unwrap().unwrap();
+                let moved = deployment
+                    .verify_uninstall_quarantine(&package)
+                    .unwrap()
+                    .unwrap();
                 assert_eq!(
                     fs::read(moved.active().directory().join("App.exe")).unwrap(),
                     fs::read(next_payload.join("App.exe")).unwrap()
                 );
                 assert_eq!(
-                    fs::read(moved.active().previous_directory().unwrap().join("App.exe"))
-                        .unwrap(),
+                    fs::read(moved.active().previous_directory().unwrap().join("App.exe")).unwrap(),
                     fs::read(&fixture_exe).unwrap()
                 );
                 let replay = workflow
@@ -1884,7 +1886,101 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                assert_eq!(replay.shortcut_removal_plan, quarantined.shortcut_removal_plan);
+                assert_eq!(
+                    replay.shortcut_removal_plan,
+                    quarantined.shortcut_removal_plan
+                );
+                assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
+                let quarantined_foreign = moved.active().directory().join("state-foreign.txt");
+                fs::write(&quarantined_foreign, b"preserve").unwrap();
+                assert!(
+                    workflow
+                        .remove_updated_shortcut_installed_state_candidate(
+                            removal_request().await,
+                            reserved.operation_id,
+                        )
+                        .await
+                        .is_err()
+                );
+                assert!(state.get(&package).await.unwrap().is_some());
+                assert!(
+                    state
+                        .get_shortcut_removal_anchor(&package)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                fs::remove_file(&quarantined_foreign).unwrap();
+                // Simulate interruption after durable state intent and
+                // anchor creation, before the installed-state deletion.
+                let mut state_pending = quarantined.clone();
+                state_pending
+                    .shortcut_removal_plan
+                    .as_mut()
+                    .unwrap()
+                    .begin_scoped_state_removal()
+                    .unwrap();
+                let removal_anchor =
+                    turkuaz_installer_install_state_store::ShortcutRemovalAnchor {
+                        state: state.get(&package).await.unwrap().unwrap(),
+                        operation_id: reserved.operation_id,
+                        plan_sha256: turkuaz_installer_domain::artifact_digest::ArtifactDigest::parse_sha256(
+                            quarantine_plan.plan_sha256(),
+                        )
+                        .unwrap(),
+                    };
+                {
+                    let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+                    let _lease =
+                        turkuaz_installer_operation_lock::acquire_package_lock(&lock, &package)
+                            .unwrap();
+                    journal
+                        .save_shortcut_removal_checkpoint(&state_pending)
+                        .await
+                        .unwrap();
+                    state
+                        .retain_shortcut_removal_anchor(&removal_anchor)
+                        .await
+                        .unwrap();
+                }
+                let removed_state = workflow
+                    .remove_updated_shortcut_installed_state_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    removed_state
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .confirmed_steps(),
+                    actions.len() + 2
+                );
+                assert!(state.get(&package).await.unwrap().is_none());
+                assert_eq!(
+                    state.get_shortcut_removal_anchor(&package).await.unwrap(),
+                    Some(removal_anchor)
+                );
+                let state_replay = workflow
+                    .remove_updated_shortcut_installed_state_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    state_replay.shortcut_removal_plan,
+                    removed_state.shortcut_removal_plan
+                );
+                assert!(moved.active().directory().is_dir());
+                assert!(moved.active().previous_directory().unwrap().is_dir());
+                assert_eq!(
+                    fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
+                        .unwrap(),
+                    replacement_bytes
+                );
                 assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
                 // Test-only disposal of isolated fixture, not product removal.
                 drop(receipts);

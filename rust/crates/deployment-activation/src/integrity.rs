@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.15
+// Version: 0.1.16
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -403,7 +403,8 @@ impl VersionedDeploymentStore {
         directory: &Path,
         signed_payload: Option<&Path>,
     ) -> Result<AuditedRetentionPublication, DeploymentActivationError> {
-        let files = Self::verified_directory_files_at(package_root, package_id, version, directory)?;
+        let files =
+            Self::verified_directory_files_at(package_root, package_id, version, directory)?;
         if let Some(payload) = signed_payload {
             if collect_inventory(payload)? != files {
                 return Err(DeploymentActivationError::InvalidInventory(
