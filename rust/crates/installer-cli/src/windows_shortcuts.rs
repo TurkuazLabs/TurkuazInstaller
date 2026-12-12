@@ -1275,8 +1275,19 @@ mod tests {
         if !interrupted {
             let next_version = SemanticVersion::parse("1.1.0").unwrap();
             let next_archive = root.join("next.tzpkg");
+            let next_payload = root.join("next-source");
+            fs::create_dir(&next_payload).unwrap();
+            fs::copy(&fixture_exe, next_payload.join("App.exe")).unwrap();
+            // Distinct executable bytes exercise target digest replacement.
+            // This synthetic PE is never executed by the acceptance fixture.
+            fs::OpenOptions::new()
+                .append(true)
+                .open(next_payload.join("App.exe"))
+                .unwrap()
+                .write_all(b"Turkuaz QA updated payload")
+                .unwrap();
             build_full_package_with_entry_point(
-                &payload,
+                &next_payload,
                 &package,
                 &next_version,
                 &next_archive,
@@ -1319,6 +1330,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(update.owned_action_ids, check.owned_action_ids);
+            assert_ne!(update.current_targets, update.desired_targets);
             if boundary == RemovalBoundary::Maintenance {
                 let entry = workflow
                     .prepare_shortcut_maintenance_candidate(
@@ -1461,6 +1473,14 @@ mod tests {
                     transferred_plan.replacement_receipt_sha256()
                 );
                 assert!(active.directory().is_dir());
+                assert_eq!(
+                    fs::read(active.directory().join("App.exe")).unwrap(),
+                    fs::read(&fixture_exe).unwrap()
+                );
+                assert_eq!(
+                    fs::read(updated_active.directory().join("App.exe")).unwrap(),
+                    fs::read(next_payload.join("App.exe")).unwrap()
+                );
                 let replacement_bytes =
                     fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
                         .unwrap();
@@ -1498,6 +1518,43 @@ mod tests {
                         .await
                         .is_err()
                 );
+                // Updated deployments retain an older publication. Until its
+                // independent removal evidence is supported, reject uninstall
+                // without mutating the active state, receipt or live links.
+                let foreign_path = target.join("unrelated.txt");
+                fs::write(&foreign_path, b"preserve unrelated file").unwrap();
+                let update_guards = update
+                    .desired_targets
+                    .iter()
+                    .map(|evidence| {
+                        pin_published_integration_target(updated_active.directory(), evidence)
+                            .unwrap()
+                    })
+                    .collect();
+                let removal = workflow
+                    .uninstall_initial_shortcuts_candidate(
+                        &next_release,
+                        source(),
+                        &target_text,
+                        update_guards,
+                        &receipts,
+                    )
+                    .await;
+                assert!(matches!(
+                    removal,
+                    Err(InstallWorkflowError::ActiveAndInstalledStateMismatch)
+                ));
+                assert!(journal.get(&package).await.unwrap().is_none());
+                assert_eq!(state.get(&package).await.unwrap(), Some(updated_state));
+                assert_eq!(deployment.current(&package).unwrap(), Some(updated_active));
+                assert!(!deployment.has_uninstall_quarantine(&package).unwrap());
+                assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
+                assert_eq!(
+                    fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
+                        .unwrap(),
+                    replacement_bytes
+                );
+                assert!(active.directory().is_dir());
                 // Test-only teardown: remove exact newly published links by handle,
                 // then dispose the isolated temporary repository as a whole.
                 // The completed journal was already retired by the workflow.

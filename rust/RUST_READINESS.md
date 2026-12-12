@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.1
+Version: 1.2.2
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -79,6 +79,26 @@ ayri kontrol edilir. Acik production kapilari asagida kalir.
   Rust unit testlerinde dogrulandi.
 - Test ZIP'leri gecici GitHub Actions artifact'idir; imzali
   production release degildir.
+
+## 12 Aralik 2026 - Community maintenance adayi
+
+[PR #78](https://github.com/TurkuazLabs/TurkuazInstaller/pull/78)
+HEAD `1b317f305c8a28e9733f3c2df2618a8bcf56307a` icin
+[CI #48890635668](https://github.com/TurkuazLabs/TurkuazInstaller/actions/runs/48890635668)
+Linux ve Windows SUCCESS; alti test artifact'i roundtrip denetiminden gecti.
+Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
+
+- Kisayol maintenance servisinin kesintisiz update yolu aktif deployment,
+  receipt ve installed state degisimini tamamlar. Bu servis testi sentetik
+  manifest/trust kimligi kullanir; imzali CLI giris noktasi kabul testi degildir.
+- Onceki publication bulunan kurulumun kisayol uninstall akisi henuz
+  fail-closed durumdadir. Sadece aktif inventory dogrulanarak tum paket
+  kokunun silinmesine izin verilmemelidir.
+- Sonraki kabul: tum kaldirilacak publication'larin bagimsiz signed paket
+  kaniti ve kapsam baglama; bilinmeyen dosya/identity degisiminde mutation
+  olmamasi; normal ve interruption recovery dahil uninstall E2E.
+- Degisik executable icerigi ve update sonrasi reddedilen uninstall icin
+  genisletilen Windows fixture'in yeni exact-head CI sonucu gereklidir.
 
 ## Henuz acik kabul kapilari
 
