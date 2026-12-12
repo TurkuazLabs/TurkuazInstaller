@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.4
+Version: 1.2.5
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -124,6 +124,19 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   senaryolarini kapsar. Yeni CI sonucu gereklidir.
 - Live Windows handle, durable plan ve quarantine recovery baglari
   tamamlanmadan iki publication silme yetkisi verilmez.
+
+### Iki publication icin live Windows kaniti
+
+- 83. asama CI #48948350923 Windows SUCCESS; Linux tek rustfmt
+  diagnostic nedeniyle durdu. Gozlenen format duzeltmesi uygulandi.
+- Iki publication icin mevcut retention handle adapter'i kullanilir;
+  dosya ve root kimlikleri birlikte denetlenir, alias reddedilir ve
+  payload envanterleri guard'lar tutulurken yeniden karsilastirilir.
+- Windows acceptance fixture iki ayri root ve dosya kimligi, write
+  ve rename reddi, guard birakildiginda write handle erisimi kontrolu
+  icerir. Yeni exact-head CI gereklidir.
+- Directory membership ve metadata records sabitlenmis degildir;
+  durable plan, quarantine recovery ve gercek silme yetkisi aciktir.
 
 ## Henuz acik kabul kapilari
 

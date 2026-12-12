@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.40
+// Version: 0.1.41
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1554,6 +1554,42 @@ mod tests {
                             .verify_two_publication_uninstall_scope(&previous_stage, &active_stage)
                             .is_err()
                     );
+                    let (current_pin, previous_pin) = deployment
+                        .pin_two_publication_uninstall_scope(&active_stage, &previous_stage)
+                        .unwrap();
+                    assert!(current_pin.windows_root_identity.is_some());
+                    assert!(previous_pin.windows_root_identity.is_some());
+                    assert_ne!(
+                        current_pin.windows_root_identity,
+                        previous_pin.windows_root_identity
+                    );
+                    assert_eq!(current_pin.files.len(), 1);
+                    assert_eq!(previous_pin.files.len(), 1);
+                    assert!(current_pin.files[0].windows_file_identity.is_some());
+                    assert!(previous_pin.files[0].windows_file_identity.is_some());
+                    assert_ne!(
+                        current_pin.files[0].windows_file_identity,
+                        previous_pin.files[0].windows_file_identity
+                    );
+                    for publication in [&updated_active, &active] {
+                        assert!(
+                            fs::OpenOptions::new()
+                                .write(true)
+                                .open(publication.directory().join("App.exe"))
+                                .is_err()
+                        );
+                        let renamed = publication.directory().with_extension("qa-rename");
+                        assert!(fs::rename(publication.directory(), renamed).is_err());
+                    }
+                    drop((current_pin, previous_pin));
+                    for publication in [&updated_active, &active] {
+                        assert!(
+                            fs::OpenOptions::new()
+                                .write(true)
+                                .open(publication.directory().join("App.exe"))
+                                .is_ok()
+                        );
+                    }
                     let extra = active.directory().join("foreign.txt");
                     fs::write(&extra, b"foreign old publication file").unwrap();
                     assert!(

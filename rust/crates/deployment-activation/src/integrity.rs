@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.13
+// Version: 0.1.14
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -201,12 +201,31 @@ impl VersionedDeploymentStore {
     /// Read-only evidence for exactly the current and previous publications.
     /// Caller holds the package lock and independently verifies both signed
     /// release sources before staging. Never derive stages from local inventory.
-    /// No deletion authorization, live handles or automatic recovery.
+    /// No deletion authorization or automatic recovery. Drops any live
+    /// guards before returning the counts.
     pub fn verify_two_publication_uninstall_scope(
         &self,
         active_stage: &turkuaz_installer_package_engine::PackageStage,
         previous_stage: &turkuaz_installer_package_engine::PackageStage,
     ) -> Result<(usize, usize), DeploymentActivationError> {
+        let (current, previous) =
+            self.pin_two_publication_uninstall_scope(active_stage, previous_stage)?;
+        Ok((current.files.len(), previous.files.len()))
+    }
+
+    /// @dev-id TIZ-DEPLOY-UNINSTALL-SCOPE-021
+    /// Hold both independently audited publication guards through caller-side
+    /// validation. Windows denies file mutation and ordinary directory rename
+    /// while these guards live. Does not freeze directory membership, pin
+    /// metadata records, authorize deletion, or establish recovery evidence.
+    pub fn pin_two_publication_uninstall_scope(
+        &self,
+        active_stage: &turkuaz_installer_package_engine::PackageStage,
+        previous_stage: &turkuaz_installer_package_engine::PackageStage,
+    ) -> Result<
+        (AuditedRetentionPublication, AuditedRetentionPublication),
+        DeploymentActivationError,
+    > {
         let package = active_stage.package_id();
         if previous_stage.package_id() != package || self.has_uninstall_quarantine(package)? {
             return Err(DeploymentActivationError::ActiveDeploymentMismatch);
@@ -228,23 +247,51 @@ impl VersionedDeploymentStore {
         let root = self.package_root(package);
         let directories = [active.directory(), previous];
         verify_uninstall_layout(&root, &directories)?;
-        let mut counts = [0; 2];
-        for (index, (directory, stage)) in directories
-            .into_iter()
-            .zip([active_stage, previous_stage])
-            .enumerate()
+        let current_audit = self.audit_directory_usage(
+            package,
+            active_stage.version(),
+            active.directory(),
+            Some(active_stage.payload_directory()),
+        )?;
+        let previous_audit = self.audit_directory_usage(
+            package,
+            previous_stage.version(),
+            previous,
+            Some(previous_stage.payload_directory()),
+        )?;
+        #[cfg(windows)]
         {
+            let mut identities = std::collections::HashSet::new();
+            for audit in [&current_audit, &previous_audit] {
+                let root_id = audit.windows_root_identity.as_deref().ok_or(
+                    DeploymentActivationError::InvalidLayout("uninstall root identity missing"),
+                )?;
+                if !identities.insert(root_id) {
+                    return Err(DeploymentActivationError::IntegrityMismatch);
+                }
+                for file in &audit.files {
+                    let file_id = file.windows_file_identity.as_deref().ok_or(
+                        DeploymentActivationError::InvalidLayout("uninstall file identity missing"),
+                    )?;
+                    if !identities.insert(file_id) {
+                        return Err(DeploymentActivationError::IntegrityMismatch);
+                    }
+                }
+            }
+        }
+        verify_uninstall_layout(&root, &directories)?;
+        // Directory handles deny rename but do not prevent adding a child.
+        // Recheck complete payload sets while both guards remain alive.
+        for (directory, stage) in directories.into_iter().zip([active_stage, previous_stage]) {
             let local = self.verified_directory_files(package, stage.version(), directory)?;
             if local != collect_inventory(stage.payload_directory())? {
                 return Err(DeploymentActivationError::IntegrityMismatch);
             }
-            counts[index] = local.len();
         }
-        verify_uninstall_layout(&root, &directories)?;
         if self.current(package)?.as_ref() != Some(&active) {
             return Err(DeploymentActivationError::ActiveDeploymentMismatch);
         }
-        Ok((counts[0], counts[1]))
+        Ok((current_audit, previous_audit))
     }
 
     /// Verify a selected publication against its own local integrity inventory.
@@ -716,12 +763,9 @@ fn verify_uninstall_layout(
     let mut inventories = Vec::with_capacity(directories.len());
     for directory in directories {
         ensure_existing_real_directory(directory)?;
-        let key = directory
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(DeploymentActivationError::InvalidLayout(
-                "invalid publication key",
-            ))?;
+        let key = directory.file_name().and_then(|name| name.to_str()).ok_or(
+            DeploymentActivationError::InvalidLayout("invalid publication key"),
+        )?;
         inventories.push(inventory_path(root, key));
     }
     let inventory_paths: Vec<_> = inventories.iter().map(PathBuf::as_path).collect();
@@ -746,10 +790,7 @@ fn require_exact_entries(
     let mut count = 0;
     for entry in fs::read_dir(directory).map_err(DeploymentActivationError::Io)? {
         let path = entry.map_err(DeploymentActivationError::Io)?.path();
-        if !expected
-            .iter()
-            .any(|candidate| *candidate == path.as_path())
-        {
+        if !expected.contains(&path.as_path()) {
             return Err(DeploymentActivationError::InvalidLayout(
                 "unclassified entry in uninstall scope",
             ));
