@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.7
+Version: 1.2.8
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -161,6 +161,19 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   ve recovery bu asamada etkin degildir.
 - Windows fixture tekrar uretim, execution reddi, foreign payload
   dosyasi ve journal absence kontrollerini kapsar. Exact-head CI gerekli.
+
+### Scoped kaldirma rezervasyonu ve baslamamis islemin iptali
+
+- 85. asama exact-head CI #48953143388 Linux/Windows SUCCESS.
+  86. asama Windows SUCCESS, Linux rustfmt FAIL; diagnostic uygulandi.
+- Mevcut preflight, package lock ve live guard altinda scope'u
+  kalici journal olarak reserve edebilir. Staging temizligi once yapilir.
+- Iptal yalnizca ayni operation ID, yeniden uretilen kanit ve exact
+  durable snapshot eslesmesinde, progress yokken mumkundur.
+- Regression: duplicate reserve, stale cancel, degismis payload ile
+  cancel reddi, exact cancel ve journal absence. Yeni CI gereklidir.
+- Scoped plan hala mutation yapamaz. CLI exposure, quarantine recovery,
+  metadata pin ve gercek payload disposition aciktir.
 
 ## Henuz acik kabul kapilari
 

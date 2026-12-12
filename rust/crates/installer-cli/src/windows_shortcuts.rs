@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.42
+// Version: 0.1.43
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1637,7 +1637,10 @@ mod tests {
                     scope.current.release.version,
                     next_release.version().to_string()
                 );
-                assert_eq!(scope.previous.release.version, release.version().to_string());
+                assert_eq!(
+                    scope.previous.release.version,
+                    release.version().to_string()
+                );
                 assert_eq!(scope.current.files.len(), 1);
                 assert_eq!(scope.previous.files.len(), 1);
                 assert!(candidate.begin_next().is_err());
@@ -1656,7 +1659,53 @@ mod tests {
                         .is_err()
                 );
                 assert_eq!(fs::read(&foreign).unwrap(), b"preserve");
-                fs::remove_file(foreign).unwrap();
+                fs::remove_file(&foreign).unwrap();
+                let reservation = workflow
+                    .reserve_updated_shortcut_removal_candidate(removal_request().await)
+                    .await
+                    .unwrap();
+                let stored = journal.get(&package).await.unwrap().unwrap();
+                assert_eq!(stored.operation_id, reservation.operation_id);
+                assert_eq!(stored.shortcut_removal_plan.as_ref(), Some(&candidate));
+                assert!(
+                    workflow
+                        .reserve_updated_shortcut_removal_candidate(removal_request().await)
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    workflow
+                        .cancel_updated_shortcut_removal_candidate(
+                            removal_request().await,
+                            uuid::Uuid::new_v4(),
+                        )
+                        .await
+                        .is_err()
+                );
+                fs::write(&foreign, b"preserve").unwrap();
+                assert!(
+                    workflow
+                        .cancel_updated_shortcut_removal_candidate(
+                            removal_request().await,
+                            reservation.operation_id,
+                        )
+                        .await
+                        .is_err()
+                );
+                assert_eq!(
+                    journal.get(&package).await.unwrap().unwrap().operation_id,
+                    reservation.operation_id
+                );
+                assert_eq!(fs::read(&foreign).unwrap(), b"preserve");
+                fs::remove_file(&foreign).unwrap();
+                workflow
+                    .cancel_updated_shortcut_removal_candidate(
+                        removal_request().await,
+                        reservation.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert!(journal.get(&package).await.unwrap().is_none());
                 // The scoped plan is not executable until recovery and
                 // disposition are implemented. Legacy removal stays blocked.
                 let foreign_path = target.join("unrelated.txt");

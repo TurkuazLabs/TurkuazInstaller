@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall_preflight.rs
 // Amac: Guncellenmis kurulum icin bagimsiz ve salt okunur kaldirma plani hazirlamak
 // Modul - Rust Windows Service
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Iki verified artifact, live publication ve bound receipt kanitlarini birlestirir
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -9,14 +9,12 @@ use std::{fs, io, path::Path};
 
 use turkuaz_installer_artifact_validation::VerifiedArtifact;
 use turkuaz_installer_deployment_activation::AuditedRetentionPublication;
-use turkuaz_installer_domain::{
-    integrations::WindowsShortcutLocation, release::PackageRelease,
-};
-use turkuaz_installer_operation_context::RequiredJournalError;
+use turkuaz_installer_domain::{integrations::WindowsShortcutLocation, release::PackageRelease};
+use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJournalError};
 use turkuaz_installer_operation_journal::{
-    PublicationRemovalEvidence, RetentionFile, ShortcutIntent, ShortcutMaintenanceRelease,
-    ShortcutOutcome, ShortcutPlanIdentity, ShortcutRemovalItem, ShortcutRemovalPlan,
-    TwoPublicationRemovalScope,
+    JournalEntry, PublicationRemovalEvidence, RetentionFile, ShortcutIntent,
+    ShortcutMaintenanceRelease, ShortcutOutcome, ShortcutPlanIdentity, ShortcutRemovalItem,
+    ShortcutRemovalPlan, TwoPublicationRemovalScope,
 };
 use turkuaz_installer_operation_lock::acquire_package_lock;
 use turkuaz_installer_package_engine::{
@@ -38,6 +36,13 @@ pub struct UpdatedShortcutRemovalRequest<'a> {
     pub target_path: &'a str,
     pub limits: PackageExtractionLimits,
     pub receipt_folder: &'a PinnedShortcutFolder,
+}
+
+#[derive(Clone, Copy)]
+enum RemovalPreparation {
+    Inspect,
+    Reserve,
+    Cancel(Uuid),
 }
 
 fn invalid(message: &'static str) -> InstallWorkflowError {
@@ -90,6 +95,40 @@ impl InstallWorkflow {
         &self,
         request: UpdatedShortcutRemovalRequest<'_>,
     ) -> Result<ShortcutRemovalPlan, InstallWorkflowError> {
+        self.prepare_updated_removal(request, RemovalPreparation::Inspect)
+            .await
+            .map(|(plan, _)| plan)
+    }
+
+    /// Reserve an initial scoped plan while the independently verified
+    /// evidence and package lock are still live. No removal step is enabled.
+    pub async fn reserve_updated_shortcut_removal_candidate(
+        &self,
+        request: UpdatedShortcutRemovalRequest<'_>,
+    ) -> Result<JournalEntry, InstallWorkflowError> {
+        self.prepare_updated_removal(request, RemovalPreparation::Reserve)
+            .await?
+            .1
+            .ok_or_else(|| invalid("removal reservation is missing"))
+    }
+
+    /// Cancel only the specified untouched scoped reservation after rebuilding
+    /// its evidence. Never cancel a legacy or partially executed removal.
+    pub async fn cancel_updated_shortcut_removal_candidate(
+        &self,
+        request: UpdatedShortcutRemovalRequest<'_>,
+        operation_id: Uuid,
+    ) -> Result<(), InstallWorkflowError> {
+        self.prepare_updated_removal(request, RemovalPreparation::Cancel(operation_id))
+            .await
+            .map(|_| ())
+    }
+
+    async fn prepare_updated_removal(
+        &self,
+        request: UpdatedShortcutRemovalRequest<'_>,
+        preparation: RemovalPreparation,
+    ) -> Result<(ShortcutRemovalPlan, Option<JournalEntry>), InstallWorkflowError> {
         let UpdatedShortcutRemovalRequest {
             current_release,
             previous_release,
@@ -135,20 +174,33 @@ impl InstallWorkflow {
             .ok_or(InstallWorkflowError::Journal(
                 RequiredJournalError::MissingRepository,
             ))?;
-        if journal
+        let pending = journal
             .get(package)
             .await
-            .map_err(|error| InstallWorkflowError::Journal(RequiredJournalError::Storage(error)))?
+            .map_err(|error| InstallWorkflowError::Journal(RequiredJournalError::Storage(error)))?;
+        if self
+            .options
+            .state
+            .get_shortcut_removal_anchor(package)
+            .await
+            .map_err(InstallWorkflowError::State)?
             .is_some()
-            || self
-                .options
-                .state
-                .get_shortcut_removal_anchor(package)
-                .await
-                .map_err(InstallWorkflowError::State)?
-                .is_some()
         {
             return Err(InstallWorkflowError::UninstallHasPendingOperation);
+        }
+        match (preparation, pending.as_ref()) {
+            (RemovalPreparation::Inspect | RemovalPreparation::Reserve, None) => {}
+            (RemovalPreparation::Cancel(operation_id), Some(entry))
+                if entry.operation_id == operation_id
+                    && entry.target_path == target_path
+                    && entry.version.as_deref()
+                        == Some(current_release.version().to_string().as_str())
+                    && entry.shortcut_removal_plan.as_ref().is_some_and(|plan| {
+                        plan.publication_scope().is_some()
+                            && plan.confirmed_steps() == 0
+                            && !plan.pending()
+                    }) => {}
+            _ => return Err(InstallWorkflowError::UninstallHasPendingOperation),
         }
         let state = self
             .options
@@ -298,17 +350,51 @@ impl InstallWorkflow {
             {
                 return Err(invalid("removal preflight identity changed"));
             }
+            // Clean the invocation-owned stage before changing durable
+            // state. A cleanup failure must not hide a successful reservation.
+            fs::remove_dir_all(&workspace).map_err(InstallWorkflowError::Io)?;
+            let entry = match preparation {
+                RemovalPreparation::Inspect => None,
+                RemovalPreparation::Reserve => {
+                    let context = InstallerOperationContext::start_shortcut_removal_required(
+                        package.clone(),
+                        current_release.version().to_string(),
+                        target_path.to_owned(),
+                        self.options.journal.clone(),
+                        plan.clone(),
+                    )
+                    .await
+                    .map_err(InstallWorkflowError::Journal)?;
+                    Some(context.entry().clone())
+                }
+                RemovalPreparation::Cancel(_) => {
+                    let entry = pending
+                        .as_ref()
+                        .ok_or_else(|| invalid("removal reservation is missing"))?;
+                    entry
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .ok_or_else(|| invalid("removal plan is missing"))?
+                        .verify_initial_evidence(&plan)
+                        .map_err(|error| {
+                            InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+                        })?;
+                    journal
+                        .cancel_unstarted_scoped_removal_checkpoint(entry)
+                        .await
+                        .map_err(|error| {
+                            InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+                        })?;
+                    None
+                }
+            };
             drop((links, folders, receipt, current_pin, previous_pin));
-            Ok(plan)
+            Ok((plan, entry))
         }
         .await;
-        let cleanup = fs::remove_dir_all(&workspace).map_err(InstallWorkflowError::Io);
-        match result {
-            Ok(plan) => {
-                cleanup?;
-                Ok(plan)
-            }
-            Err(error) => Err(error),
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&workspace);
         }
+        result
     }
 }
