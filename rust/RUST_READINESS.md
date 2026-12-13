@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.16
+Version: 1.2.17
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -296,6 +296,21 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   Exact-head CI gereklidir.
 - Directory/metadata disposition henuz kapali; sonraki adimda
   exact cleanup prefix ve nonrecursive directory disposition gerekir.
+
+### Scoped cleanup sirali checkpoint ve empty directory adapter
+
+- 95. asama #49074941388 Windows SUCCESS, Linux rustfmt FAIL;
+  gozlenen diagnostic uygulandi.
+- Cleanup reservation mutable intent/confirm prefix'i tasir.
+  Metadata, reverse lexical directory order, root last. Immutable
+  cleanup digest ve original anchor digest degismez. Skipped/stale
+  progress reddedilir; son root checkpoint bile removal'i bitirmez.
+- Windows adapter exact directory ID, parent pins, reparse ve
+  emptiness kontrolu ile handle disposition yapar. Recursive
+  silme yoktur. Replacement/nonempty directory regression eklendi.
+- Workflow cleanup execution halen kapali. Partial cleanup tree
+  audit, metadata disposition, receipt ve journal retirement
+  sonraki kabul kapilaridir. Exact-head CI gereklidir.
 
 ## Henuz acik kabul kapilari
 

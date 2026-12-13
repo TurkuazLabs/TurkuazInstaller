@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.15
+// Version: 0.4.16
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -35,8 +35,8 @@ pub use shortcut_plan::{
     ShortcutCreationPlan, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
 };
 pub use shortcut_removal::{
-    PublicationRemovalEvidence, ScopedCleanupDirectory, ScopedCleanupEvidence, ShortcutRemovalItem,
-    ShortcutRemovalPlan, ShortcutRemovalStep, TwoPublicationRemovalScope,
+    PublicationRemovalEvidence, ScopedCleanupDirectory, ScopedCleanupEvidence, ScopedCleanupStep,
+    ShortcutRemovalItem, ShortcutRemovalPlan, ShortcutRemovalStep, TwoPublicationRemovalScope,
 };
 
 const MAX_JOURNAL_BYTES: u64 = 1024 * 1024;

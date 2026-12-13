@@ -1,16 +1,11 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity/partial_uninstall.rs
 // Amac: Kismi quarantine icin signed envanter ve monoton dosya prefix denetimi
 // Modul - Rust Windows Library
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Kalan nesneleri pinler; kayitsiz eksik ve yabanci nesneleri reddeder
 // Bagimli Oldugu Katman: Service | Security | Infrastructure
 
-use std::{
-    collections::HashSet,
-    fs, io,
-    io::Read,
-    path::Path,
-};
+use std::{collections::HashSet, fs, io, io::Read, path::Path};
 
 use sha2::{Digest, Sha256};
 

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/lib.rs
 // Amac: Verified Turkuaz package archive'larini uygulamadan once guvenli staging alanina cikarmak
 // Modul - Rust Library
-// Version: 1.0.28
+// Version: 1.0.29
 // Aciklama: ZIP-slip, Windows path collision, symlink, duplicate entry ve archive bomb sinirlarini uygular
 // Bagimli Oldugu Katman: Service | Tool
 
@@ -37,8 +37,9 @@ pub use local_install_receipt::{
 };
 #[cfg(windows)]
 pub use local_install_receipt::{
-    PinnedWindowsRetention, PreparedWindowsPayloadFile, capture_verified_windows_file_identities,
-    pin_verified_windows_retention, preflight_verified_windows_files,
+    PinnedWindowsRetention, PreparedWindowsCleanupDirectory, PreparedWindowsPayloadFile,
+    capture_verified_windows_file_identities, pin_verified_windows_retention,
+    preflight_verified_windows_files, prepare_verified_windows_cleanup_directory,
     prepare_verified_windows_payload_file, refuse_running_binary_resources, running_resource,
 };
 pub use malware_scan::{

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall_payload.rs
 // Amac: Scoped kaldirmada tek verified payload dosyasini journal ile kaldirmak
 // Modul - Rust Windows Service
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Bagimsiz stage, anchor, receipt ve kalan quarantine kanitini yeniden dogrular
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -310,7 +310,8 @@ impl InstallWorkflow {
                 )
                 .await
                 .map_err(InstallWorkflowError::Journal)?;
-                plan.reserve_scoped_cleanup(evidence).map_err(journal_error)?;
+                plan.reserve_scoped_cleanup(evidence)
+                    .map_err(journal_error)?;
                 context
                     .checkpoint_shortcut_removal_required(plan)
                     .await

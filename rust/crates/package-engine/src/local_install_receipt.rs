@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.21
+// Version: 0.1.22
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -672,6 +672,100 @@ pub fn prepare_verified_windows_payload_file(
     })
 }
 
+/// Holds the exact empty directory and all of its parent directory handles.
+/// No recursive deletion is provided.
+#[cfg(windows)]
+pub struct PreparedWindowsCleanupDirectory {
+    path: PathBuf,
+    handle: Option<fs::File>,
+    _parents: std::collections::HashMap<PathBuf, fs::File>,
+}
+
+#[cfg(windows)]
+impl PreparedWindowsCleanupDirectory {
+    pub fn is_present(&self) -> bool {
+        self.handle.is_some()
+    }
+
+    /// Caller holds package lock and persisted the matching intent.
+    /// Windows rejects directory disposition if a child remains.
+    pub fn remove(self) -> Result<(), PackageEngineError> {
+        let handle = self
+            .handle
+            .ok_or(invalid("verified cleanup directory is absent"))?;
+        if fs::read_dir(&self.path)
+            .map_err(PackageEngineError::Io)?
+            .next()
+            .is_some()
+        {
+            return Err(invalid("verified cleanup directory is not empty"));
+        }
+        remove_verified_windows_handle(handle)?;
+        match fs::symlink_metadata(&self.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(PackageEngineError::Io(error)),
+            Ok(_) => Err(invalid("cleanup directory removal is not confirmed")),
+        }
+    }
+}
+
+/// @dev-id TI-WIN-SCOPED-CLEANUP-DIR-010
+/// Open only a non-root absolute directory with DELETE access and deny
+/// concurrent renames. An absent observation requires independent journal
+/// replay authorization. Never follows junctions or deletes children.
+#[cfg(windows)]
+pub fn prepare_verified_windows_cleanup_directory(
+    path: &Path,
+    expected_identity: &str,
+) -> Result<PreparedWindowsCleanupDirectory, PackageEngineError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+    };
+
+    if !path.is_absolute() {
+        return Err(invalid("cleanup directory must be absolute"));
+    }
+    let parent = path
+        .parent()
+        .ok_or(invalid("cleanup directory must not be a volume root"))?;
+    let mut parents = std::collections::HashMap::new();
+    pin_retention_ancestors(parent, &mut parents)?;
+    let handle = match fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | WINDOWS_DELETE_ACCESS)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    {
+        Ok(handle) => Some(handle),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(PackageEngineError::Io(error)),
+    };
+    if let Some(file) = &handle {
+        let metadata = file.metadata().map_err(PackageEngineError::Io)?;
+        if !metadata.is_dir()
+            || is_reparse(&metadata)
+            || metadata.file_type().is_symlink()
+            || windows_file_identity(file)? != expected_identity
+        {
+            return Err(invalid("cleanup directory identity changed"));
+        }
+        if fs::read_dir(path)
+            .map_err(PackageEngineError::Io)?
+            .next()
+            .is_some()
+        {
+            return Err(invalid("cleanup directory is not empty"));
+        }
+    }
+    Ok(PreparedWindowsCleanupDirectory {
+        path: path.to_path_buf(),
+        handle,
+        _parents: parents,
+    })
+}
+
 /// @dev-id TI-WIN-RETENTION-PREFLIGHT-001
 /// @purpose Pin and verify all selected files with DELETE access, without deleting.
 /// @contract Input must originate from an independently verified package inventory.
@@ -752,9 +846,9 @@ impl PinnedWindowsRetention {
             .strip_prefix(&self.root_path)
             .map_err(|_| invalid("cleanup directory escaped verified root"))?;
         if relative.as_os_str().is_empty()
-            || !relative.components().all(|component| {
-                matches!(component, std::path::Component::Normal(_))
-            })
+            || !relative
+                .components()
+                .all(|component| matches!(component, std::path::Component::Normal(_)))
         {
             return Err(invalid("invalid cleanup directory path"));
         }
@@ -1135,6 +1229,36 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::rename(&original, &path).unwrap();
         assert_eq!(capture(), first);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scoped_cleanup_directory_preserves_nonempty_and_replacement_objects() {
+        let (base, target) = fixture();
+        let directory = target.join("empty");
+        let moved = target.join("original");
+        fs::create_dir(&directory).unwrap();
+        let mut guard = pin_verified_windows_retention(&target, []).unwrap();
+        let identity = guard.pin_cleanup_directory(&directory).unwrap();
+        drop(guard);
+        fs::write(directory.join("foreign.txt"), b"preserve").unwrap();
+        assert!(prepare_verified_windows_cleanup_directory(&directory, &identity).is_err());
+        assert_eq!(fs::read(directory.join("foreign.txt")).unwrap(), b"preserve");
+        fs::remove_file(directory.join("foreign.txt")).unwrap();
+        fs::rename(&directory, &moved).unwrap();
+        fs::create_dir(&directory).unwrap();
+        assert!(prepare_verified_windows_cleanup_directory(&directory, &identity).is_err());
+        fs::remove_dir(&directory).unwrap();
+        fs::rename(&moved, &directory).unwrap();
+        let prepared = prepare_verified_windows_cleanup_directory(&directory, &identity).unwrap();
+        assert!(prepared.is_present());
+        assert!(fs::rename(&directory, &moved).is_err());
+        prepared.remove().unwrap();
+        let absent = prepare_verified_windows_cleanup_directory(&directory, &identity).unwrap();
+        assert!(!absent.is_present());
+        assert!(absent.remove().is_err());
+        assert!(target.join("bin/hello.txt").is_file());
         fs::remove_dir_all(base).unwrap();
     }
 
