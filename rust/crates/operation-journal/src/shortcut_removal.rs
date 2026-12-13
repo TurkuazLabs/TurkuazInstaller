@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
 // Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
 // Modul - Rust Repository Contract
-// Version: 0.1.9
+// Version: 0.1.10
 // Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -132,6 +132,30 @@ pub enum ShortcutRemovalStep {
     RemoveReceipt,
 }
 
+/// Observed directory identity relative to the quarantine root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct ScopedCleanupDirectory {
+    pub path: String,
+    pub object_id: String,
+}
+
+/// Frozen cleanup evidence, separate from the original anchor digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+pub struct ScopedCleanupEvidence {
+    pub root_id: String,
+    pub metadata: Vec<RetentionFile>,
+    pub directories: Vec<ScopedCleanupDirectory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+struct ScopedCleanupReservation {
+    evidence: ScopedCleanupEvidence,
+    sha256: String,
+}
+
 /// Mutable prefix over the immutable current-then-previous file list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
@@ -151,6 +175,8 @@ pub struct ShortcutRemovalPlan {
     publication_scope: Option<TwoPublicationRemovalScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scoped_payload_progress: Option<ScopedPayloadProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scoped_cleanup: Option<ScopedCleanupReservation>,
     plan_sha256: String,
     confirmed_steps: usize,
     pending: bool,
@@ -174,6 +200,7 @@ impl ShortcutRemovalPlan {
             items,
             publication_scope: None,
             scoped_payload_progress: None,
+            scoped_cleanup: None,
             plan_sha256: String::new(),
             confirmed_steps: 0,
             pending: false,
@@ -233,6 +260,7 @@ impl ShortcutRemovalPlan {
         if initial.confirmed_steps != 0
             || initial.pending
             || initial.scoped_payload_progress.is_some()
+            || initial.scoped_cleanup.is_some()
             || self.identity != initial.identity
             || self.receipt_sha256 != initial.receipt_sha256
             || self.receipt_folder_id != initial.receipt_folder_id
@@ -326,6 +354,138 @@ impl ShortcutRemovalPlan {
             confirmed: self.scoped_payload_confirmed() + 1,
             pending: false,
         });
+        Ok(())
+    }
+
+    pub fn scoped_cleanup_evidence(&self) -> Option<&ScopedCleanupEvidence> {
+        self.scoped_cleanup.as_ref().map(|record| &record.evidence)
+    }
+
+    fn cleanup_digest(&self, evidence: &ScopedCleanupEvidence) -> Result<String, JournalError> {
+        let bytes =
+            serde_json::to_vec(&(&self.plan_sha256, evidence)).map_err(JournalError::Json)?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
+    }
+
+    /// Bind an exact, independently observed empty-payload snapshot once.
+    /// No cleanup disposition is enabled by this reservation.
+    pub fn reserve_scoped_cleanup(
+        &mut self,
+        evidence: ScopedCleanupEvidence,
+    ) -> Result<(), JournalError> {
+        self.validate()?;
+        if self.scoped_cleanup.is_some() {
+            return Err(invalid("scoped cleanup already reserved"));
+        }
+        self.validate_cleanup_evidence(&evidence)?;
+        let sha256 = self.cleanup_digest(&evidence)?;
+        self.scoped_cleanup = Some(ScopedCleanupReservation { evidence, sha256 });
+        Ok(())
+    }
+
+    fn validate_cleanup_evidence(
+        &self,
+        evidence: &ScopedCleanupEvidence,
+    ) -> Result<(), JournalError> {
+        let scope = self
+            .publication_scope
+            .as_ref()
+            .ok_or(invalid("cleanup requires publication scope"))?;
+        if self.pending
+            || self.next_step() != Some(ShortcutRemovalStep::RemovePayload)
+            || self.scoped_payload_pending()
+            || self.scoped_payload_confirmed()
+                != scope.current.files.len() + scope.previous.files.len()
+            || !valid_object(&evidence.root_id)
+            || evidence.root_id[..16] != scope.current.root_id[..16]
+            || evidence.metadata.len() != 3
+            || evidence.directories.len() > 1024
+        {
+            return Err(invalid("invalid scoped cleanup boundary"));
+        }
+        let mut identities = HashSet::new();
+        identities.insert(self.receipt_folder_id.as_str());
+        for item in &self.items {
+            identities.insert(item.intent.folder_object_id.as_str());
+            identities.insert(item.recorded.object_id.as_str());
+        }
+        for publication in [&scope.current, &scope.previous] {
+            identities.insert(publication.root_id.as_str());
+            for file in &publication.files {
+                identities.insert(file.windows_file_identity.as_deref().ok_or(invalid(
+                    "publication file identity missing",
+                ))?);
+            }
+        }
+        if !identities.insert(evidence.root_id.as_str()) {
+            return Err(invalid("cleanup root aliases existing evidence"));
+        }
+        let expected_metadata = [
+            "active.json".to_owned(),
+            format!("integrity/{}.json", scope.current.directory_key),
+            format!("integrity/{}.json", scope.previous.directory_key),
+        ];
+        for (index, (file, path)) in evidence.metadata.iter().zip(expected_metadata).enumerate() {
+            let id = file.windows_file_identity.as_deref().ok_or(invalid(
+                "cleanup metadata identity missing",
+            ))?;
+            let limit = if index == 0 { 4096 } else { 64 * 1024 * 1024 };
+            if file.path != path
+                || !valid_object(id)
+                || id[..16] != evidence.root_id[..16]
+                || !identities.insert(id)
+                || !valid_digest(&file.sha256)
+                || file.size_bytes == 0
+                || file.size_bytes > limit
+            {
+                return Err(invalid("invalid cleanup metadata evidence"));
+            }
+        }
+        let mut required = vec!["integrity".to_owned(), "versions".to_owned()];
+        let mut allowed = HashSet::new();
+        for publication in [&scope.current, &scope.previous] {
+            let base = format!("versions/{}", publication.directory_key);
+            required.push(base.clone());
+            for file in &publication.files {
+                for (index, _) in file.path.match_indices('/') {
+                    allowed.insert(format!("{base}/{}", &file.path[..index]));
+                }
+            }
+        }
+        allowed.extend(required.iter().cloned());
+        let mut seen = HashSet::new();
+        let mut last: Option<&str> = None;
+        for directory in &evidence.directories {
+            let path = directory.path.as_str();
+            if !allowed.contains(path)
+                || path.len() > MAX_SCOPE_PATH_BYTES + 256
+                || last.is_some_and(|previous| previous >= path)
+                || !valid_object(&directory.object_id)
+                || directory.object_id[..16] != evidence.root_id[..16]
+            {
+                return Err(invalid("invalid cleanup directory evidence"));
+            }
+            let publication = [&scope.current, &scope.previous]
+                .into_iter()
+                .find(|publication| path == format!("versions/{}", publication.directory_key));
+            if let Some(publication) = publication {
+                if directory.object_id != publication.root_id {
+                    return Err(invalid("cleanup publication root identity changed"));
+                }
+            } else if !identities.insert(directory.object_id.as_str()) {
+                return Err(invalid("cleanup directory identity aliases existing evidence"));
+            }
+            if let Some((parent, _)) = path.rsplit_once('/') {
+                if !seen.contains(parent) {
+                    return Err(invalid("cleanup directory parent missing"));
+                }
+            }
+            seen.insert(path);
+            last = Some(path);
+        }
+        if required.iter().any(|path| !seen.contains(path.as_str())) {
+            return Err(invalid("required cleanup directory missing"));
+        }
         Ok(())
     }
 
@@ -497,6 +657,12 @@ impl ShortcutRemovalPlan {
                 return Err(invalid("invalid scoped payload progress"));
             }
         }
+        if let Some(cleanup) = &self.scoped_cleanup {
+            self.validate_cleanup_evidence(&cleanup.evidence)?;
+            if self.cleanup_digest(&cleanup.evidence)? != cleanup.sha256 {
+                return Err(invalid("scoped cleanup digest mismatch"));
+            }
+        }
         // Reuse creation evidence validation, without claiming that these
         // reconstructed records are the original creation journal.
         let mut evidence = ShortcutCreationPlan::new(
@@ -524,6 +690,19 @@ impl ShortcutRemovalPlan {
             || self.plan_sha256 != previous.plan_sha256
         {
             return false;
+        }
+        if self.scoped_cleanup != previous.scoped_cleanup {
+            let Some(cleanup) = &self.scoped_cleanup else {
+                return false;
+            };
+            let mut expected = previous.clone();
+            return expected
+                .reserve_scoped_cleanup(cleanup.evidence.clone())
+                .is_ok()
+                && expected == *self;
+        }
+        if self.scoped_cleanup.is_some() {
+            return self == previous;
         }
         if self.scoped_payload_progress != previous.scoped_payload_progress {
             let mut expected = previous.clone();
@@ -724,6 +903,67 @@ pub(super) mod tests {
             .unwrap()
             .confirmed += 1;
         assert!(invalid_progress.validate().is_err());
+    }
+
+    #[test]
+    fn cleanup_reservation_binds_only_complete_payload_prefix() {
+        let mut plan = scoped_fixture();
+        let cleanup = ScopedCleanupEvidence {
+            root_id: object("8"),
+            metadata: [
+                ("active.json", "9"),
+                ("integrity/1.0.0.json", "a"),
+                ("integrity/0.9.0.json", "b"),
+            ]
+            .into_iter()
+            .map(|(path, id)| RetentionFile {
+                path: path.to_owned(),
+                size_bytes: 100,
+                sha256: "f".repeat(64),
+                windows_file_identity: Some(object(id)),
+            })
+            .collect(),
+            directories: [
+                ("integrity", "c"),
+                ("versions", "d"),
+                ("versions/0.9.0", "6"),
+                ("versions/1.0.0", "1"),
+            ]
+            .into_iter()
+            .map(|(path, id)| ScopedCleanupDirectory {
+                path: path.to_owned(),
+                object_id: object(id),
+            })
+            .collect(),
+        };
+        assert!(plan.reserve_scoped_cleanup(cleanup.clone()).is_err());
+        plan.begin_scoped_link().unwrap();
+        plan.confirm_scoped_link().unwrap();
+        plan.begin_scoped_quarantine().unwrap();
+        plan.confirm_scoped_quarantine().unwrap();
+        plan.begin_scoped_state_removal().unwrap();
+        plan.confirm_scoped_state_removal().unwrap();
+        for _ in 0..2 {
+            plan.begin_scoped_payload_file().unwrap();
+            plan.confirm_scoped_payload_file().unwrap();
+        }
+        let before = plan.clone();
+        let mut foreign = cleanup.clone();
+        foreign.directories[0].path = "foreign".to_owned();
+        assert!(plan.reserve_scoped_cleanup(foreign).is_err());
+        plan.reserve_scoped_cleanup(cleanup.clone()).unwrap();
+        assert!(plan.follows(&before));
+        assert!(!before.follows(&plan));
+        assert_eq!(plan.plan_sha256(), before.plan_sha256());
+        assert!(plan.reserve_scoped_cleanup(cleanup).is_err());
+        assert!(!plan.is_complete());
+        let restored: ShortcutRemovalPlan =
+            serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+        assert_eq!(restored, plan);
+        let mut tampered = restored;
+        tampered.scoped_cleanup.as_mut().unwrap().evidence.metadata[0].sha256 =
+            "a".repeat(64);
+        assert!(tampered.validate().is_err());
     }
 
     #[test]

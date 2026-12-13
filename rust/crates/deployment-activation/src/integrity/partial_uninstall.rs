@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity/partial_uninstall.rs
 // Amac: Kismi quarantine icin signed envanter ve monoton dosya prefix denetimi
 // Modul - Rust Windows Library
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Kalan nesneleri pinler; kayitsiz eksik ve yabanci nesneleri reddeder
 // Bagimli Oldugu Katman: Service | Security | Infrastructure
 
@@ -47,6 +47,7 @@ pub struct PartialQuarantineAudit {
     previous: PinnedWindowsRetention,
     metadata: Vec<AuditedRetentionFile>,
     metadata_guard: PinnedWindowsRetention,
+    cleanup_directories: Option<Vec<(String, String)>>,
 }
 
 impl PartialQuarantineAudit {
@@ -65,6 +66,10 @@ impl PartialQuarantineAudit {
             return None;
         }
         Some((self.metadata_guard.root_identity(), &self.metadata))
+    }
+
+    pub fn empty_payload_directories(&self) -> Option<&[(String, String)]> {
+        self.cleanup_directories.as_deref()
     }
 
     /// Caller has durably recorded intent for this exact prefix.
@@ -164,7 +169,7 @@ impl VersionedDeploymentStore {
             confirmed,
             pending,
         )?;
-        let (metadata_guard, metadata) = pin_cleanup_metadata(&root, &directories)?;
+        let (mut metadata_guard, metadata) = pin_cleanup_metadata(&root, &directories)?;
         if !identities.insert(metadata_guard.root_identity()) {
             return Err(DeploymentActivationError::IntegrityMismatch);
         }
@@ -230,6 +235,51 @@ impl VersionedDeploymentStore {
         } else {
             None
         };
+        let cleanup_directories = if confirmed == total && !pending {
+            let mut paths = vec![root.join("integrity"), root.join("versions")];
+            for (directory, publication) in
+                [(directories[0], &current), (directories[1], &previous)]
+            {
+                paths.push(directory.to_path_buf());
+                for file in publication.files {
+                    for (index, _) in file.path.match_indices('/') {
+                        let path = directory.join(&file.path[..index]);
+                        match fs::symlink_metadata(&path) {
+                            Ok(metadata) if metadata.is_dir() && !is_reparse_point(&metadata) => {
+                                paths.push(path);
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                            Err(error) => return Err(DeploymentActivationError::Io(error)),
+                            Ok(_) => return Err(DeploymentActivationError::IntegrityMismatch),
+                        }
+                    }
+                }
+            }
+            paths.sort();
+            paths.dedup();
+            if paths.len() > MAX_SCOPE_FILES {
+                return Err(DeploymentActivationError::IntegrityMismatch);
+            }
+            let mut observed = Vec::with_capacity(paths.len());
+            for path in paths {
+                let id = metadata_guard
+                    .pin_cleanup_directory(&path)
+                    .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))?;
+                let relative = path
+                    .strip_prefix(&root)
+                    .map_err(|_| DeploymentActivationError::IntegrityMismatch)?;
+                observed.push((relative_path_string(relative)?, id));
+            }
+            observed.sort();
+            // Recheck the complete empty payload and exact root membership
+            // after the cleanup directory handles are acquired.
+            verify_uninstall_layout(&root, &directories)?;
+            verify_remaining(directories[0], &current, 0, confirmed, false)?;
+            verify_remaining(directories[1], &previous, current_count, confirmed, false)?;
+            Some(observed)
+        } else {
+            None
+        };
         Ok(PartialQuarantineAudit {
             remaining_files: current_remaining + previous_remaining,
             pending_file_present: current_pending || previous_pending,
@@ -238,6 +288,7 @@ impl VersionedDeploymentStore {
             previous: previous_guard,
             metadata,
             metadata_guard,
+            cleanup_directories,
         })
     }
 }

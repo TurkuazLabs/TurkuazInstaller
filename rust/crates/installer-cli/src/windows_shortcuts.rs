@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.50
+// Version: 0.1.51
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -2066,8 +2066,11 @@ mod tests {
                     assert_eq!(audit(1, false).unwrap().remaining_files(), 1);
                     assert!(audit(2, false).is_err());
                     let reappeared = moved.active().directory().join(&file.path);
-                    fs::copy(active_stage.payload_directory().join(&file.path), &reappeared)
-                        .unwrap();
+                    fs::copy(
+                        active_stage.payload_directory().join(&file.path),
+                        &reappeared,
+                    )
+                    .unwrap();
                     assert!(audit(1, false).is_err());
                     fs::remove_file(reappeared).unwrap();
                     assert_eq!(audit(1, false).unwrap().remaining_files(), 1);
@@ -2150,10 +2153,32 @@ mod tests {
                     )
                     .await
                     .unwrap();
+                let cleanup = replay.shortcut_removal_plan.as_ref().unwrap();
+                let cleanup_evidence = cleanup.scoped_cleanup_evidence().unwrap();
+                assert_eq!(cleanup_evidence.metadata.len(), 3);
+                assert_eq!(cleanup_evidence.directories.len(), 4);
+                assert_eq!(cleanup.plan_sha256(), file_plan.plan_sha256());
+                let repeated_cleanup = workflow
+                    .advance_updated_shortcut_payload_removal_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
                 assert_eq!(
-                    replay.shortcut_removal_plan,
-                    completed_files.shortcut_removal_plan
+                    repeated_cleanup.shortcut_removal_plan,
+                    replay.shortcut_removal_plan
                 );
+                assert_eq!(
+                    journal
+                        .get(&package)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .shortcut_removal_plan,
+                    replay.shortcut_removal_plan
+                );
+                assert!(moved.active().directory().is_dir());
                 assert!(state.get(&package).await.unwrap().is_none());
                 assert!(
                     state

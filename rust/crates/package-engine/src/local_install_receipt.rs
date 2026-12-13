@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.20
+// Version: 0.1.21
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -740,6 +740,30 @@ impl PinnedWindowsRetention {
         let handle = self._files.remove(index);
         self.identities.remove(index);
         remove_verified_windows_handle(handle)
+    }
+
+    /// Pin a directory strictly within this verified root. Returns its exact
+    /// object identity, never a deletion-capable handle.
+    pub fn pin_cleanup_directory(
+        &mut self,
+        directory: &Path,
+    ) -> Result<String, PackageEngineError> {
+        let relative = directory
+            .strip_prefix(&self.root_path)
+            .map_err(|_| invalid("cleanup directory escaped verified root"))?;
+        if relative.as_os_str().is_empty()
+            || !relative.components().all(|component| {
+                matches!(component, std::path::Component::Normal(_))
+            })
+        {
+            return Err(invalid("invalid cleanup directory path"));
+        }
+        pin_retention_ancestors(directory, &mut self._directories)?;
+        let handle = self
+            ._directories
+            .get(directory)
+            .ok_or(invalid("cleanup directory handle missing"))?;
+        windows_file_identity(handle)
     }
 
     /// Keep a protected sibling directory pinned without opening its files.

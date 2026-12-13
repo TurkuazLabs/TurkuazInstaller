@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.15
+Version: 1.2.16
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -282,6 +282,20 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   ve evidence replay kapsar. Exact-head CI gereklidir.
 - Metadata/empty-directory disposition, durable cleanup scope,
   receipt/anchor retirement ve CLI henuz etkin degildir.
+
+### Scoped cleanup reservation
+
+- 93. asama Linux rustfmt diagnostic uygulandi; 94. CI pending.
+- Tamamlanmis dosya prefix'i icin exact quarantine root, 3 metadata
+  nesnesi ve mevcut izinli directory ID'leri live pin altinda toplanir.
+- Cleanup evidence original plan digest'e bagli ayri SHA-256 ile
+  journal'a bir kez yazilir. Anchor digest degismez; eksik/yabanci
+  path, alias, degistirilmis evidence ve rollback reddedilir.
+- Workflow tum payload bitince cleanup reservation kaydeder; replay
+  ayni evidence'i ister. Windows fixture ve journal unit test eklendi.
+  Exact-head CI gereklidir.
+- Directory/metadata disposition henuz kapali; sonraki adimda
+  exact cleanup prefix ve nonrecursive directory disposition gerekir.
 
 ## Henuz acik kabul kapilari
 

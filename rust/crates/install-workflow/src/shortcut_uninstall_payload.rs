@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall_payload.rs
 // Amac: Scoped kaldirmada tek verified payload dosyasini journal ile kaldirmak
 // Modul - Rust Windows Service
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Bagimsiz stage, anchor, receipt ve kalan quarantine kanitini yeniden dogrular
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -11,8 +11,9 @@ use turkuaz_installer_deployment_activation::{AuditedRetentionFile, PartialPubli
 use turkuaz_installer_domain::integrations::WindowsShortcutLocation;
 use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJournalError};
 use turkuaz_installer_operation_journal::{
-    JournalEntry, JournalError, PublicationRemovalEvidence, ShortcutIntent, ShortcutOutcome,
-    ShortcutPlanIdentity, ShortcutRemovalItem, ShortcutRemovalPlan, ShortcutRemovalStep,
+    JournalEntry, JournalError, PublicationRemovalEvidence, RetentionFile, ScopedCleanupDirectory,
+    ScopedCleanupEvidence, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
+    ShortcutRemovalItem, ShortcutRemovalPlan, ShortcutRemovalStep,
 };
 use turkuaz_installer_operation_lock::acquire_package_lock;
 use turkuaz_installer_package_engine::{
@@ -158,12 +159,9 @@ impl InstallWorkflow {
         {
             return Err(invalid("scoped payload operation evidence changed"));
         }
-        let receipt = pin_bound_shortcut_receipt(
-            receipt_folder,
-            current_release,
-            binding.receipt_sha256(),
-        )
-        .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?;
+        let receipt =
+            pin_bound_shortcut_receipt(receipt_folder, current_release, binding.receipt_sha256())
+                .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?;
         let mut items = Vec::new();
         let mut folders = Vec::new();
         for action in integration.shortcuts() {
@@ -214,7 +212,8 @@ impl InstallWorkflow {
         )
         .and_then(|initial| initial.with_publication_scope(scope.clone()))
         .map_err(journal_error)?;
-        plan.verify_initial_evidence(&initial).map_err(journal_error)?;
+        plan.verify_initial_evidence(&initial)
+            .map_err(journal_error)?;
 
         fs::create_dir_all(&self.options.staging_root).map_err(InstallWorkflowError::Io)?;
         let workspace = self
@@ -273,11 +272,51 @@ impl InstallWorkflow {
             let confirmed = plan.scoped_payload_confirmed();
             if plan.next_scoped_payload_file().is_none() {
                 let complete = audit(confirmed, false)?;
-                if complete.empty_payload_metadata().is_none() {
-                    return Err(invalid("scoped payload cleanup evidence is missing"));
-                }
+                let (root_id, metadata) = complete
+                    .empty_payload_metadata()
+                    .ok_or_else(|| invalid("scoped payload cleanup evidence is missing"))?;
+                let directories = complete
+                    .empty_payload_directories()
+                    .ok_or_else(|| invalid("scoped cleanup directories are missing"))?;
+                let evidence = ScopedCleanupEvidence {
+                    root_id: root_id.to_owned(),
+                    metadata: metadata
+                        .iter()
+                        .map(|file| RetentionFile {
+                            path: file.path.clone(),
+                            size_bytes: file.size_bytes,
+                            sha256: file.sha256.clone(),
+                            windows_file_identity: file.windows_file_identity.clone(),
+                        })
+                        .collect(),
+                    directories: directories
+                        .iter()
+                        .map(|(path, object_id)| ScopedCleanupDirectory {
+                            path: path.clone(),
+                            object_id: object_id.clone(),
+                        })
+                        .collect(),
+                };
                 fs::remove_dir_all(&workspace).map_err(InstallWorkflowError::Io)?;
-                return Ok(entry.clone());
+                if let Some(previous) = plan.scoped_cleanup_evidence() {
+                    if previous != &evidence {
+                        return Err(invalid("reserved cleanup evidence changed"));
+                    }
+                    return Ok(entry.clone());
+                }
+                let mut context = InstallerOperationContext::resume_shortcut_removal_required(
+                    entry.clone(),
+                    journal.clone(),
+                )
+                .await
+                .map_err(InstallWorkflowError::Journal)?;
+                plan.reserve_scoped_cleanup(evidence).map_err(journal_error)?;
+                context
+                    .checkpoint_shortcut_removal_required(plan)
+                    .await
+                    .map_err(InstallWorkflowError::Journal)?;
+                drop(complete);
+                return Ok(context.entry().clone());
             }
             let already_pending = plan.scoped_payload_pending();
             // Inspect the candidate as pending, but require presence when
