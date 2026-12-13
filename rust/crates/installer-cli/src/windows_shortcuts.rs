@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.62
+// Version: 0.1.63
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1271,21 +1271,139 @@ mod tests {
         assert!(state.get(&package).await.unwrap().is_none());
         assert!(deployment.current(&package).unwrap().is_none());
 
-        let active = workflow
-            .install_initial_shortcuts_candidate(
-                verify_staged_artifact(&archive, &descriptor).await.unwrap(),
-                release.clone(),
-                source(),
-                &target_text,
-                limits,
-                &receipts,
-                |action, item| {
-                    create_signed_link(item.target, item.folder, action)
-                        .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))
-                },
-            )
-            .await
-            .unwrap();
+        let active = if boundary == RemovalBoundary::MaintenanceSignedCli {
+            use turkuaz_installer_domain::operation::{
+                InstallerOperationPhase, InstallerOperationType,
+            };
+            use turkuaz_installer_install_workflow::shortcut_publication::publish_current_user_initial_shortcuts;
+            use turkuaz_installer_operation_context::InstallerOperationContext;
+            use turkuaz_installer_operation_journal::ShortcutPlanIdentity;
+            use turkuaz_installer_operation_lock::acquire_package_lock;
+            use turkuaz_installer_package_engine::{
+                current_user_sid_sha256, inspect_integration_targets, stage_full_package,
+            };
+
+            // Materialize the real terminal checkpoint, then release all
+            // operation guards without committing the installed state.
+            // This models the interruption immediately after receipt confirmation.
+            let (active, operation, outcomes, receipt_bytes) = {
+                let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+                let _lease = acquire_package_lock(&lock, &package).unwrap();
+                let mut context = InstallerOperationContext::start_required(
+                    package.clone(),
+                    InstallerOperationType::Install,
+                    Some(version.to_string()),
+                    target_text.to_string(),
+                    Some(journal.clone()),
+                )
+                .await
+                .unwrap();
+                for phase in [
+                    InstallerOperationPhase::Verifying,
+                    InstallerOperationPhase::Staging,
+                ] {
+                    context.checkpoint_required(phase).await.unwrap();
+                }
+                let stage = stage_full_package(
+                    verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                    &release,
+                    root.join("staging").join("terminal-fixture"),
+                    limits,
+                )
+                .await
+                .unwrap();
+                let evidence = inspect_integration_targets(&stage, &release).unwrap();
+                context
+                    .checkpoint_required(InstallerOperationPhase::Applying)
+                    .await
+                    .unwrap();
+                let active = deployment.publish_and_activate(stage).unwrap();
+                let targets: Vec<_> = evidence
+                    .iter()
+                    .map(|item| pin_published_integration_target(active.directory(), item).unwrap())
+                    .collect();
+                let signed = source();
+                let identity = ShortcutPlanIdentity {
+                    artifact_sha256: descriptor.digest().to_string(),
+                    manifest_sha256: signed.manifest_sha256.to_string(),
+                    trust_policy_sha256: signed.trust_policy_sha256.to_string(),
+                    user_sid_sha256: current_user_sid_sha256().unwrap(),
+                    publication_root_id: targets[0].root_object_id().to_owned(),
+                };
+                let publication = publish_current_user_initial_shortcuts(
+                    &mut context,
+                    &release,
+                    identity,
+                    &targets,
+                    &receipts,
+                    |action, item| {
+                        create_signed_link(item.target, item.folder, action)
+                            .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))
+                    },
+                )
+                .await
+                .unwrap();
+                let entry = journal.get(&package).await.unwrap().unwrap();
+                let plan = entry.shortcut_plan.as_ref().unwrap();
+                assert!(plan.is_complete());
+                assert!(plan.receipt_sha256().is_some());
+                assert!(state.get(&package).await.unwrap().is_none());
+                let bytes = fs::read(&publication.receipt_path).unwrap();
+                plan.verify_receipt_bytes(&bytes).unwrap();
+                (active, entry.operation_id, plan.outcomes().to_vec(), bytes)
+            };
+            let cli = std::env::var_os("TURKUAZ_SCOPED_TEST_CLI").unwrap();
+            let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../scripts/windows-scoped-removal-fixture.ps1");
+            let output = std::process::Command::new("pwsh")
+                .args(["-NoProfile", "-NonInteractive", "-File"])
+                .arg(script)
+                .arg("-InstallerPath")
+                .arg(cli)
+                .arg("-FixtureRoot")
+                .arg(&root)
+                .arg("-ShortcutName")
+                .arg(&name)
+                .args(["-Mode", "RecoverInstall", "-OperationId"])
+                .arg(operation.to_string())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(journal.get(&package).await.unwrap().is_none());
+            assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
+            assert_eq!(
+                fs::read(receipt_dir.join(format!("shortcut-{package}.json"))).unwrap(),
+                receipt_bytes
+            );
+            for (action, outcome) in actions.iter().zip(&outcomes) {
+                let link = pin_current_user_shortcut(action).unwrap().unwrap();
+                assert_eq!(link.object_id(), outcome.object_id);
+                assert_eq!(link.observation().sha256, outcome.sha256);
+                assert_eq!(link.observation().size_bytes, outcome.size_bytes);
+            }
+            active
+        } else {
+            workflow
+                .install_initial_shortcuts_candidate(
+                    verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                    release.clone(),
+                    source(),
+                    &target_text,
+                    limits,
+                    &receipts,
+                    |action, item| {
+                        create_signed_link(item.target, item.folder, action)
+                            .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))
+                    },
+                )
+                .await
+                .unwrap()
+        };
         let installed = state.get(&package).await.unwrap().unwrap();
         let binding = installed.shortcut_evidence().unwrap();
         assert_eq!(binding.artifact_sha256(), descriptor.digest());

@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.35
+Version: 1.2.36
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -569,6 +569,20 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   installation is authorized by this route.
 - Positive interrupted terminal CLI acceptance and 114 sharing fix
   Windows CI remain unverified; no production release.
+
+### Signed initial install terminal interruption acceptance
+
+- 115 CI #49166028477 queued; 114 Windows CI still building.
+- The signed Known Folders fixture creates the actual install
+  journal, activates verified payload, publishes real links and
+  confirms the receipt, then drops its operation guards before
+  installed state commit. This models an exact terminal interruption.
+- A separate CLI process rejects the wrong UUID, completes the
+  recorded operation and rejects replay. The test compares original
+  receipt bytes, active deployment and exact link object identities.
+- The fixture continues to signed update/removal acceptance.
+  This is a simulated durable boundary, not a physical power-loss
+  test. New CI, partial-link recovery and GUI acceptance remain open.
 
 ## Henuz acik kabul kapilari
 

@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-scoped-removal-fixture.ps1
 # Amac: Gercek CMS imzali iki bundle ile kanonik CLI removal recovery testi
 # Modul - PowerShell Acceptance Script
-# Version: 0.1.2
+# Version: 0.1.3
 # Aciklama: Her surumun ayri CMS kaynagini kurulumdan once olusturur ve CLI recovery test eder
 # Bagimli Oldugu Katman: QA | Tool
 
@@ -9,8 +9,9 @@ param(
     [Parameter(Mandatory = $true)][string]$InstallerPath,
     [Parameter(Mandatory = $true)][string]$FixtureRoot,
     [Parameter(Mandatory = $true)][string]$ShortcutName,
-    [ValidateSet("Prepare", "PreviewUpdate", "Remove")][string]$Mode = "Remove",
-    [ValidateSet("1.0.0", "1.1.0")][string]$Version
+    [ValidateSet("Prepare", "RecoverInstall", "PreviewUpdate", "Remove")][string]$Mode = "Remove",
+    [ValidateSet("1.0.0", "1.1.0")][string]$Version,
+    [string]$OperationId
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -106,6 +107,30 @@ packages:
     $current = Join-Path $FixtureRoot 'scoped-1.1.0.tzsetup'
     $previousTrust = Join-Path $FixtureRoot 'scoped-1.0.0-trust.yaml'
     $currentTrust = Join-Path $FixtureRoot 'scoped-1.1.0-trust.yaml'
+    if ($Mode -eq 'RecoverInstall') {
+        $operation = [Guid]::Parse($OperationId)
+        if ($operation -eq [Guid]::Empty) { throw 'Fixture recovery operation is empty.' }
+        $journal = Join-Path (Join-Path $FixtureRoot 'journal') "$packageId.json"
+        $before = [IO.File]::ReadAllBytes($journal)
+        $recoverArgs = @(
+            'recover', '--package-id', $packageId, '--target', $target,
+            '--data-root', $FixtureRoot, '--resume-install', 'YES',
+            '--install-bundle', $previous, '--install-trust-store', $previousTrust,
+            '--receipt-folder', $receiptFolder
+        )
+        $wrongOperation = [Guid]::NewGuid().ToString()
+        Invoke-ScopedCli -Arguments ($recoverArgs + @('--operation-id', $wrongOperation)) -ExpectedFailure 'Install recovery checkpoint identity mismatch' | Out-Null
+        if ([Convert]::ToBase64String($before) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($journal))) {
+            throw 'Wrong initial install operation modified its journal.'
+        }
+        $recoverArgs += @('--operation-id', $operation.ToString())
+        $recovered = Invoke-ScopedCli -Arguments $recoverArgs
+        if (!$recovered.Contains("Install recovery complete: operation=$operation") -or (Test-Path -LiteralPath $journal)) {
+            throw 'Terminal initial install recovery did not retire its journal.'
+        }
+        Invoke-ScopedCli -Arguments $recoverArgs -ExpectedFailure 'Install recovery journal is missing' | Out-Null
+        return
+    }
     if ($Mode -eq 'PreviewUpdate') {
         $previewArgs = @(
             'install-bundle', '--package-id', $packageId, '--target', $target,
