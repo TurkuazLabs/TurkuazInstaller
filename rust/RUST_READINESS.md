@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.40
+Version: 1.2.41
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -642,6 +642,22 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   second link, reconstructed receipt and normal maintenance/removal.
 - Positive prefix and terminal recovery tests remain NOT RUN on
   this commit. No production release or GUI acceptance claim.
+
+### Confirmed maintenance link-transfer recovery
+
+- 120 exact SHA CI #49167201867 Linux workspace SUCCESS;
+  Windows compilation pending. 119 failure was the already-fixed
+  PathBuf move in the test.
+- Existing maintenance transfer service now exposes explicit UUID
+  recovery for confirmed link checkpoints before receipt replacement.
+  Original / removed / replacement states are distinguished from
+  durable progress, not filenames. Confirmed replacements must retain
+  exact object ID, bytes and folder; only remaining steps execute.
+- Existing signed source, old receipt, installed state, candidate and
+  lock checks remain mandatory. Pending actions, receipt replacement,
+  activation and state-commit recovery remain closed.
+- Journal classification tests added. Windows end-to-end interruption
+  acceptance and CLI routing are not yet complete. New CI pending.
 
 ## Henuz acik kabul kapilari
 

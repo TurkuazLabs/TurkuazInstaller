@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin sirali islem kontrati
 // Modul - Rust Repository Contract
-// Version: 0.1.7
+// Version: 0.1.8
 // Aciklama: Eski sahiplik, yeni release, payload ve sonuc kanitlarini baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -32,6 +32,14 @@ pub enum MaintenanceStep {
     ReplaceReceipt,
     ActivatePayload,
     CommitInstalledState,
+}
+
+/// Live evidence required at a confirmed pre-receipt transfer boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaintenanceLinkState {
+    Original,
+    Removed,
+    Replacement,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +140,29 @@ impl ShortcutMaintenancePlan {
     /// Confirmed replacement objects, in the immutable action order.
     pub fn new_links(&self) -> &[ShortcutOutcome] {
         &self.new_links
+    }
+
+    /// @dev-id TIZ-MAINTENANCE-LINK-RECOVERY-010
+    /// Classify only durable, non-pending transfer progress before receipt
+    /// replacement. This is not ownership evidence; the caller must pin and
+    /// compare the actual objects and independently verify the signed plan.
+    pub fn confirmed_link_state(&self, index: usize) -> Result<MaintenanceLinkState, JournalError> {
+        self.validate()?;
+        if self.pending
+            || self.confirmed_steps == 0
+            || self.new_receipt_sha256.is_some()
+            || index >= self.desired_actions.len()
+        {
+            return Err(invalid("maintenance link recovery boundary is not confirmed"));
+        }
+        let removal = 1 + index * 2;
+        Ok(if self.confirmed_steps <= removal {
+            MaintenanceLinkState::Original
+        } else if self.confirmed_steps == removal + 1 {
+            MaintenanceLinkState::Removed
+        } else {
+            MaintenanceLinkState::Replacement
+        })
     }
 
     pub fn desired_version(&self) -> &str {
@@ -417,6 +448,43 @@ pub(super) mod tests {
             actions,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn confirmed_link_recovery_excludes_pending_and_receipt_boundaries() {
+        let mut plan = plan();
+        assert!(plan.confirmed_link_state(0).is_err());
+        plan.begin_next().unwrap();
+        assert!(plan.confirmed_link_state(0).is_err());
+        plan.confirm_next(MaintenanceEvidence::PublicationRoot(object("5")))
+            .unwrap();
+        assert_eq!(
+            plan.confirmed_link_state(0).unwrap(),
+            MaintenanceLinkState::Original
+        );
+        assert!(plan.confirmed_link_state(1).is_err());
+        plan.begin_next().unwrap();
+        assert!(plan.confirmed_link_state(0).is_err());
+        plan.confirm_next(MaintenanceEvidence::VerifiedPostcondition)
+            .unwrap();
+        assert_eq!(
+            plan.confirmed_link_state(0).unwrap(),
+            MaintenanceLinkState::Removed
+        );
+        plan.begin_next().unwrap();
+        assert!(plan.confirmed_link_state(0).is_err());
+        plan.confirm_next(MaintenanceEvidence::Link(ShortcutOutcome {
+            object_id: object("6"),
+            sha256: "a".repeat(64),
+            size_bytes: 100,
+        }))
+        .unwrap();
+        assert_eq!(
+            plan.confirmed_link_state(0).unwrap(),
+            MaintenanceLinkState::Replacement
+        );
+        plan.begin_receipt_replacement(b"replacement receipt").unwrap();
+        assert!(plan.confirmed_link_state(0).is_err());
     }
 
     #[test]
