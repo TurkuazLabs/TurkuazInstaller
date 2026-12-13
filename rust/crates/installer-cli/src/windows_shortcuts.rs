@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.52
+// Version: 0.1.53
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -2289,6 +2289,20 @@ mod tests {
                         .scoped_cleanup_confirmed(),
                     3
                 );
+                use turkuaz_installer_operation_journal::ScopedCleanupStep;
+                let mut directory_progress = metadata_done;
+                let step = directory_progress
+                    .shortcut_removal_plan
+                    .as_ref()
+                    .unwrap()
+                    .next_scoped_cleanup_step()
+                    .unwrap();
+                let ScopedCleanupStep::Directory(first_directory) = step else {
+                    panic!("expected directory cleanup");
+                };
+                let first_path = quarantine_root.join(&first_directory.path);
+                let foreign = first_path.join("foreign.txt");
+                fs::write(&foreign, b"preserve").unwrap();
                 assert!(
                     workflow
                         .advance_updated_shortcut_cleanup_candidate(
@@ -2298,8 +2312,102 @@ mod tests {
                         .await
                         .is_err()
                 );
-                assert!(quarantine_root.is_dir());
-                assert!(moved.active().directory().is_dir());
+                assert_eq!(fs::read(&foreign).unwrap(), b"preserve");
+                fs::remove_file(foreign).unwrap();
+                directory_progress = workflow
+                    .advance_updated_shortcut_cleanup_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert!(!first_path.exists());
+                // Simulate a crash after a directory is disposed, before
+                // the durable confirmation.
+                let step = directory_progress
+                    .shortcut_removal_plan
+                    .as_ref()
+                    .unwrap()
+                    .next_scoped_cleanup_step()
+                    .unwrap();
+                let ScopedCleanupStep::Directory(directory) = step else {
+                    panic!("expected second directory cleanup");
+                };
+                let directory_path = quarantine_root.join(&directory.path);
+                let directory_id = directory.object_id.clone();
+                let mut interrupted = directory_progress.clone();
+                interrupted
+                    .shortcut_removal_plan
+                    .as_mut()
+                    .unwrap()
+                    .begin_scoped_cleanup_step()
+                    .unwrap();
+                {
+                    let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+                    let _lease =
+                        turkuaz_installer_operation_lock::acquire_package_lock(&lock, &package)
+                            .unwrap();
+                    journal
+                        .save_shortcut_removal_checkpoint(&interrupted)
+                        .await
+                        .unwrap();
+                    turkuaz_installer_package_engine::prepare_verified_windows_cleanup_directory(
+                        &directory_path,
+                        &directory_id,
+                    )
+                    .unwrap()
+                    .remove()
+                    .unwrap();
+                }
+                directory_progress = workflow
+                    .advance_updated_shortcut_cleanup_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    directory_progress
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .scoped_cleanup_confirmed(),
+                    5
+                );
+                // Finish the remaining registered directories and root.
+                for _ in 0..3 {
+                    directory_progress = workflow
+                        .advance_updated_shortcut_cleanup_candidate(
+                            removal_request().await,
+                            reserved.operation_id,
+                        )
+                        .await
+                        .unwrap();
+                }
+                let cleaned = directory_progress.shortcut_removal_plan.as_ref().unwrap();
+                assert_eq!(cleaned.scoped_cleanup_confirmed(), 8);
+                assert!(cleaned.next_scoped_cleanup_step().is_none());
+                assert!(!cleaned.is_complete());
+                assert!(!quarantine_root.exists());
+                let replayed = workflow
+                    .advance_updated_shortcut_cleanup_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    replayed.shortcut_removal_plan,
+                    directory_progress.shortcut_removal_plan
+                );
+                assert!(state.get(&package).await.unwrap().is_none());
+                assert!(
+                    state
+                        .get_shortcut_removal_anchor(&package)
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
                 assert_eq!(
                     fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
                         .unwrap(),

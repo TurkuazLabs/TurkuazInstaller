@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall_payload.rs
 // Amac: Scoped kaldirmada tek verified payload dosyasini journal ile kaldirmak
 // Modul - Rust Windows Service
-// Version: 0.1.4
+// Version: 0.1.5
 // Aciklama: Bagimsiz stage, anchor, receipt ve kalan quarantine kanitini yeniden dogrular
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -14,8 +14,8 @@ use turkuaz_installer_domain::integrations::WindowsShortcutLocation;
 use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJournalError};
 use turkuaz_installer_operation_journal::{
     JournalEntry, JournalError, PublicationRemovalEvidence, RetentionFile, ScopedCleanupDirectory,
-    ScopedCleanupEvidence, ScopedCleanupStep, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
-    ShortcutRemovalItem, ShortcutRemovalPlan, ShortcutRemovalStep,
+    ScopedCleanupEvidence, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity, ShortcutRemovalItem,
+    ShortcutRemovalPlan, ShortcutRemovalStep,
 };
 use turkuaz_installer_operation_lock::acquire_package_lock;
 use turkuaz_installer_package_engine::{
@@ -72,9 +72,8 @@ impl InstallWorkflow {
             .await
     }
 
-    /// Advance one reserved metadata cleanup step, including pending replay.
-    /// Directory and root disposition stay disabled until their own guarded
-    /// execution and recovery boundary is integrated.
+    /// Advance one reserved cleanup object, including interrupted replay.
+    /// No recursive directory removal, receipt or anchor retirement.
     pub async fn advance_updated_shortcut_cleanup_candidate(
         &self,
         request: UpdatedShortcutRemovalRequest<'_>,
@@ -298,12 +297,6 @@ impl InstallWorkflow {
                     .scoped_cleanup_evidence()
                     .cloned()
                     .ok_or_else(|| invalid("scoped cleanup reservation missing"))?;
-                if !matches!(
-                    plan.next_scoped_cleanup_step(),
-                    Some(ScopedCleanupStep::Metadata(_))
-                ) {
-                    return Err(invalid("scoped directory cleanup is not enabled"));
-                }
                 let metadata: Vec<_> = evidence
                     .metadata
                     .iter()
@@ -348,10 +341,16 @@ impl InstallWorkflow {
                         .map_err(InstallWorkflowError::Activation)
                 };
                 let confirmed = plan.scoped_cleanup_confirmed();
+                if plan.next_scoped_cleanup_step().is_none() {
+                    let complete = audit_cleanup(confirmed, false)?;
+                    fs::remove_dir_all(&workspace).map_err(InstallWorkflowError::Io)?;
+                    drop(complete);
+                    return Ok(entry.clone());
+                }
                 let already_pending = plan.scoped_cleanup_pending();
                 let mut pinned = audit_cleanup(confirmed, true)?;
                 if !already_pending && !pinned.pending_present() {
-                    return Err(invalid("cleanup metadata missing before durable intent"));
+                    return Err(invalid("cleanup object missing before durable intent"));
                 }
                 let mut context = InstallerOperationContext::resume_shortcut_removal_required(
                     entry.clone(),
@@ -371,7 +370,7 @@ impl InstallWorkflow {
                 }
                 if pinned.pending_present() {
                     pinned
-                        .dispose_pending_metadata()
+                        .dispose_pending_object()
                         .map_err(InstallWorkflowError::Activation)?;
                 }
                 drop(pinned);

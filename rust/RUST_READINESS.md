@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.18
+Version: 1.2.19
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -325,6 +325,21 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   interrupted second metadata replay, son metadata ve directory gate.
 - Directory/root disposition, receipt ve journal retirement kapali.
   Exact-head CI gereklidir; private managed root varsayimi korunur.
+
+### Scoped directory ve quarantine root disposition
+
+- 97. asama #49079036923 Windows SUCCESS, Linux rustfmt FAIL;
+  gozlenen diagnostic uygulandi.
+- Pending directory icin exact DELETE handle, diger directory
+  ve metadata nesneleri icin live guard tutulur. Root son adimda
+  sadece bos oldugu dogrulaninca disposition icin pinlenir.
+- Workflow metadata, child-before-parent directory ve root prefix
+  adimlarini journal intent/confirm ile yurutur. Recursive silme yok.
+- Windows fixture foreign child refusal, real directory disposition,
+  interrupted directory replay, root removal ve completed prefix
+  replay kapsar. Exact-head CI gereklidir.
+- Receipt/anchor retirement ve terminal operation completion kapali.
+  Private managed root varsayimi ve power-loss sinirlari korunur.
 
 ## Henuz acik kabul kapilari
 

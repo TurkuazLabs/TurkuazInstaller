@@ -1,13 +1,16 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity/cleanup_uninstall.rs
 // Amac: Kismi cleanup agacini immutable kanit ve journal prefix ile dogrulamak
 // Modul - Rust Windows Library
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Active record silinse bile kalan nesne seti ve identity denetlenir
 // Bagimli Oldugu Katman: Service | Security | Infrastructure
 
 use std::{collections::HashMap, fs, io, path::Path};
 
-use turkuaz_installer_package_engine::{PinnedWindowsRetention, pin_verified_windows_retention};
+use turkuaz_installer_package_engine::{
+    PinnedWindowsRetention, PreparedWindowsCleanupDirectory, pin_verified_windows_retention,
+    prepare_verified_windows_cleanup_directory,
+};
 
 use super::{
     AuditedRetentionFile, DeploymentActivationError, InventoryEntry, PartialPublicationEvidence,
@@ -26,6 +29,7 @@ pub struct CleanupTreeEvidence<'a> {
 pub struct CleanupTreeAudit {
     guard: Option<PinnedWindowsRetention>,
     pending_metadata_id: Option<String>,
+    pending_directory: Option<PreparedWindowsCleanupDirectory>,
     pending_present: bool,
 }
 
@@ -34,9 +38,20 @@ impl CleanupTreeAudit {
         self.pending_present
     }
 
-    /// Only the selected metadata object may be disposed here.
-    /// Caller persists the matching intent while this guard is live.
-    pub fn dispose_pending_metadata(&mut self) -> Result<(), DeploymentActivationError> {
+    /// Only the selected object may be disposed here.
+    /// Caller persists the matching intent while these guards are live.
+    pub fn dispose_pending_object(&mut self) -> Result<(), DeploymentActivationError> {
+        if let Some(directory) = self.pending_directory.take() {
+            directory
+                .remove()
+                .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))?;
+            self.pending_present = false;
+            return Ok(());
+        }
+        self.dispose_pending_metadata()
+    }
+
+    fn dispose_pending_metadata(&mut self) -> Result<(), DeploymentActivationError> {
         let identity = self
             .pending_metadata_id
             .take()
@@ -123,7 +138,8 @@ impl VersionedDeploymentStore {
     /// Audit a partial cleanup without trusting the disappearing active record.
     /// The root is resolved internally; the caller must hold the package lock
     /// and independently bind the journal to the retained installed-state anchor.
-    /// Directory/root disposition is deliberately not exposed here.
+    /// A pending empty directory is pinned for disposition; all other
+    /// observed objects remain protected. No recursive deletion is used.
     pub fn pin_scoped_cleanup_tree(
         &self,
         publications: [PartialPublicationEvidence<'_>; 2],
@@ -163,7 +179,9 @@ impl VersionedDeploymentStore {
         for (index, (file, path)) in evidence.metadata.iter().zip(metadata_paths).enumerate() {
             validate_inventory_path(&file.path)?;
             if file.path != path
-                || expected.insert(file.path.as_str(), (index, false)).is_some()
+                || expected
+                    .insert(file.path.as_str(), (index, false))
+                    .is_some()
             {
                 return Err(DeploymentActivationError::IntegrityMismatch);
             }
@@ -173,9 +191,7 @@ impl VersionedDeploymentStore {
             validate_inventory_path(path)?;
             if !allowed_dirs.contains(path)
                 || last.is_some_and(|previous| previous <= path.as_str())
-                || expected
-                    .insert(path.as_str(), (index + 3, true))
-                    .is_some()
+                || expected.insert(path.as_str(), (index + 3, true)).is_some()
             {
                 return Err(DeploymentActivationError::IntegrityMismatch);
             }
@@ -207,6 +223,7 @@ impl VersionedDeploymentStore {
                     return Ok(CleanupTreeAudit {
                         guard: None,
                         pending_metadata_id: None,
+                        pending_directory: None,
                         pending_present: false,
                     });
                 }
@@ -221,6 +238,35 @@ impl VersionedDeploymentStore {
             Ok(_) => {}
         }
         let observed = observe_tree(&root, &expected, confirmed, pending)?;
+        if pending && confirmed == root_index {
+            // The root cannot simultaneously be pinned by a deny-delete
+            // guard and a DELETE handle. All children must already be absent.
+            if !observed.is_empty() {
+                return Err(DeploymentActivationError::IntegrityMismatch);
+            }
+            let directory = prepare_verified_windows_cleanup_directory(&root, evidence.root_id)
+                .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))?;
+            if !directory.is_present()
+                || !observe_tree(&root, &expected, confirmed, pending)?.is_empty()
+            {
+                return Err(DeploymentActivationError::IntegrityMismatch);
+            }
+            return Ok(CleanupTreeAudit {
+                guard: None,
+                pending_metadata_id: None,
+                pending_directory: Some(directory),
+                pending_present: true,
+            });
+        }
+        let pending_directory_evidence = if pending && confirmed >= evidence.metadata.len() {
+            evidence
+                .directories
+                .iter()
+                .rev()
+                .nth(confirmed - evidence.metadata.len())
+        } else {
+            None
+        };
         let remaining: Vec<_> = evidence
             .metadata
             .iter()
@@ -243,8 +289,23 @@ impl VersionedDeploymentStore {
         {
             return Err(DeploymentActivationError::IntegrityMismatch);
         }
+        let mut pending_directory = None;
         for (path, identity) in evidence.directories {
             if observed.binary_search(path).is_ok() {
+                if pending_directory_evidence.is_some_and(|(selected, _)| selected == path) {
+                    // The deterministic order guarantees this directory is
+                    // a leaf. Its parent and siblings can remain pinned.
+                    let prepared =
+                        prepare_verified_windows_cleanup_directory(&root.join(path), identity)
+                            .map_err(|error| {
+                                DeploymentActivationError::Io(io::Error::other(error))
+                            })?;
+                    if !prepared.is_present() {
+                        return Err(DeploymentActivationError::IntegrityMismatch);
+                    }
+                    pending_directory = Some(prepared);
+                    continue;
+                }
                 let actual = guard
                     .pin_cleanup_directory(&root.join(path))
                     .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))?;
@@ -276,6 +337,7 @@ impl VersionedDeploymentStore {
         Ok(CleanupTreeAudit {
             guard: Some(guard),
             pending_metadata_id,
+            pending_directory,
             pending_present,
         })
     }
