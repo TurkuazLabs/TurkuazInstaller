@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.19
+// Version: 0.1.20
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -165,11 +165,13 @@ impl VersionedDeploymentStore {
         {
             return Err(DeploymentActivationError::ActiveDeploymentMismatch);
         }
-        let audit = self.audit_directory_usage(
+        let audit = Self::audit_directory_usage_with_access(
+            &self.package_root(package),
             package,
             stage.version(),
             expected.directory(),
             Some(stage.payload_directory()),
+            true,
         )?;
         if self.verified_directory_files(package, stage.version(), expected.directory())?
             != collect_inventory(stage.payload_directory())?
@@ -445,6 +447,24 @@ impl VersionedDeploymentStore {
         directory: &Path,
         signed_payload: Option<&Path>,
     ) -> Result<AuditedRetentionPublication, DeploymentActivationError> {
+        Self::audit_directory_usage_with_access(
+            package_root,
+            package_id,
+            version,
+            directory,
+            signed_payload,
+            false,
+        )
+    }
+
+    fn audit_directory_usage_with_access(
+        package_root: &Path,
+        package_id: &PackageId,
+        version: &SemanticVersion,
+        directory: &Path,
+        signed_payload: Option<&Path>,
+        _read_only: bool,
+    ) -> Result<AuditedRetentionPublication, DeploymentActivationError> {
         let files =
             Self::verified_directory_files_at(package_root, package_id, version, directory)?;
         if let Some(payload) = signed_payload {
@@ -476,19 +496,22 @@ impl VersionedDeploymentStore {
             refuse_running_binary_resources(&resources)
                 .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))?;
             if signed_payload.is_some() {
-                Some(
-                    turkuaz_installer_package_engine::pin_verified_windows_retention(
-                        directory,
-                        files.iter().map(|file| {
-                            (file.path.as_str(), file.size_bytes, file.sha256.as_str())
-                        }),
-                    )
-                    .map_err(|error| {
-                        DeploymentActivationError::Io(io::Error::other(format!(
-                            "Retention handle preflight failed: {error}"
-                        )))
-                    })?,
-                )
+                use turkuaz_installer_package_engine::{
+                    pin_verified_windows_read_only, pin_verified_windows_retention,
+                };
+                let entries = files.iter().map(|file| {
+                    (file.path.as_str(), file.size_bytes, file.sha256.as_str())
+                });
+                let pinned = if _read_only {
+                    pin_verified_windows_read_only(directory, entries)
+                } else {
+                    pin_verified_windows_retention(directory, entries)
+                };
+                Some(pinned.map_err(|error| {
+                    DeploymentActivationError::Io(io::Error::other(format!(
+                        "Retention handle preflight failed: {error}"
+                    )))
+                })?)
             } else {
                 None
             }

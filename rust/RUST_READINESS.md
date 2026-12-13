@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.33
+Version: 1.2.34
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -542,6 +542,19 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Eksik journal negatif regression Known Folders fixture'a eklendi.
   Positive interruption ve CLI recovery dispatch henuz acik.
   Partial plan replay, yeni link publication veya otomatik cleanup yok.
+
+### Windows sharing violation regression
+
+- 112/113 Known Folders acceptance: 5 PASS, 4 FAIL. Win32
+  ERROR_SHARING_VIOLATION (32) occurs when the DELETE-capable
+  retention guard and read-only executable target guard overlap.
+- Active signed publication now uses a distinct read-only handle
+  mode. Existing removal/retention DELETE-capable behavior stays
+  unchanged. Read-only disposition is explicitly rejected.
+- Focused Windows regression covers simultaneous read pins,
+  denied writes/deletion/rename and unchanged bytes after release.
+- 113 Linux rustfmt diagnostic applied. New CI is required;
+  terminal initial install CLI recovery remains pending.
 
 ## Henuz acik kabul kapilari
 

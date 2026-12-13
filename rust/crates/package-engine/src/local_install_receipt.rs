@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.23
+// Version: 0.1.24
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -573,11 +573,26 @@ fn open_verified_windows_file_with_share(
     item: &OwnedFile,
     share_mode: u32,
 ) -> Result<Option<fs::File>, PackageEngineError> {
+    open_verified_windows_file_with_access(
+        path,
+        item,
+        share_mode,
+        WINDOWS_GENERIC_READ_ACCESS | WINDOWS_DELETE_ACCESS,
+    )
+}
+
+#[cfg(windows)]
+fn open_verified_windows_file_with_access(
+    path: &Path,
+    item: &OwnedFile,
+    share_mode: u32,
+    access_mode: u32,
+) -> Result<Option<fs::File>, PackageEngineError> {
     use std::os::windows::fs::OpenOptionsExt;
 
     let mut options = fs::OpenOptions::new();
     options
-        .access_mode(WINDOWS_GENERIC_READ_ACCESS | WINDOWS_DELETE_ACCESS)
+        .access_mode(access_mode)
         .share_mode(share_mode)
         .custom_flags(WINDOWS_FILE_FLAG_OPEN_REPARSE_POINT);
     let mut handle = match options.open(path) {
@@ -798,6 +813,7 @@ pub struct PinnedWindowsRetention {
     identities: Vec<String>,
     root_identity: String,
     root_path: PathBuf,
+    disposition_allowed: bool,
     _files: Vec<fs::File>,
     _directories: std::collections::HashMap<PathBuf, fs::File>,
 }
@@ -818,6 +834,9 @@ impl PinnedWindowsRetention {
         &mut self,
         expected_identity: &str,
     ) -> Result<(), PackageEngineError> {
+        if !self.disposition_allowed {
+            return Err(invalid("read-only publication guard cannot dispose files"));
+        }
         let index = self
             .identities
             .iter()
@@ -892,6 +911,26 @@ pub fn pin_verified_windows_retention<'a>(
     root: &Path,
     files: impl IntoIterator<Item = (&'a str, u64, &'a str)>,
 ) -> Result<PinnedWindowsRetention, PackageEngineError> {
+    pin_verified_windows_files(root, files, true)
+}
+
+/// Hold independently verified read handles without requesting DELETE access.
+/// These handles deny competing writes and deletion, but permit other read
+/// guards (for example signed executable target pins) to coexist.
+#[cfg(windows)]
+pub fn pin_verified_windows_read_only<'a>(
+    root: &Path,
+    files: impl IntoIterator<Item = (&'a str, u64, &'a str)>,
+) -> Result<PinnedWindowsRetention, PackageEngineError> {
+    pin_verified_windows_files(root, files, false)
+}
+
+#[cfg(windows)]
+fn pin_verified_windows_files<'a>(
+    root: &Path,
+    files: impl IntoIterator<Item = (&'a str, u64, &'a str)>,
+    disposition_allowed: bool,
+) -> Result<PinnedWindowsRetention, PackageEngineError> {
     const MAX_PINNED_FILES: usize = 1024;
     if !root.is_absolute() || root.parent().is_none() {
         return Err(invalid("retention root must be a non-root absolute path"));
@@ -930,10 +969,20 @@ pub fn pin_verified_windows_retention<'a>(
             .parent()
             .ok_or(invalid("retention file has no parent directory"))?;
         pin_retention_ancestors(parent, &mut directories)?;
-        let handle = open_verified_windows_file_with_share(&full, &item, WINDOWS_FILE_SHARE_READ)?
-            .ok_or(invalid(
-                "retention file disappeared during handle preflight",
-            ))?;
+        let access_mode = if disposition_allowed {
+            WINDOWS_GENERIC_READ_ACCESS | WINDOWS_DELETE_ACCESS
+        } else {
+            WINDOWS_GENERIC_READ_ACCESS
+        };
+        let handle = open_verified_windows_file_with_access(
+            &full,
+            &item,
+            WINDOWS_FILE_SHARE_READ,
+            access_mode,
+        )?
+        .ok_or(invalid(
+            "retention file disappeared during handle preflight",
+        ))?;
         require_single_windows_link(&handle)?;
         let identity = windows_file_identity(&handle)?;
         if !seen_identities.insert(identity.clone()) {
@@ -946,6 +995,7 @@ pub fn pin_verified_windows_retention<'a>(
         identities,
         root_identity,
         root_path: root.to_path_buf(),
+        disposition_allowed,
         _files: handles,
         _directories: directories,
     })
@@ -1317,6 +1367,34 @@ mod tests {
         assert!(absent.remove().is_err());
         assert_eq!(fs::read(&foreign).unwrap(), b"preserve");
         assert!(target.join("bin").is_dir());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn read_only_publication_guard_coexists_with_read_pins_and_denies_mutation() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let (base, target) = fixture();
+        let path = target.join("bin/hello.txt");
+        let digest = format!("{:x}", Sha256::digest(b"trusted contents"));
+        let mut guard =
+            pin_verified_windows_read_only(&target, [("bin/hello.txt", 16, digest.as_str())])
+                .unwrap();
+        let identity = guard.file_identities()[0].clone();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(WINDOWS_FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        assert!(guard.dispose_verified_file(&identity).is_err());
+        assert_eq!(guard.file_identities(), &[identity]);
+        assert!(fs::write(&path, b"changed").is_err());
+        assert!(fs::remove_file(&path).is_err());
+        assert!(fs::rename(&target, base.join("moved")).is_err());
+        drop(reader);
+        drop(guard);
+        assert_eq!(fs::read(&path).unwrap(), b"trusted contents");
         fs::remove_dir_all(base).unwrap();
     }
 

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_state_commit.rs
 // Amac: Tamamlanmis ilk signed kisayol kurulumunun state ve journal gecisini yapmak
 // Modul - Rust Windows Service
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Package lock, aktif root, kullanici, EXE ve receipt kaniti
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -141,8 +141,8 @@ impl InstallWorkflow {
                 .deployment
                 .pin_current_signed_publication(&stage, &active)
                 .map_err(InstallWorkflowError::Activation)?;
-            let evidence =
-                inspect_integration_targets(&stage, release).map_err(InstallWorkflowError::Package)?;
+            let evidence = inspect_integration_targets(&stage, release)
+                .map_err(InstallWorkflowError::Package)?;
             let mut targets = Vec::with_capacity(evidence.len());
             for expected in &evidence {
                 targets.push(
