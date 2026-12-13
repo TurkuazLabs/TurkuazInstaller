@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.48
+// Version: 0.1.49
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1982,8 +1982,8 @@ mod tests {
                     replacement_bytes
                 );
                 assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
-                // Test-only file disposition exercises the read-only partial
-                // quarantine validator. Product workflow is not enabled yet.
+                // Exercise the partial validator and simulate interruption
+                // after exact handle disposition, before journal confirmation.
                 use turkuaz_installer_deployment_activation::{
                     AuditedRetentionFile, PartialPublicationEvidence,
                 };
@@ -2063,16 +2063,6 @@ mod tests {
                     assert!(!observed.pending_file_present());
                     assert_eq!(observed.remaining_files(), 1);
                     drop(observed);
-                    pending_entry
-                        .shortcut_removal_plan
-                        .as_mut()
-                        .unwrap()
-                        .confirm_scoped_payload_file()
-                        .unwrap();
-                    journal
-                        .save_shortcut_removal_checkpoint(&pending_entry)
-                        .await
-                        .unwrap();
                     assert_eq!(audit(1, false).unwrap().remaining_files(), 1);
                     assert!(audit(2, false).is_err());
                     let reappeared = moved.active().directory().join(&file.path);
@@ -2082,6 +2072,74 @@ mod tests {
                     fs::remove_file(reappeared).unwrap();
                     assert_eq!(audit(1, false).unwrap().remaining_files(), 1);
                 }
+                let replayed = workflow
+                    .advance_updated_shortcut_payload_removal_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    replayed
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .scoped_payload_confirmed(),
+                    1
+                );
+                let unknown = moved
+                    .active()
+                    .previous_directory()
+                    .unwrap()
+                    .join("foreign.txt");
+                fs::write(&unknown, b"preserve").unwrap();
+                assert!(
+                    workflow
+                        .advance_updated_shortcut_payload_removal_candidate(
+                            removal_request().await,
+                            reserved.operation_id,
+                        )
+                        .await
+                        .is_err()
+                );
+                assert_eq!(fs::read(&unknown).unwrap(), b"preserve");
+                fs::remove_file(unknown).unwrap();
+                let completed_files = workflow
+                    .advance_updated_shortcut_payload_removal_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                let file_plan = completed_files.shortcut_removal_plan.as_ref().unwrap();
+                assert_eq!(file_plan.scoped_payload_confirmed(), 2);
+                assert!(!file_plan.scoped_payload_pending());
+                assert!(!file_plan.is_complete());
+                assert_eq!(audit(2, false).unwrap().remaining_files(), 0);
+                let replay = workflow
+                    .advance_updated_shortcut_payload_removal_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    replay.shortcut_removal_plan,
+                    completed_files.shortcut_removal_plan
+                );
+                assert!(state.get(&package).await.unwrap().is_none());
+                assert!(
+                    state
+                        .get_shortcut_removal_anchor(&package)
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
+                assert_eq!(
+                    fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
+                        .unwrap(),
+                    replacement_bytes
+                );
                 assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
                 // Test-only disposal of isolated fixture, not product removal.
                 drop(receipts);

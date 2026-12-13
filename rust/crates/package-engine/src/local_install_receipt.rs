@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.19
+// Version: 0.1.20
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -697,7 +697,8 @@ pub fn capture_verified_windows_file_identities<'a>(
 }
 
 /// Owns live file and directory handles until the caller drops this guard.
-/// Read-only: no file handle or disposition API is exposed.
+/// No raw file handle is exposed. Explicit disposition requires the exact
+/// verified object identity and a caller-owned durable removal intent.
 #[cfg(windows)]
 pub struct PinnedWindowsRetention {
     identities: Vec<String>,
@@ -715,6 +716,30 @@ impl PinnedWindowsRetention {
 
     pub fn file_identities(&self) -> &[String] {
         &self.identities
+    }
+
+    /// Dispose only the already pinned object. Caller must persist its exact
+    /// removal intent and independently verify the remaining scope afterwards.
+    pub fn dispose_verified_file(
+        &mut self,
+        expected_identity: &str,
+    ) -> Result<(), PackageEngineError> {
+        let index = self
+            .identities
+            .iter()
+            .position(|identity| identity == expected_identity)
+            .ok_or(invalid("verified disposition identity is missing"))?;
+        let file = self
+            ._files
+            .get(index)
+            .ok_or(invalid("verified disposition handle is missing"))?;
+        if windows_file_identity(file)? != expected_identity {
+            return Err(invalid("verified disposition identity changed"));
+        }
+        require_single_windows_link(file)?;
+        let handle = self._files.remove(index);
+        self.identities.remove(index);
+        remove_verified_windows_handle(handle)
     }
 
     /// Keep a protected sibling directory pinned without opening its files.

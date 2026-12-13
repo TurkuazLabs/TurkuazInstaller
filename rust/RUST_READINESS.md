@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.13
+Version: 1.2.14
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -251,6 +251,21 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   icerir. Exact-head CI gereklidir.
 - Metadata object pin, runtime disposition, empty-directory/metadata
   cleanup ve final receipt recovery henuz etkin degildir.
+
+### Scoped payload disposition runtime entegrasyonu
+
+- Yeni Windows workflow exact anchor, operation ID, iki release
+  provenance, receipt, shortcut absence ve bagimsiz stage ile
+  remaining-set denetimini her cagri icin yeniden kurar.
+- Dosya intent kalici kaydedilir; pending audit'in dogrulanmis
+  DELETE handle'i disposition icin kullanilir. Sonraki prefix
+  yeniden denetlenmeden confirm yazilmaz.
+- Windows fixture pending disposition replay, foreign file refusal,
+  son dosyanin gercek disposition ve all-files replay kapsar.
+  Onceki CI tamamlanmadi; yeni exact-head CI gereklidir.
+- Directory/metadata/receipt/anchor cleanup kapali. Metadata handle
+  pin ve hostile concurrent root mutation icin tam garanti yoktur.
+  CLI exposure ve production release yapilmadi.
 
 ## Henuz acik kabul kapilari
 

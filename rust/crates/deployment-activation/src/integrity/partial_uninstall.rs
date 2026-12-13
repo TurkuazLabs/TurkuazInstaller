@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity/partial_uninstall.rs
 // Amac: Kismi quarantine icin signed envanter ve monoton dosya prefix denetimi
 // Modul - Rust Windows Library
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Kalan nesneleri pinler; kayitsiz eksik ve yabanci nesneleri reddeder
 // Bagimli Oldugu Katman: Service | Security | Infrastructure
 
@@ -9,6 +9,7 @@ use std::{collections::HashSet, fs, io, path::Path};
 
 use turkuaz_installer_package_engine::{
     PackageStage, PinnedWindowsRetention, pin_verified_windows_retention,
+    refuse_running_binary_resources, running_resource,
 };
 
 use super::{
@@ -29,13 +30,14 @@ pub struct PartialPublicationEvidence<'a> {
 }
 
 /// Holds both remaining publication guards. This is read-only evidence, not
-/// permission to dispose files or metadata. The caller must recheck membership
-/// after any future mutation; directory handles do not freeze new children.
+/// permission to dispose metadata. Only a present pending file can be disposed
+/// explicitly after its caller persists intent. Reaudit after any disposition.
 pub struct PartialQuarantineAudit {
     remaining_files: usize,
     pending_file_present: bool,
-    _current: PinnedWindowsRetention,
-    _previous: PinnedWindowsRetention,
+    pending_identity: Option<(bool, String)>,
+    current: PinnedWindowsRetention,
+    previous: PinnedWindowsRetention,
 }
 
 impl PartialQuarantineAudit {
@@ -45,6 +47,27 @@ impl PartialQuarantineAudit {
 
     pub fn pending_file_present(&self) -> bool {
         self.pending_file_present
+    }
+
+    /// Caller has durably recorded intent for this exact prefix.
+    /// No new path-based handle is opened. All other pins remain live until
+    /// the caller drops this audit and independently checks the postcondition.
+    pub fn dispose_pending_file(&mut self) -> Result<(), DeploymentActivationError> {
+        let (current, identity) = self
+            .pending_identity
+            .take()
+            .ok_or(DeploymentActivationError::IntegrityMismatch)?;
+        let guard = if current {
+            &mut self.current
+        } else {
+            &mut self.previous
+        };
+        guard
+            .dispose_verified_file(&identity)
+            .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))?;
+        self.pending_file_present = false;
+        self.remaining_files -= 1;
+        Ok(())
     }
 }
 
@@ -135,11 +158,28 @@ impl VersionedDeploymentStore {
         if Self::read_active_at(package, &root)?.as_ref() != Some(&active) {
             return Err(DeploymentActivationError::ActiveDeploymentMismatch);
         }
+        let pending_identity = if current_pending || previous_pending {
+            let file = if current_pending {
+                current.files.get(confirmed)
+            } else {
+                previous.files.get(confirmed - current_count)
+            }
+            .ok_or(DeploymentActivationError::IntegrityMismatch)?;
+            Some((
+                current_pending,
+                file.windows_file_identity
+                    .clone()
+                    .ok_or(DeploymentActivationError::IntegrityMismatch)?,
+            ))
+        } else {
+            None
+        };
         Ok(PartialQuarantineAudit {
             remaining_files: current_remaining + previous_remaining,
             pending_file_present: current_pending || previous_pending,
-            _current: current_guard,
-            _previous: previous_guard,
+            pending_identity,
+            current: current_guard,
+            previous: previous_guard,
         })
     }
 }
@@ -168,6 +208,13 @@ fn pin_remaining(
     }
     let (remaining, pending_present) =
         verify_remaining(directory, evidence, offset, confirmed, pending)?;
+    let resources: Vec<_> = remaining
+        .iter()
+        .map(|file| directory.join(&file.path))
+        .filter(|path| running_resource(path))
+        .collect();
+    refuse_running_binary_resources(&resources)
+        .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))?;
     let guard = pin_verified_windows_retention(
         directory,
         remaining
