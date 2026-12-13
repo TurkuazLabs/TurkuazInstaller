@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.17
+Version: 1.2.18
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -311,6 +311,20 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Workflow cleanup execution halen kapali. Partial cleanup tree
   audit, metadata disposition, receipt ve journal retirement
   sonraki kabul kapilaridir. Exact-head CI gereklidir.
+
+### Scoped metadata cleanup ve partial tree replay
+
+- 96. asama #49077652165 Windows SUCCESS, Linux rustfmt FAIL;
+  iki diagnostic uygulandi.
+- Partial cleanup tree original verified stage envanterlerini ve
+  frozen cleanup evidence'i kullanir. Active record yokken de exact
+  kalan path/type, root, file digest ve directory identity denetlenir.
+- Metadata intent ve handle disposition workflow'a baglandi.
+  Pending absence replay ve sonraki prefix dogrulamasi zorunludur.
+- Windows fixture ilk metadata removal, foreign directory refusal,
+  interrupted second metadata replay, son metadata ve directory gate.
+- Directory/root disposition, receipt ve journal retirement kapali.
+  Exact-head CI gereklidir; private managed root varsayimi korunur.
 
 ## Henuz acik kabul kapilari
 

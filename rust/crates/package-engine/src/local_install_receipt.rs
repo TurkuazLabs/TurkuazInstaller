@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.22
+// Version: 0.1.23
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -1244,7 +1244,10 @@ mod tests {
         drop(guard);
         fs::write(directory.join("foreign.txt"), b"preserve").unwrap();
         assert!(prepare_verified_windows_cleanup_directory(&directory, &identity).is_err());
-        assert_eq!(fs::read(directory.join("foreign.txt")).unwrap(), b"preserve");
+        assert_eq!(
+            fs::read(directory.join("foreign.txt")).unwrap(),
+            b"preserve"
+        );
         fs::remove_file(directory.join("foreign.txt")).unwrap();
         fs::rename(&directory, &moved).unwrap();
         fs::create_dir(&directory).unwrap();

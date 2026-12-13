@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.17
+// Version: 0.1.18
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -19,6 +19,10 @@ use uuid::Uuid;
 
 use super::{ActiveDeployment, DeploymentActivationError, VersionedDeploymentStore};
 
+#[cfg(windows)]
+mod cleanup_uninstall;
+#[cfg(windows)]
+pub use cleanup_uninstall::{CleanupTreeAudit, CleanupTreeEvidence};
 #[cfg(windows)]
 mod partial_uninstall;
 #[cfg(windows)]

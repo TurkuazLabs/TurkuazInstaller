@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.51
+// Version: 0.1.52
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -2187,6 +2187,119 @@ mod tests {
                         .unwrap()
                         .is_some()
                 );
+                assert_eq!(
+                    fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
+                        .unwrap(),
+                    replacement_bytes
+                );
+                assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
+                let metadata_first = workflow
+                    .advance_updated_shortcut_cleanup_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    metadata_first
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .scoped_cleanup_confirmed(),
+                    1
+                );
+                let quarantine_root = moved
+                    .active()
+                    .directory()
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap();
+                assert!(!quarantine_root.join("active.json").exists());
+                let extra = quarantine_root.join("foreign-empty");
+                fs::create_dir(&extra).unwrap();
+                assert!(
+                    workflow
+                        .advance_updated_shortcut_cleanup_candidate(
+                            removal_request().await,
+                            reserved.operation_id,
+                        )
+                        .await
+                        .is_err()
+                );
+                fs::remove_dir(extra).unwrap();
+                // Simulate interruption after durable intent and metadata
+                // disposition, but before its confirmation.
+                let mut pending_metadata = metadata_first.clone();
+                pending_metadata
+                    .shortcut_removal_plan
+                    .as_mut()
+                    .unwrap()
+                    .begin_scoped_cleanup_step()
+                    .unwrap();
+                {
+                    let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+                    let _lease =
+                        turkuaz_installer_operation_lock::acquire_package_lock(&lock, &package)
+                            .unwrap();
+                    journal
+                        .save_shortcut_removal_checkpoint(&pending_metadata)
+                        .await
+                        .unwrap();
+                    let file = &cleanup_evidence.metadata[1];
+                    prepare_verified_windows_payload_file(
+                        quarantine_root,
+                        &cleanup_evidence.root_id,
+                        &file.path,
+                        file.size_bytes,
+                        &file.sha256,
+                        file.windows_file_identity.as_deref().unwrap(),
+                    )
+                    .unwrap()
+                    .remove()
+                    .unwrap();
+                }
+                let metadata_replay = workflow
+                    .advance_updated_shortcut_cleanup_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    metadata_replay
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .scoped_cleanup_confirmed(),
+                    2
+                );
+                let metadata_done = workflow
+                    .advance_updated_shortcut_cleanup_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    metadata_done
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .scoped_cleanup_confirmed(),
+                    3
+                );
+                assert!(
+                    workflow
+                        .advance_updated_shortcut_cleanup_candidate(
+                            removal_request().await,
+                            reserved.operation_id,
+                        )
+                        .await
+                        .is_err()
+                );
+                assert!(quarantine_root.is_dir());
+                assert!(moved.active().directory().is_dir());
                 assert_eq!(
                     fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
                         .unwrap(),

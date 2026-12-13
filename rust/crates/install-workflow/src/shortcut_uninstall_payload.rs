@@ -1,18 +1,20 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall_payload.rs
 // Amac: Scoped kaldirmada tek verified payload dosyasini journal ile kaldirmak
 // Modul - Rust Windows Service
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Bagimsiz stage, anchor, receipt ve kalan quarantine kanitini yeniden dogrular
 // Bagimli Oldugu Katman: Service | Security | Repo
 
 use std::{fs, io};
 
-use turkuaz_installer_deployment_activation::{AuditedRetentionFile, PartialPublicationEvidence};
+use turkuaz_installer_deployment_activation::{
+    AuditedRetentionFile, CleanupTreeEvidence, PartialPublicationEvidence,
+};
 use turkuaz_installer_domain::integrations::WindowsShortcutLocation;
 use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJournalError};
 use turkuaz_installer_operation_journal::{
     JournalEntry, JournalError, PublicationRemovalEvidence, RetentionFile, ScopedCleanupDirectory,
-    ScopedCleanupEvidence, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
+    ScopedCleanupEvidence, ScopedCleanupStep, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
     ShortcutRemovalItem, ShortcutRemovalPlan, ShortcutRemovalStep,
 };
 use turkuaz_installer_operation_lock::acquire_package_lock;
@@ -65,6 +67,28 @@ impl InstallWorkflow {
         &self,
         request: UpdatedShortcutRemovalRequest<'_>,
         operation_id: Uuid,
+    ) -> Result<JournalEntry, InstallWorkflowError> {
+        self.advance_scoped_payload_or_cleanup(request, operation_id, false)
+            .await
+    }
+
+    /// Advance one reserved metadata cleanup step, including pending replay.
+    /// Directory and root disposition stay disabled until their own guarded
+    /// execution and recovery boundary is integrated.
+    pub async fn advance_updated_shortcut_cleanup_candidate(
+        &self,
+        request: UpdatedShortcutRemovalRequest<'_>,
+        operation_id: Uuid,
+    ) -> Result<JournalEntry, InstallWorkflowError> {
+        self.advance_scoped_payload_or_cleanup(request, operation_id, true)
+            .await
+    }
+
+    async fn advance_scoped_payload_or_cleanup(
+        &self,
+        request: UpdatedShortcutRemovalRequest<'_>,
+        operation_id: Uuid,
+        cleanup: bool,
     ) -> Result<JournalEntry, InstallWorkflowError> {
         let UpdatedShortcutRemovalRequest {
             current_release,
@@ -269,6 +293,131 @@ impl InstallWorkflow {
                     )
                     .map_err(InstallWorkflowError::Activation)
             };
+            if cleanup {
+                let evidence = plan
+                    .scoped_cleanup_evidence()
+                    .cloned()
+                    .ok_or_else(|| invalid("scoped cleanup reservation missing"))?;
+                if !matches!(
+                    plan.next_scoped_cleanup_step(),
+                    Some(ScopedCleanupStep::Metadata(_))
+                ) {
+                    return Err(invalid("scoped directory cleanup is not enabled"));
+                }
+                let metadata: Vec<_> = evidence
+                    .metadata
+                    .iter()
+                    .map(|file| AuditedRetentionFile {
+                        path: file.path.clone(),
+                        size_bytes: file.size_bytes,
+                        sha256: file.sha256.clone(),
+                        windows_file_identity: file.windows_file_identity.clone(),
+                    })
+                    .collect();
+                let directories: Vec<_> = evidence
+                    .directories
+                    .iter()
+                    .map(|directory| (directory.path.clone(), directory.object_id.clone()))
+                    .collect();
+                let audit_cleanup = |confirmed, pending| {
+                    self.options
+                        .deployment
+                        .pin_scoped_cleanup_tree(
+                            [
+                                PartialPublicationEvidence {
+                                    stage: &current_stage,
+                                    directory_key: &scope.current.directory_key,
+                                    root_identity: &scope.current.root_id,
+                                    files: &current_files,
+                                },
+                                PartialPublicationEvidence {
+                                    stage: &previous_stage,
+                                    directory_key: &scope.previous.directory_key,
+                                    root_identity: &scope.previous.root_id,
+                                    files: &previous_files,
+                                },
+                            ],
+                            CleanupTreeEvidence {
+                                root_id: &evidence.root_id,
+                                metadata: &metadata,
+                                directories: &directories,
+                            },
+                            confirmed,
+                            pending,
+                        )
+                        .map_err(InstallWorkflowError::Activation)
+                };
+                let confirmed = plan.scoped_cleanup_confirmed();
+                let already_pending = plan.scoped_cleanup_pending();
+                let mut pinned = audit_cleanup(confirmed, true)?;
+                if !already_pending && !pinned.pending_present() {
+                    return Err(invalid("cleanup metadata missing before durable intent"));
+                }
+                let mut context = InstallerOperationContext::resume_shortcut_removal_required(
+                    entry.clone(),
+                    journal.clone(),
+                )
+                .await
+                .map_err(InstallWorkflowError::Journal)?;
+                if !already_pending {
+                    plan.begin_scoped_cleanup_step().map_err(journal_error)?;
+                    context
+                        .checkpoint_shortcut_removal_required(plan.clone())
+                        .await
+                        .map_err(InstallWorkflowError::Journal)?;
+                }
+                if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user {
+                    return Err(invalid("scoped cleanup user changed"));
+                }
+                if pinned.pending_present() {
+                    pinned
+                        .dispose_pending_metadata()
+                        .map_err(InstallWorkflowError::Activation)?;
+                }
+                drop(pinned);
+                let after = audit_cleanup(confirmed + 1, false)?;
+                for (action, folder) in integration.shortcuts().iter().zip(&folders) {
+                    let live = pin_current_user_shortcut_folder(action.location())
+                        .map_err(InstallWorkflowError::Package)?;
+                    if live.object_id() != folder.object_id()
+                        || pin_shortcut_observation(live.path(), action)
+                            .map_err(InstallWorkflowError::Package)?
+                            .is_some()
+                    {
+                        return Err(invalid("scoped cleanup shortcut evidence changed"));
+                    }
+                }
+                if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user
+                    || self
+                        .options
+                        .state
+                        .get(package)
+                        .await
+                        .map_err(InstallWorkflowError::State)?
+                        .is_some()
+                    || self
+                        .options
+                        .state
+                        .get_shortcut_removal_anchor(package)
+                        .await
+                        .map_err(InstallWorkflowError::State)?
+                        .as_ref()
+                        != Some(&anchor)
+                {
+                    return Err(invalid("scoped cleanup recovery anchor changed"));
+                }
+                fs::remove_dir_all(&workspace).map_err(InstallWorkflowError::Io)?;
+                plan.confirm_scoped_cleanup_step().map_err(journal_error)?;
+                context
+                    .checkpoint_shortcut_removal_required(plan)
+                    .await
+                    .map_err(InstallWorkflowError::Journal)?;
+                drop(after);
+                return Ok(context.entry().clone());
+            }
+            if plan.scoped_cleanup_confirmed() != 0 || plan.scoped_cleanup_pending() {
+                return Err(invalid("scoped cleanup already started"));
+            }
             let confirmed = plan.scoped_payload_confirmed();
             if plan.next_scoped_payload_file().is_none() {
                 let complete = audit(confirmed, false)?;

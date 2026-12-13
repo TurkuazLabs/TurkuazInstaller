@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
 // Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
 // Modul - Rust Repository Contract
-// Version: 0.1.11
+// Version: 0.1.12
 // Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -754,9 +754,8 @@ impl ShortcutRemovalPlan {
                 return Err(invalid("scoped cleanup digest mismatch"));
             }
             if let Some(progress) = cleanup.progress {
-                let total = cleanup.evidence.metadata.len()
-                    + cleanup.evidence.directories.len()
-                    + 1;
+                let total =
+                    cleanup.evidence.metadata.len() + cleanup.evidence.directories.len() + 1;
                 if progress.confirmed > total
                     || (progress.pending && progress.confirmed == total)
                     || (!progress.pending && progress.confirmed == 0)
