@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.64
+// Version: 0.1.65
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -268,7 +268,7 @@ fn create_link_file(
     create_link_file_inner(target, destination, name, args, icon, None).map(|_| ())
 }
 
-fn create_signed_link(
+pub(super) fn create_signed_link(
     target: &turkuaz_installer_package_engine::PinnedIntegrationTarget,
     folder: &turkuaz_installer_package_engine::PinnedShortcutFolder,
     action: &turkuaz_installer_domain::integrations::WindowsShortcutIntegration,

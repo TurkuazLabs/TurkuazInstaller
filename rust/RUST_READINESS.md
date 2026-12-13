@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.38
+Version: 1.2.39
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -613,6 +613,22 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   preserved journal, exact confirmed object and completion of suffix.
 - This is the publication service, not yet the canonical CLI recovery
   orchestration. Tests remain unverified; no production release.
+
+### Canonical signed shortcut prefix recovery
+
+- 114 CI #49165866896 Known Folders acceptance ve signed offline
+  smoke SUCCESS; full Windows job artifact verification ilerliyor.
+  115-118 exact aday sonuclari henuz yok.
+- Existing recover --resume-install route selects terminal or
+  confirmed prefix based on the journal; service revalidates under
+  lock. Full signed payload, live user/target/folder identity and
+  original receipt scope remain required.
+- Confirmed prefix only uses the existing no-clobber Windows shell
+  adapter when built with setup-authoring-gui. Plain Windows CLI
+  rejects prefix recovery explicitly; terminal recovery unchanged.
+- Pending actions, installed-state conflicts and removal anchors
+  cannot authorize new shortcut publication. Positive CLI prefix
+  interruption acceptance and all new candidate CI remain open.
 
 ## Henuz acik kabul kapilari
 

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/shortcut_install_recovery.rs
 // Amac: Tamamlanmis signed shortcut install checkpoint recovery CLI adapter'i
 // Modul - Rust Application
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Explicit UUID, independent signed bundle ve private receipt folder
 // Bagimli Oldugu Katman: Application | Service | Security
 
@@ -83,9 +83,21 @@ pub(super) async fn run(values: &HashMap<String, String>) -> Result<(), Box<dyn 
         || !entry
             .shortcut_plan
             .as_ref()
-            .is_some_and(|plan| plan.is_complete() && plan.receipt_sha256().is_some())
+            .is_some_and(|plan| !plan.pending())
     {
         return Err(invalid("Install recovery checkpoint identity mismatch.").into());
+    }
+    let prefix = entry
+        .shortcut_plan
+        .as_ref()
+        .is_some_and(|plan| plan.receipt_sha256().is_none());
+    #[cfg(not(feature = "setup-authoring-gui"))]
+    if prefix {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Shortcut prefix recovery requires the Windows shell adapter.",
+        )
+        .into());
     }
     let bundle = verified_bundle::load(
         absolute_path(Path::new(required(values, OPTIONS[1])?))?,
@@ -108,6 +120,30 @@ pub(super) async fn run(values: &HashMap<String, String>) -> Result<(), Box<dyn 
         )?),
         data_root.join("staging"),
     )?);
+    #[cfg(feature = "setup-authoring-gui")]
+    if prefix {
+        workflow
+            .recover_shortcut_install_prefix(
+                bundle.artifact,
+                &bundle.release,
+                source,
+                entry.operation_id,
+                &target.to_string_lossy(),
+                PackageExtractionLimits::default(),
+                &receipt_folder,
+                |action, item| {
+                    super::windows_shortcuts::create_signed_link(item.target, item.folder, action)
+                        .map_err(|error| {
+                            turkuaz_installer_package_engine::ShortcutReceiptError::Io(
+                                io::Error::other(error),
+                            )
+                        })
+                },
+            )
+            .await?;
+        println!("Install recovery complete: operation={}", entry.operation_id);
+        return Ok(());
+    }
     workflow
         .recover_confirmed_shortcut_install(
             bundle.artifact,

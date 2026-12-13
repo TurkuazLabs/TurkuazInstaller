@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_state_commit.rs
 // Amac: Tamamlanmis ilk signed kisayol kurulumunun state ve journal gecisini yapmak
 // Modul - Rust Windows Service
-// Version: 0.1.4
+// Version: 0.1.5
 // Aciklama: Package lock, aktif root, kullanici, EXE ve receipt kaniti
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -15,15 +15,17 @@ use turkuaz_installer_artifact_validation::VerifiedArtifact;
 use turkuaz_installer_deployment_activation::ActiveDeployment;
 use turkuaz_installer_domain::{
     artifact_digest::ArtifactDigest,
+    integrations::WindowsShortcutIntegration,
     release::PackageRelease,
     state::{InstalledPackageState, InstalledShortcutEvidence},
 };
-use turkuaz_installer_operation_context::RequiredJournalError;
+use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJournalError};
 use turkuaz_installer_operation_journal::ShortcutPlanIdentity;
 use turkuaz_installer_operation_lock::acquire_package_lock;
 use turkuaz_installer_package_engine::{
-    PackageExtractionLimits, PinnedIntegrationTarget, PinnedShortcutFolder, ShortcutReceiptError,
-    current_user_sid_sha256, inspect_integration_targets, pin_published_integration_target,
+    PackageExtractionLimits, PinnedIntegrationTarget, PinnedShortcutFolder,
+    PinnedShortcutObservation, ShortcutReceiptError, current_user_sid_sha256,
+    inspect_integration_targets, pin_published_integration_target,
     pin_shortcut_folder, stage_full_package,
 };
 use uuid::Uuid;
@@ -31,7 +33,14 @@ use uuid::Uuid;
 use crate::{
     InstallWorkflow, InstallWorkflowError, VerifiedShortcutSource,
     shortcut_completion::verify_initial_shortcut_live_completion,
+    shortcut_publication::{PreparedShortcut, resume_current_user_initial_shortcuts},
 };
+
+type RecoveryPublisher<'a> = dyn FnMut(
+        &WindowsShortcutIntegration,
+        &PreparedShortcut<'_>,
+    ) -> Result<PinnedShortcutObservation, ShortcutReceiptError>
+    + 'a;
 
 const MAX_RECEIPT_BYTES: u64 = 128 * 1024;
 const FILE_SHARE_READ: u32 = 1;
@@ -87,6 +96,60 @@ impl InstallWorkflow {
         limits: PackageExtractionLimits,
         receipt_folder: &PinnedShortcutFolder,
     ) -> Result<ActiveDeployment, InstallWorkflowError> {
+        self.recover_shortcut_install_inner(
+            artifact,
+            release,
+            source,
+            operation_id,
+            target_path,
+            limits,
+            receipt_folder,
+            None,
+        )
+        .await
+    }
+
+    /// @dev-id TIZ-SHORTCUT-PREFIX-RECOVERY-010
+    /// Resume a confirmed prefix without adopting any pending object.
+    /// An installed state or removal anchor blocks prefix publication.
+    pub async fn recover_shortcut_install_prefix(
+        &self,
+        artifact: VerifiedArtifact,
+        release: &PackageRelease,
+        source: VerifiedShortcutSource,
+        operation_id: Uuid,
+        target_path: &str,
+        limits: PackageExtractionLimits,
+        receipt_folder: &PinnedShortcutFolder,
+        mut publisher: impl FnMut(
+            &WindowsShortcutIntegration,
+            &PreparedShortcut<'_>,
+        ) -> Result<PinnedShortcutObservation, ShortcutReceiptError>,
+    ) -> Result<ActiveDeployment, InstallWorkflowError> {
+        self.recover_shortcut_install_inner(
+            artifact,
+            release,
+            source,
+            operation_id,
+            target_path,
+            limits,
+            receipt_folder,
+            Some(&mut publisher),
+        )
+        .await
+    }
+
+    async fn recover_shortcut_install_inner(
+        &self,
+        artifact: VerifiedArtifact,
+        release: &PackageRelease,
+        source: VerifiedShortcutSource,
+        operation_id: Uuid,
+        target_path: &str,
+        limits: PackageExtractionLimits,
+        receipt_folder: &PinnedShortcutFolder,
+        publisher: Option<&mut RecoveryPublisher<'_>>,
+    ) -> Result<ActiveDeployment, InstallWorkflowError> {
         let package = release.package_id();
         let _lease = acquire_package_lock(&self.options.lock, package)
             .map_err(InstallWorkflowError::Lock)?;
@@ -111,11 +174,30 @@ impl InstallWorkflow {
             || entry.operation_id != operation_id
             || entry.target_path != target_path
             || entry.version.as_deref() != Some(release.version().to_string().as_str())
-            || !plan.is_complete()
-            || plan.receipt_sha256().is_none()
+            || plan.pending()
             || artifact.descriptor() != release.artifact()
+            || (publisher.is_none() && (!plan.is_complete() || plan.receipt_sha256().is_none()))
+            || (publisher.is_some() && plan.receipt_sha256().is_some())
         {
             return Err(invalid("shortcut recovery checkpoint identity mismatch"));
+        }
+        if self
+            .options
+            .state
+            .get_shortcut_removal_anchor(package)
+            .await
+            .map_err(InstallWorkflowError::State)?
+            .is_some()
+            || (publisher.is_some()
+                && self
+                    .options
+                    .state
+                    .get(package)
+                    .await
+                    .map_err(InstallWorkflowError::State)?
+                    .is_some())
+        {
+            return Err(invalid("shortcut recovery conflicts with installed state or removal anchor"));
         }
         let active = self
             .options
@@ -161,13 +243,41 @@ impl InstallWorkflow {
                     .clone()
                     .ok_or_else(|| invalid("shortcut recovery root identity missing"))?,
             };
-            plan.verify_completion_identity(&identity)
-                .map_err(|error| {
-                    InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
-                })?;
-            // Clean the temporary extraction before committing state. Keep
-            // all live publication guards through terminal journal retirement.
+            // Clean the temporary extraction before any new publication.
+            // Keep the active payload and target guards through retirement.
             fs::remove_dir_all(&workspace).map_err(InstallWorkflowError::Io)?;
+            let _publication = if let Some(publish) = publisher {
+                let mut context = InstallerOperationContext::resume_shortcut_creation_required(
+                    package,
+                    operation_id,
+                    journal.clone(),
+                )
+                .await
+                .map_err(InstallWorkflowError::Journal)?;
+                if context.entry().shortcut_plan.as_ref() != Some(plan)
+                    || context.entry().target_path != target_path
+                {
+                    return Err(invalid("shortcut recovery checkpoint changed"));
+                }
+                Some(
+                    resume_current_user_initial_shortcuts(
+                        &mut context,
+                        release,
+                        identity.clone(),
+                        &targets,
+                        receipt_folder,
+                        publish,
+                    )
+                    .await
+                    .map_err(evidence_error)?,
+                )
+            } else {
+                plan.verify_completion_identity(&identity)
+                    .map_err(|error| {
+                        InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+                    })?;
+                None
+            };
             let active = self
                 .finish_confirmed_shortcut_install_locked(
                     release,

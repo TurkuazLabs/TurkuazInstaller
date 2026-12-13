@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_publication.rs
 // Amac: Ilk signed kisayol olusturma islemini durable journal ile koordine etmek
 // Modul - Rust Windows Service
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Guard, intent, no-clobber adapter, outcome ve receipt akisi
 // Bagimli Oldugu Katman: Service | Repo | Adapter | Security
 
@@ -51,6 +51,54 @@ pub async fn publish_current_user_initial_shortcuts(
     identity: ShortcutPlanIdentity,
     targets: &[PinnedIntegrationTarget],
     receipt_folder: &PinnedShortcutFolder,
+    publish: impl FnMut(
+        &WindowsShortcutIntegration,
+        &PreparedShortcut<'_>,
+    ) -> Result<PinnedShortcutObservation, ShortcutReceiptError>,
+) -> Result<InitialShortcutPublication, ShortcutReceiptError> {
+    publish_current_user_shortcuts(
+        context,
+        release,
+        identity,
+        targets,
+        receipt_folder,
+        false,
+        publish,
+    )
+    .await
+}
+
+/// Reopen only the confirmed prefix in the actual current user's Known Folders.
+pub(super) async fn resume_current_user_initial_shortcuts(
+    context: &mut InstallerOperationContext,
+    release: &PackageRelease,
+    identity: ShortcutPlanIdentity,
+    targets: &[PinnedIntegrationTarget],
+    receipt_folder: &PinnedShortcutFolder,
+    publish: impl FnMut(
+        &WindowsShortcutIntegration,
+        &PreparedShortcut<'_>,
+    ) -> Result<PinnedShortcutObservation, ShortcutReceiptError>,
+) -> Result<InitialShortcutPublication, ShortcutReceiptError> {
+    publish_current_user_shortcuts(
+        context,
+        release,
+        identity,
+        targets,
+        receipt_folder,
+        true,
+        publish,
+    )
+    .await
+}
+
+async fn publish_current_user_shortcuts(
+    context: &mut InstallerOperationContext,
+    release: &PackageRelease,
+    identity: ShortcutPlanIdentity,
+    targets: &[PinnedIntegrationTarget],
+    receipt_folder: &PinnedShortcutFolder,
+    resume: bool,
     mut publish: impl FnMut(
         &WindowsShortcutIntegration,
         &PreparedShortcut<'_>,
@@ -92,12 +140,13 @@ pub async fn publish_current_user_initial_shortcuts(
         prepared.push(PreparedShortcut { target, folder });
     }
     let expected_user = identity.user_sid_sha256.clone();
-    let result = publish_initial_shortcuts(
+    let result = publish_shortcuts(
         context,
         release,
         identity,
         &prepared,
         receipt_folder,
+        resume,
         |action, item| {
             require_user(&expected_user)?;
             let current_folder = pin_current_user_shortcut_folder(action.location())
