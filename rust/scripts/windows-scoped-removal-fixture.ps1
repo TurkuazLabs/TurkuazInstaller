@@ -1,14 +1,16 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-scoped-removal-fixture.ps1
 # Amac: Gercek CMS imzali iki bundle ile kanonik CLI removal recovery testi
 # Modul - PowerShell Acceptance Script
-# Version: 0.1.0
-# Aciklama: Sadece izole Known Folders test fixture'i icin gecici sertifika kullanir
+# Version: 0.1.1
+# Aciklama: Her surumun ayri CMS kaynagini kurulumdan once olusturur ve CLI recovery test eder
 # Bagimli Oldugu Katman: QA | Tool
 
 param(
     [Parameter(Mandatory = $true)][string]$InstallerPath,
     [Parameter(Mandatory = $true)][string]$FixtureRoot,
-    [Parameter(Mandatory = $true)][string]$ShortcutName
+    [Parameter(Mandatory = $true)][string]$ShortcutName,
+    [ValidateSet("Prepare", "Remove")][string]$Mode = "Remove",
+    [ValidateSet("1.0.0", "1.1.0")][string]$Version
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -17,7 +19,6 @@ $FixtureRoot = (Resolve-Path -LiteralPath $FixtureRoot).ProviderPath
 $packageId = 'qa.shortcut-acceptance'
 $target = Join-Path $FixtureRoot 'target'
 $receiptFolder = Join-Path $FixtureRoot 'receipts'
-$trustPath = Join-Path $FixtureRoot 'scoped-trust.yaml'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $certificate = $null
 
@@ -38,7 +39,7 @@ function Invoke-ScopedCli {
 }
 
 function New-ScopedBundle {
-    param([string]$Version, [string]$Archive)
+    param([string]$Version, [string]$Archive, [string]$TrustPath)
     $manifest = Join-Path $FixtureRoot "scoped-$Version.yaml"
     $signature = Join-Path $FixtureRoot "scoped-$Version.p7s"
     $bundle = Join-Path $FixtureRoot "scoped-$Version.tzsetup"
@@ -80,31 +81,50 @@ function New-ScopedBundle {
 }
 
 try {
-    Add-Type -AssemblyName System.Security.Cryptography.Pkcs
-    # A unique signer is never installed into a trusted root store.
-    $subject = 'CN=Turkuaz Scoped Removal QA ' + [Guid]::NewGuid().ToString('N')
-    $certificate = New-SelfSignedCertificate -Subject $subject -CertStoreLocation 'Cert:\CurrentUser\My' -Type CodeSigningCert -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -NotAfter (Get-Date).AddDays(1)
-    $pin = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($certificate.RawData)).ToLowerInvariant()
-    $trust = @"
+    if ($Mode -eq 'Prepare') {
+        if (!$Version) { throw 'Prepare requires an explicit fixture version.' }
+        Add-Type -AssemblyName System.Security.Cryptography.Pkcs
+        # Each release has an independent signer and trust snapshot.
+        # Neither certificate is installed into a trusted root store.
+        $subject = 'CN=Turkuaz Scoped Removal QA ' + [Guid]::NewGuid().ToString('N')
+        $certificate = New-SelfSignedCertificate -Subject $subject -CertStoreLocation 'Cert:\CurrentUser\My' -Type CodeSigningCert -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -NotAfter (Get-Date).AddDays(1)
+        $pin = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($certificate.RawData)).ToLowerInvariant()
+        $trust = @"
 schema_version: 1
 packages:
   - id: $packageId
     publisher_subject: "$subject"
     certificate_sha256: "$pin"
 "@
-    [IO.File]::WriteAllText($trustPath, $trust, $utf8)
-    $previous = New-ScopedBundle -Version '1.0.0' -Archive (Join-Path $FixtureRoot 'app.tzpkg')
-    $current = New-ScopedBundle -Version '1.1.0' -Archive (Join-Path $FixtureRoot 'next.tzpkg')
+        $trustPath = Join-Path $FixtureRoot "scoped-$Version-trust.yaml"
+        [IO.File]::WriteAllText($trustPath, $trust, $utf8)
+        $archiveName = if ($Version -eq '1.0.0') { 'app.tzpkg' } else { 'next.tzpkg' }
+        New-ScopedBundle -Version $Version -Archive (Join-Path $FixtureRoot $archiveName) -TrustPath $trustPath | Out-Null
+        return
+    }
+    $previous = Join-Path $FixtureRoot 'scoped-1.0.0.tzsetup'
+    $current = Join-Path $FixtureRoot 'scoped-1.1.0.tzsetup'
+    $previousTrust = Join-Path $FixtureRoot 'scoped-1.0.0-trust.yaml'
+    $currentTrust = Join-Path $FixtureRoot 'scoped-1.1.0-trust.yaml'
     $common = @(
         '--package-id', $packageId, '--target', $target, '--data-root', $FixtureRoot,
         '--current-bundle', $current, '--previous-bundle', $previous,
-        '--current-trust-store', $trustPath, '--previous-trust-store', $trustPath,
+        '--current-trust-store', $currentTrust, '--previous-trust-store', $previousTrust,
         '--receipt-folder', $receiptFolder
     )
     $journal = Join-Path (Join-Path $FixtureRoot 'journal') "$packageId.json"
     $preview = Invoke-ScopedCli -Arguments (@('uninstall', '--preview-scoped', 'YES') + $common)
     if (!$preview.Contains('Scoped removal preview: current=1.1.0 previous=1.0.0 shortcuts=2') -or (Test-Path -LiteralPath $journal)) {
         throw 'Signed preview did not preserve the unreserved fixture.'
+    }
+    # A valid signature from the other release is not sufficient:
+    # its independently selected signer pin must also match.
+    $swappedTrust = @($common)
+    $swappedTrust[[Array]::IndexOf($swappedTrust, '--current-trust-store') + 1] = $previousTrust
+    $swappedArgs = @('uninstall', '--preview-scoped', 'YES') + $swappedTrust
+    $rejected = (& $InstallerPath @swappedArgs 2>&1 | Out-String)
+    if ($LASTEXITCODE -eq 0 -or (Test-Path -LiteralPath $journal)) {
+        throw "Swapped signer policy was accepted: $rejected"
     }
     $reserved = Invoke-ScopedCli -Arguments (@('uninstall', '--reserve-scoped', 'YES', '--confirm-uninstall', 'YES') + $common)
     $match = [regex]::Match($reserved, 'Scoped removal reserved: operation=([0-9a-f-]{36})')

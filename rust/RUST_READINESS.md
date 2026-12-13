@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.29
+Version: 1.2.30
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -486,6 +486,20 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - CI hosted Windows runner'da test CLI artifact'i kullanilir.
   Gecici test signer trusted root'a eklenmez. Yeni CI sonucu ve
   production Windows 10/11 kabul kapilari acik.
+
+### Kurulum, update ve removal icin ayni bagimsiz signed fixture kaynagi
+
+- 108 CI #49153459488 henuz sonuc vermedi. Fixture kaynak semasi
+  manifest parser ve trust store kontratina gore kontrol edildi.
+- Known Folders signed varyanti her release icin kurulumdan once
+  ayri test sertifikasi, manifest, trust snapshot ve bundle olusturur.
+  Install/update service ayni verified release ve source digest'leri
+  kullanir; CLI uninstall/recover ayni bundle'lari tekrar dogrular.
+- Yanlis release trust policy negatif senaryosu eklendi. Test signer
+  private key'i her preparation process sonunda temizlenir.
+- Install/update halen service girisinden calisir, production signed
+  install/update CLI adapter entegrasyonu ve yeni CI sonucu acik.
+  Production release yok.
 
 ## Henuz acik kabul kapilari
 

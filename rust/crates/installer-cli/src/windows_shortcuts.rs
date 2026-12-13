@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.58
+// Version: 0.1.59
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1010,6 +1010,47 @@ mod tests {
         Receipt,
     }
 
+    async fn prepare_signed_fixture_release(
+        root: &Path,
+        name: &str,
+        package: &turkuaz_installer_domain::package_id::PackageId,
+        version: &str,
+    ) -> crate::verified_bundle::VerifiedBundle {
+        let cli = std::env::var_os("TURKUAZ_SCOPED_TEST_CLI")
+            .expect("signed CLI fixture requires the development CLI path");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/windows-scoped-removal-fixture.ps1");
+        let output = std::process::Command::new("pwsh")
+            .args(["-NoProfile", "-NonInteractive", "-File"])
+            .arg(script)
+            .arg("-InstallerPath")
+            .arg(cli)
+            .arg("-FixtureRoot")
+            .arg(root)
+            .arg("-ShortcutName")
+            .arg(name)
+            .args(["-Mode", "Prepare", "-Version", version])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let expected =
+            turkuaz_installer_domain::semantic_version::SemanticVersion::parse(version).unwrap();
+        Box::pin(crate::verified_bundle::load(
+            root.join(format!("scoped-{version}.tzsetup")),
+            &root.join(format!("scoped-{version}-trust.yaml")),
+            root,
+            package,
+            Some(&expected),
+        ))
+        .await
+        .unwrap()
+    }
+
     async fn first_install_acceptance_fixture(boundary: RemovalBoundary) {
         let interrupted = !matches!(
             boundary,
@@ -1136,11 +1177,24 @@ mod tests {
             None,
         )
         .unwrap();
-        let source = || VerifiedShortcutSource {
-            // Synthetic manifest/trust identity; this fixture tests the
-            // install service after release intake, not RSA verification.
-            manifest_sha256: ArtifactDigest::parse_sha256(&"b".repeat(64)).unwrap(),
-            trust_policy_sha256: ArtifactDigest::parse_sha256(&"c".repeat(64)).unwrap(),
+        let signed_previous = if boundary == RemovalBoundary::MaintenanceSignedCli {
+            Some(prepare_signed_fixture_release(&root, &name, &package, "1.0.0").await)
+        } else {
+            None
+        };
+        let release = signed_previous
+            .as_ref()
+            .map_or(release, |bundle| bundle.release.clone());
+        let descriptor = release.artifact().clone();
+        let source = || {
+            if let Some(bundle) = &signed_previous {
+                return bundle.shortcut_source().unwrap();
+            }
+            // Synthetic identity for the service-only fixture variants.
+            VerifiedShortcutSource {
+                manifest_sha256: ArtifactDigest::parse_sha256(&"b".repeat(64)).unwrap(),
+                trust_policy_sha256: ArtifactDigest::parse_sha256(&"c".repeat(64)).unwrap(),
+            }
         };
         let journal = JsonOperationJournalRepository::new(
             JsonOperationJournalRepositoryOptions::new(root.join("journal")).unwrap(),
@@ -1331,6 +1385,20 @@ mod tests {
                 None,
             )
             .unwrap();
+            let signed_current = if boundary == RemovalBoundary::MaintenanceSignedCli {
+                Some(prepare_signed_fixture_release(&root, &name, &package, "1.1.0").await)
+            } else {
+                None
+            };
+            let next_release = signed_current
+                .as_ref()
+                .map_or(next_release, |bundle| bundle.release.clone());
+            let next_descriptor = next_release.artifact().clone();
+            let next_source = || {
+                signed_current
+                    .as_ref()
+                    .map_or_else(&source, |bundle| bundle.shortcut_source().unwrap())
+            };
             let update = workflow
                 .preflight_shortcut_maintenance_candidate(ShortcutMaintenanceRequest {
                     kind: ShortcutMaintenanceKind::Update,
@@ -1374,7 +1442,7 @@ mod tests {
                             receipt_folder: &receipts,
                         },
                         source(),
-                        source(),
+                        next_source(),
                     )
                     .await
                     .unwrap();
@@ -1417,7 +1485,7 @@ mod tests {
                     limits,
                     receipt_folder: &receipts,
                 };
-                let mut wrong_source = source();
+                let mut wrong_source = next_source();
                 wrong_source.manifest_sha256 =
                     ArtifactDigest::parse_sha256(&"d".repeat(64)).unwrap();
                 assert!(
@@ -1434,7 +1502,7 @@ mod tests {
                     .resume_shortcut_maintenance_preparation_candidate(
                         request().await,
                         source(),
-                        source(),
+                        next_source(),
                     )
                     .await
                     .unwrap();
@@ -1446,7 +1514,7 @@ mod tests {
                         .resume_shortcut_maintenance_preparation_candidate(
                             request().await,
                             source(),
-                            source(),
+                            next_source(),
                         )
                         .await
                         .is_err()
@@ -1458,7 +1526,7 @@ mod tests {
                     .transfer_prepared_shortcut_maintenance_candidate(
                         request().await,
                         source(),
-                        source(),
+                        next_source(),
                         |action, item| {
                             create_signed_link(item.target, item.folder, action)
                                 .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))
@@ -1534,15 +1602,15 @@ mod tests {
                         .transfer_prepared_shortcut_maintenance_candidate(
                             request().await,
                             source(),
-                            source(),
+                            next_source(),
                             |_, _| panic!("completed transfer must not publish again"),
                         )
                         .await
                         .is_err()
                 );
                 if boundary == RemovalBoundary::MaintenanceSignedCli {
-                    // Existing service fixture establishes the two publications.
-                    // The subprocess independently signs and verifies both sources.
+                    // Installation and maintenance consumed the same independently
+                    // signed releases that the CLI must now verify again.
                     let sentinel = target.join("unmanaged.txt");
                     fs::write(&sentinel, b"preserve unrelated file").unwrap();
                     drop(receipts);
@@ -1559,6 +1627,7 @@ mod tests {
                         .arg(&root)
                         .arg("-ShortcutName")
                         .arg(&name)
+                        .args(["-Mode", "Remove"])
                         .output()
                         .unwrap();
                     assert!(
