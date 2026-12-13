@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.54
+// Version: 0.2.55
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -1275,6 +1275,7 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
         println!(
             "Scoped checkpoint: --resume-scoped YES --operation-id UUID --current-bundle FILE --current-trust-store POLICY --previous-bundle FILE --previous-trust-store POLICY --receipt-folder DIR"
         );
+        println!("Optional: --complete-scoped YES advances all remaining checkpoints.");
         return Ok(());
     }
 
@@ -1304,6 +1305,7 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
             && !scoped_removal::SOURCE_OPTIONS.contains(&key.as_str())
             && key != scoped_removal::RESUME_OPTION
             && key != scoped_removal::OPERATION_OPTION
+            && key != scoped_removal::COMPLETE_OPTION
     }) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1671,7 +1673,9 @@ async fn uninstall_command() -> Result<(), Box<dyn Error>> {
         println!(
             "Read-only scoped preview: --preview-scoped YES --current-bundle FILE --current-trust-store POLICY --previous-bundle FILE --previous-trust-store POLICY --receipt-folder DIR"
         );
-        println!("Reserve without deletion: --reserve-scoped YES --confirm-uninstall YES and the same five source options.");
+        println!(
+            "Reserve without deletion: --reserve-scoped YES --confirm-uninstall YES and the same five source options."
+        );
         return Ok(());
     }
     let mut values = HashMap::new();

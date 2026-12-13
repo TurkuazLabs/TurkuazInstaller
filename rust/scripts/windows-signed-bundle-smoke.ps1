@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.19
+# Version: 0.3.20
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -632,6 +632,11 @@ fn main() {
     if (!$missingJournal.Contains('Reserved scoped removal journal is missing') -or
         $beforeAudit -cne (Get-ManagedStateFingerprint)) {
         throw 'Missing scoped reservation did not fail closed.'
+    }
+    $missingCompleteJournal = Invoke-InstallerExpectFailure -Step 'reject automatic scoped completion without reservation' -Arguments ($resumeArgs + @('--complete-scoped', 'YES'))
+    if (!$missingCompleteJournal.Contains('Reserved scoped removal journal is missing') -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Automatic completion without reservation did not fail closed.'
     }
     $audit = Invoke-Installer -Step 'audit intact inactive publication' -Arguments $auditArgs
     if (!$audit.Contains('Inactive publication matches local inventory') -or

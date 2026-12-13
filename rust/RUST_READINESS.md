@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.27
+Version: 1.2.28
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -455,6 +455,21 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Eksik onay, eksik kaynak, eksik journal testleri eklendi. Pozitif
   signed shortcut CLI lifecycle, otomatik checkpoint loop ve kesinti
   testi acik. Gercek Windows kabul veya production release yok.
+
+### Scoped recovery otomatik checkpoint ilerlemesi
+
+- 105/106 Windows CI SUCCESS (#49147146108, #49147355203).
+  106 Linux rustfmt FAIL; bildirilen format duzeltmeleri uygulandi.
+- Recover --complete-scoped YES secenegi ayni operation ID ile
+  checkpoint dispatch'i tamamlanana kadar tekrarlar. Varsayilan
+  tek checkpoint kontrati korunur. Iki verified bundle extraction
+  invocation boyunca tutulur; her adim artifact yeniden dogrulanir.
+- Confirmed step, payload prefix, cleanup reservation ve cleanup
+  prefix monoton ilerlemiyorsa loop hata ile durur. Terminal replay
+  sadece mevcut service'in journal retirement basarisi ile biter.
+- Eksik reservation ve yanlis mode negatif regresyonlari eklendi.
+  Yeni SHA CI, pozitif imzali CLI lifecycle ve gercek Windows GUI
+  kabul testi acik. Merge veya production release yok.
 
 ## Henuz acik kabul kapilari
 
