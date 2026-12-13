@@ -1,15 +1,13 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall_payload.rs
 // Amac: Scoped kaldirmada tek verified payload dosyasini journal ile kaldirmak
 // Modul - Rust Windows Service
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Bagimsiz stage, anchor, receipt ve kalan quarantine kanitini yeniden dogrular
 // Bagimli Oldugu Katman: Service | Security | Repo
 
 use std::{fs, io};
 
-use turkuaz_installer_deployment_activation::{
-    AuditedRetentionFile, PartialPublicationEvidence,
-};
+use turkuaz_installer_deployment_activation::{AuditedRetentionFile, PartialPublicationEvidence};
 use turkuaz_installer_domain::integrations::WindowsShortcutLocation;
 use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJournalError};
 use turkuaz_installer_operation_journal::{
@@ -273,10 +271,21 @@ impl InstallWorkflow {
                     .map_err(InstallWorkflowError::Activation)
             };
             let confirmed = plan.scoped_payload_confirmed();
-            let before = audit(confirmed, plan.scoped_payload_pending())?;
             if plan.next_scoped_payload_file().is_none() {
+                let complete = audit(confirmed, false)?;
+                if complete.empty_payload_metadata().is_none() {
+                    return Err(invalid("scoped payload cleanup evidence is missing"));
+                }
                 fs::remove_dir_all(&workspace).map_err(InstallWorkflowError::Io)?;
                 return Ok(entry.clone());
+            }
+            let already_pending = plan.scoped_payload_pending();
+            // Inspect the candidate as pending, but require presence when
+            // no durable intent exists. Keep the very same handle across
+            // journal persistence and disposition.
+            let mut pending = audit(confirmed, true)?;
+            if !already_pending && !pending.pending_file_present() {
+                return Err(invalid("payload file missing before durable intent"));
             }
             let mut context = InstallerOperationContext::resume_shortcut_removal_required(
                 entry.clone(),
@@ -284,18 +293,13 @@ impl InstallWorkflow {
             )
             .await
             .map_err(InstallWorkflowError::Journal)?;
-            let already_pending = plan.scoped_payload_pending();
             if !already_pending {
                 plan.begin_scoped_payload_file().map_err(journal_error)?;
                 context
                     .checkpoint_shortcut_removal_required(plan.clone())
                     .await
                     .map_err(InstallWorkflowError::Journal)?;
-                // Existing pins are read-only at this boundary. Rebuild the
-                // pending audit before opening the disposition capability.
             }
-            drop(before);
-            let mut pending = audit(confirmed, true)?;
             if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user {
                 return Err(invalid("scoped payload user changed"));
             }
@@ -303,8 +307,6 @@ impl InstallWorkflow {
                 pending
                     .dispose_pending_file()
                     .map_err(InstallWorkflowError::Activation)?;
-            } else if !already_pending {
-                return Err(invalid("newly pending payload disappeared before disposition"));
             }
             drop(pending);
             // The next prefix must exactly match the independently verified

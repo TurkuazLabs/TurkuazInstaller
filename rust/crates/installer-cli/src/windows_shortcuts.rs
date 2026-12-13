@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.49
+// Version: 0.1.50
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -2115,7 +2115,34 @@ mod tests {
                 assert_eq!(file_plan.scoped_payload_confirmed(), 2);
                 assert!(!file_plan.scoped_payload_pending());
                 assert!(!file_plan.is_complete());
-                assert_eq!(audit(2, false).unwrap().remaining_files(), 0);
+                {
+                    let empty = audit(2, false).unwrap();
+                    assert_eq!(empty.remaining_files(), 0);
+                    let (root_id, metadata) = empty.empty_payload_metadata().unwrap();
+                    assert_eq!(root_id.len(), 49);
+                    assert_eq!(metadata.len(), 3);
+                    assert!(metadata.iter().all(|file| {
+                        file.windows_file_identity.is_some() && file.sha256.len() == 64
+                    }));
+                    let quarantine_root = moved
+                        .active()
+                        .directory()
+                        .parent()
+                        .unwrap()
+                        .parent()
+                        .unwrap();
+                    let active_record = quarantine_root.join("active.json");
+                    let active_bytes = fs::read(&active_record).unwrap();
+                    assert!(fs::write(&active_record, &active_bytes).is_err());
+                    assert_eq!(fs::read(&active_record).unwrap(), active_bytes);
+                    let first_evidence = metadata.to_vec();
+                    drop(empty);
+                    let replayed = audit(2, false).unwrap();
+                    assert_eq!(
+                        replayed.empty_payload_metadata().unwrap().1,
+                        first_evidence.as_slice()
+                    );
+                }
                 let replay = workflow
                     .advance_updated_shortcut_payload_removal_candidate(
                         removal_request().await,

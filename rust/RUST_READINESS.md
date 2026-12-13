@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.14
+Version: 1.2.15
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -266,6 +266,22 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Directory/metadata/receipt/anchor cleanup kapali. Metadata handle
   pin ve hostile concurrent root mutation icin tam garanti yoktur.
   CLI exposure ve production release yapilmadi.
+
+### Metadata pin ve disposition handle gap kapatma
+
+- 91. asama Windows devam ediyor; 92. CI cancelled, 93. pending.
+  Onceki adaylar icin tam kabul iddiasi yoktur.
+- Yeni payload intent ve disposition ayni audited handle altinda
+  yapilir. Intent yokken eksik dosya reddedilir. Sonraki audit
+  iki publication remaining/pending gozlemini yeniden karsilastirir.
+- active.json ve iki inventory bounded hash, Windows ID, hard-link
+  kontrolu ve live guard altina alinir. Semantic record tekrar
+  dogrulanir; metadata ile original file/root alias reddedilir.
+- Payload tamamen yokken cleanup icin metadata/root kaniti
+  salt okunur sunulur. Windows fixture live metadata writer refusal
+  ve evidence replay kapsar. Exact-head CI gereklidir.
+- Metadata/empty-directory disposition, durable cleanup scope,
+  receipt/anchor retirement ve CLI henuz etkin degildir.
 
 ## Henuz acik kabul kapilari
 

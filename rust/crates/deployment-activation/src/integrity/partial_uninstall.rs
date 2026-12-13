@@ -1,11 +1,18 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity/partial_uninstall.rs
 // Amac: Kismi quarantine icin signed envanter ve monoton dosya prefix denetimi
 // Modul - Rust Windows Library
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Kalan nesneleri pinler; kayitsiz eksik ve yabanci nesneleri reddeder
 // Bagimli Oldugu Katman: Service | Security | Infrastructure
 
-use std::{collections::HashSet, fs, io, path::Path};
+use std::{
+    collections::HashSet,
+    fs, io,
+    io::Read,
+    path::Path,
+};
+
+use sha2::{Digest, Sha256};
 
 use turkuaz_installer_package_engine::{
     PackageStage, PinnedWindowsRetention, pin_verified_windows_retention,
@@ -13,9 +20,9 @@ use turkuaz_installer_package_engine::{
 };
 
 use super::{
-    AuditedRetentionFile, DeploymentActivationError, InventoryEntry,
-    MAXIMUM_INVENTORY_ENTRIES, VersionedDeploymentStore, collect_inventory, is_reparse_point,
-    read_inventory, verify_uninstall_layout,
+    AuditedRetentionFile, DeploymentActivationError, InventoryEntry, MAXIMUM_INVENTORY_BYTES,
+    MAXIMUM_INVENTORY_ENTRIES, VersionedDeploymentStore, collect_inventory, inventory_path,
+    is_reparse_point, read_inventory, relative_path_string, verify_uninstall_layout,
 };
 
 const MAX_SCOPE_FILES: usize = 1024;
@@ -29,15 +36,17 @@ pub struct PartialPublicationEvidence<'a> {
     pub files: &'a [AuditedRetentionFile],
 }
 
-/// Holds both remaining publication guards. This is read-only evidence, not
-/// permission to dispose metadata. Only a present pending file can be disposed
-/// explicitly after its caller persists intent. Reaudit after any disposition.
+/// Holds remaining publication and metadata guards. Only a present pending
+/// payload file may be disposed after durable intent. Metadata evidence is
+/// observable but cannot be disposed through this audit.
 pub struct PartialQuarantineAudit {
     remaining_files: usize,
     pending_file_present: bool,
     pending_identity: Option<(bool, String)>,
     current: PinnedWindowsRetention,
     previous: PinnedWindowsRetention,
+    metadata: Vec<AuditedRetentionFile>,
+    metadata_guard: PinnedWindowsRetention,
 }
 
 impl PartialQuarantineAudit {
@@ -47,6 +56,15 @@ impl PartialQuarantineAudit {
 
     pub fn pending_file_present(&self) -> bool {
         self.pending_file_present
+    }
+
+    /// Candidate cleanup evidence, available only when no payload remains.
+    /// The metadata guard is still live; this is not a cleanup authorization.
+    pub fn empty_payload_metadata(&self) -> Option<(&str, &[AuditedRetentionFile])> {
+        if self.remaining_files != 0 || self.pending_file_present {
+            return None;
+        }
+        Some((self.metadata_guard.root_identity(), &self.metadata))
     }
 
     /// Caller has durably recorded intent for this exact prefix.
@@ -77,7 +95,7 @@ impl VersionedDeploymentStore {
     /// have been disposed. Only the current pending file may be present or
     /// absent. Confirmed files must be absent, all later files must be present.
     /// Caller holds package lock, verifies both signed sources and journal.
-    /// Does not authorize deletion or pin metadata file objects.
+    /// Metadata files are pinned but never authorized for disposition here.
     pub fn pin_partial_uninstall_quarantine(
         &self,
         evidence: [PartialPublicationEvidence<'_>; 2],
@@ -146,14 +164,52 @@ impl VersionedDeploymentStore {
             confirmed,
             pending,
         )?;
+        let (metadata_guard, metadata) = pin_cleanup_metadata(&root, &directories)?;
+        if !identities.insert(metadata_guard.root_identity()) {
+            return Err(DeploymentActivationError::IntegrityMismatch);
+        }
+        for file in &metadata {
+            let id = file
+                .windows_file_identity
+                .as_deref()
+                .ok_or(DeploymentActivationError::IntegrityMismatch)?;
+            if !identities.insert(id) {
+                return Err(DeploymentActivationError::IntegrityMismatch);
+            }
+        }
         verify_uninstall_layout(&root, &directories)?;
-        // Recheck both sets while both guards live. A pin does not prevent
-        // insertion of a new child in a managed directory.
-        for (directory, publication, offset) in [
-            (directories[0], &current, 0),
-            (directories[1], &previous, current_count),
+        // Recheck both sets and both local inventories while every guard lives.
+        // A directory pin does not prevent insertion of a new child.
+        for (directory, publication, offset, remaining_count, pending_present) in [
+            (
+                directories[0],
+                &current,
+                0,
+                current_remaining,
+                current_pending,
+            ),
+            (
+                directories[1],
+                &previous,
+                current_count,
+                previous_remaining,
+                previous_pending,
+            ),
         ] {
-            verify_remaining(directory, publication, offset, confirmed, pending)?;
+            let (remaining, present) =
+                verify_remaining(directory, publication, offset, confirmed, pending)?;
+            if remaining.len() != remaining_count || present != pending_present {
+                return Err(DeploymentActivationError::IntegrityMismatch);
+            }
+            let local = read_inventory(
+                &root,
+                publication.stage.package_id(),
+                publication.stage.version(),
+                directory,
+            )?;
+            if local.files != expected_inventory(publication) {
+                return Err(DeploymentActivationError::IntegrityMismatch);
+            }
         }
         if Self::read_active_at(package, &root)?.as_ref() != Some(&active) {
             return Err(DeploymentActivationError::ActiveDeploymentMismatch);
@@ -180,8 +236,66 @@ impl VersionedDeploymentStore {
             pending_identity,
             current: current_guard,
             previous: previous_guard,
+            metadata,
+            metadata_guard,
         })
     }
+}
+
+/// Capture and pin exactly the active record and two integrity inventories.
+fn pin_cleanup_metadata(
+    root: &Path,
+    directories: &[&Path; 2],
+) -> Result<(PinnedWindowsRetention, Vec<AuditedRetentionFile>), DeploymentActivationError> {
+    let mut paths = vec![(
+        root.join(super::super::ACTIVE_FILE),
+        super::super::MAXIMUM_ACTIVE_FILE_BYTES,
+    )];
+    for directory in directories {
+        let key = directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(DeploymentActivationError::IntegrityMismatch)?;
+        paths.push((inventory_path(root, key), MAXIMUM_INVENTORY_BYTES));
+    }
+    let mut files = Vec::with_capacity(paths.len());
+    for (path, limit) in paths {
+        let metadata = fs::symlink_metadata(&path).map_err(DeploymentActivationError::Io)?;
+        if !metadata.is_file() || is_reparse_point(&metadata) || metadata.len() > limit {
+            return Err(DeploymentActivationError::IntegrityMismatch);
+        }
+        let file = fs::File::open(&path).map_err(DeploymentActivationError::Io)?;
+        let mut bytes = Vec::new();
+        file.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(DeploymentActivationError::Io)?;
+        if bytes.len() as u64 != metadata.len() {
+            return Err(DeploymentActivationError::IntegrityMismatch);
+        }
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| DeploymentActivationError::IntegrityMismatch)?;
+        files.push(AuditedRetentionFile {
+            path: relative_path_string(relative)?,
+            size_bytes: bytes.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            windows_file_identity: None,
+        });
+    }
+    let guard = pin_verified_windows_retention(
+        root,
+        files
+            .iter()
+            .map(|file| (file.path.as_str(), file.size_bytes, file.sha256.as_str())),
+    )
+    .map_err(|error| DeploymentActivationError::Io(io::Error::other(error)))?;
+    if guard.file_identities().len() != files.len() {
+        return Err(DeploymentActivationError::IntegrityMismatch);
+    }
+    for (file, identity) in files.iter_mut().zip(guard.file_identities()) {
+        file.windows_file_identity = Some(identity.clone());
+    }
+    Ok((guard, files))
 }
 
 fn pin_remaining(
