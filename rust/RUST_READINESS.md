@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.30
+Version: 1.2.31
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -500,6 +500,21 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Install/update halen service girisinden calisir, production signed
   install/update CLI adapter entegrasyonu ve yeni CI sonucu acik.
   Production release yok.
+
+### Kanonik install-bundle signed maintenance preflight
+
+- 109 CI #49153730009 henuz sonuc vermedi; 108 CI de bekliyor.
+- Install-bundle update/repair icin --preview-shortcuts YES,
+  current bundle/trust ve receipt folder secenekleriyle mevcut
+  maintenance preflight service'ine baglandi.
+- Eksik source grubu legacy install yoluna dusmez. Iki bundle
+  bagimsiz verified intake'ten gecer; service lock altinda receipt,
+  current state, active publication ve link evidence'i kontrol eder.
+- Signed lifecycle fixture update oncesinde gercek CLI preview'ini
+  calistirir ve journal/state/active publication korunur.
+- Initial shortcut install ve maintenance transfer mutation
+  girisleri henuz public CLI'ya acilmadi: interrupted transfer ve
+  single-publication removal recovery kapilari acik. Yeni CI gerekli.
 
 ## Henuz acik kabul kapilari
 

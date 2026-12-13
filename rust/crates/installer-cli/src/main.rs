@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.55
+// Version: 0.2.56
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -54,6 +54,7 @@ use url::Url;
 mod setup_gui;
 
 mod scoped_removal;
+mod shortcut_maintenance_cli;
 mod verified_bundle;
 mod web_setup;
 
@@ -865,12 +866,22 @@ async fn install_bundle_command() -> Result<(), Box<dyn Error>> {
         "target",
         "data-root",
         "operation",
+        "preview-shortcuts",
+        "current-bundle",
+        "current-trust-store",
+        "receipt-folder",
     ])?;
     if values.is_empty() {
         println!(
             "Usage: turkuaz-installer install-bundle --package-id ID --bundle FILE.tzsetup --trust-store FILE --target DIR --data-root DIR --operation install|update|repair|rollback"
         );
+        println!(
+            "Read-only update/repair preview: --preview-shortcuts YES --current-bundle FILE --current-trust-store POLICY --receipt-folder DIR"
+        );
         return Ok(());
+    }
+    if shortcut_maintenance_cli::requested(&values)? {
+        return shortcut_maintenance_cli::preview(&values).await;
     }
     install_bundle_with_options(values).await
 }

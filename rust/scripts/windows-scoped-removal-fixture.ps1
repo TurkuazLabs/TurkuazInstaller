@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-scoped-removal-fixture.ps1
 # Amac: Gercek CMS imzali iki bundle ile kanonik CLI removal recovery testi
 # Modul - PowerShell Acceptance Script
-# Version: 0.1.1
+# Version: 0.1.2
 # Aciklama: Her surumun ayri CMS kaynagini kurulumdan once olusturur ve CLI recovery test eder
 # Bagimli Oldugu Katman: QA | Tool
 
@@ -9,7 +9,7 @@ param(
     [Parameter(Mandatory = $true)][string]$InstallerPath,
     [Parameter(Mandatory = $true)][string]$FixtureRoot,
     [Parameter(Mandatory = $true)][string]$ShortcutName,
-    [ValidateSet("Prepare", "Remove")][string]$Mode = "Remove",
+    [ValidateSet("Prepare", "PreviewUpdate", "Remove")][string]$Mode = "Remove",
     [ValidateSet("1.0.0", "1.1.0")][string]$Version
 )
 $ErrorActionPreference = 'Stop'
@@ -106,6 +106,21 @@ packages:
     $current = Join-Path $FixtureRoot 'scoped-1.1.0.tzsetup'
     $previousTrust = Join-Path $FixtureRoot 'scoped-1.0.0-trust.yaml'
     $currentTrust = Join-Path $FixtureRoot 'scoped-1.1.0-trust.yaml'
+    if ($Mode -eq 'PreviewUpdate') {
+        $previewArgs = @(
+            'install-bundle', '--package-id', $packageId, '--target', $target,
+            '--data-root', $FixtureRoot, '--operation', 'update',
+            '--bundle', $current, '--trust-store', $currentTrust,
+            '--current-bundle', $previous, '--current-trust-store', $previousTrust,
+            '--receipt-folder', $receiptFolder, '--preview-shortcuts', 'YES'
+        )
+        $preview = Invoke-ScopedCli -Arguments $previewArgs
+        $journal = Join-Path (Join-Path $FixtureRoot 'journal') "$packageId.json"
+        if (!$preview.Contains('Shortcut maintenance preview: current=1.0.0 desired=1.1.0 owned=2 missing=0') -or (Test-Path -LiteralPath $journal)) {
+            throw 'Signed update preview did not preserve the unreserved fixture.'
+        }
+        return
+    }
     $common = @(
         '--package-id', $packageId, '--target', $target, '--data-root', $FixtureRoot,
         '--current-bundle', $current, '--previous-bundle', $previous,

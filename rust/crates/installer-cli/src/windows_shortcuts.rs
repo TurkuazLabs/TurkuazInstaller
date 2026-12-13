@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.59
+// Version: 0.1.60
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1399,6 +1399,32 @@ mod tests {
                     .as_ref()
                     .map_or_else(&source, |bundle| bundle.shortcut_source().unwrap())
             };
+            if boundary == RemovalBoundary::MaintenanceSignedCli {
+                let cli = std::env::var_os("TURKUAZ_SCOPED_TEST_CLI").unwrap();
+                let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../scripts/windows-scoped-removal-fixture.ps1");
+                let output = std::process::Command::new("pwsh")
+                    .args(["-NoProfile", "-NonInteractive", "-File"])
+                    .arg(script)
+                    .arg("-InstallerPath")
+                    .arg(cli)
+                    .arg("-FixtureRoot")
+                    .arg(&root)
+                    .arg("-ShortcutName")
+                    .arg(&name)
+                    .args(["-Mode", "PreviewUpdate"])
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
+                assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
+                assert!(journal.get(&package).await.unwrap().is_none());
+            }
             let update = workflow
                 .preflight_shortcut_maintenance_candidate(ShortcutMaintenanceRequest {
                     kind: ShortcutMaintenanceKind::Update,
