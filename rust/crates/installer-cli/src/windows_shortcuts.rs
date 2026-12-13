@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.56
+// Version: 0.1.57
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -2401,8 +2401,10 @@ mod tests {
                 assert!(cleaned.next_scoped_cleanup_step().is_none());
                 assert!(!cleaned.is_complete());
                 assert!(!quarantine_root.exists());
+                // The dedicated cleanup replay is idempotent at its boundary.
+                // The dispatcher advances to receipt retirement at this point.
                 let replayed = workflow
-                    .advance_reserved_updated_shortcut_removal(
+                    .advance_updated_shortcut_cleanup_candidate(
                         removal_request().await,
                         reserved.operation_id,
                     )

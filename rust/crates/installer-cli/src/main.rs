@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.49
+// Version: 0.2.50
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -991,7 +991,11 @@ async fn recover_pending_journal(
         let state = JsonInstallStateRepository::new(JsonInstallStateRepositoryOptions::new(
             data_root.join("state"),
         )?);
-        if state.get_shortcut_removal_anchor(package_id).await?.is_some() {
+        if state
+            .get_shortcut_removal_anchor(package_id)
+            .await?
+            .is_some()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Shortcut removal anchor has no recovery journal. No package files were changed.",

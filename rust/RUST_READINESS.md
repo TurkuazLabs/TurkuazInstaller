@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.22
+Version: 1.2.23
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -384,6 +384,17 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Iki bagimsiz imzali release kaynaginin CLI tarafinda edinilmesi
   ve kanonik uninstall/recover entegrasyonu acik kabul kapisidir.
   Exact-head CI gerekli; release yok.
+
+### Scoped dispatcher CI regression correction
+
+- 101. asama #49136374710 Linux rustfmt FAIL (uc diagnostic);
+  Windows Known Folders fixture 6 PASS / 2 FAIL.
+- Tamamlanan cleanup prefix replay'i salt cleanup service kontratidir.
+  Dispatcher bu sinirda receipt retirement'a ilerler. Fixture dedicated
+  cleanup replay'i korur; terminal dispatcher testi ve tum absence,
+  foreign-file, anchor, receipt ve journal assertion'lari korunur.
+- Gozlenen uc format diagnostic uygulandi. Runtime behavior degismedi.
+  Yeni aday icin CI gerekli; production release yok.
 
 ## Henuz acik kabul kapilari
 
