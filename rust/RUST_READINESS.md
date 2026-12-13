@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.23
+Version: 1.2.24
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -395,6 +395,21 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   foreign-file, anchor, receipt ve journal assertion'lari korunur.
 - Gozlenen uc format diagnostic uygulandi. Runtime behavior degismedi.
   Yeni aday icin CI gerekli; production release yok.
+
+### Scoped release kaynagi icin trust snapshot ve package binding
+
+- 102. asama #49141398327 Linux SUCCESS; Windows bu is paketi
+  hazirlanirken devam ediyor. Sonraki SHA icin ayri CI gerekli.
+- Bounded trust snapshot ayni byte dizisini sahiplenir; offline bundle
+  ve signed retention audit bu kaynagi kullanir. Audit trust digest'i
+  dogrulamada kullanilan byte'lardan hesaplanir, disk snapshot tekrar
+  okunmaz. Eski path tabanli trust repository kontrati korunur.
+- Manifest pipeline gecerli CMS imzasi sonrasinda requested package ID
+  ile parsed release ID'yi karsilastirir. Ortak publisher pini farkli
+  paket kimligine izin vermez. Unit testler ve Windows signed bundle
+  negatif fixture eklendi; gercek test sonucu henuz yok.
+- Iki imzali surumun ortak edinimi ve kanonik uninstall/recover
+  dispatch entegrasyonu acik. Yeni silme yetkisi veya release yok.
 
 ## Henuz acik kabul kapilari
 

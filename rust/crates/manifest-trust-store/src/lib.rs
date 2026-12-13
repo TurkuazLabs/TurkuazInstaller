@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/manifest-trust-store/src/lib.rs
 // Amac: Package bazli manifest signer policy'lerini dis YAML dosyasindan resolve etmek
 // Modul - Rust Library
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Schema version, package kimligi, duplicate kayit ve policy pinini fail-closed dogrular
 // Bagimli Oldugu Katman: Infrastructure
 
@@ -70,8 +70,14 @@ impl Error for TrustStoreError {
 }
 
 #[derive(Debug, Clone)]
+enum TrustStoreSource {
+    File(PathBuf),
+    Snapshot(String),
+}
+
+#[derive(Debug, Clone)]
 pub struct YamlManifestTrustPolicyRepository {
-    file_path: PathBuf,
+    source: TrustStoreSource,
 }
 
 impl YamlManifestTrustPolicyRepository {
@@ -92,7 +98,24 @@ impl YamlManifestTrustPolicyRepository {
                 .join(path)
         };
 
-        Ok(Self { file_path })
+        Ok(Self {
+            source: TrustStoreSource::File(file_path),
+        })
+    }
+
+    /// @dev-id TIZ-TRUST-SNAPSHOT-010
+    /// Resolve trust from the same bounded bytes the caller hashes as evidence.
+    /// An owned snapshot avoids rereading an independently mutable policy file.
+    pub fn from_snapshot(bytes: &[u8]) -> Result<Self, TrustStoreError> {
+        if bytes.is_empty() || bytes.len() as u64 > MAXIMUM_TRUST_STORE_BYTES {
+            return Err(TrustStoreError::InvalidTrustStoreSize);
+        }
+        let yaml = std::str::from_utf8(bytes).map_err(|error| {
+            TrustStoreError::Io(io::Error::new(io::ErrorKind::InvalidData, error))
+        })?;
+        Ok(Self {
+            source: TrustStoreSource::Snapshot(yaml.to_owned()),
+        })
     }
 
     /// Returns no policy when the out-of-band trust store does not exist.
@@ -100,7 +123,11 @@ impl YamlManifestTrustPolicyRepository {
         &self,
         package_id: &PackageId,
     ) -> Result<Option<ManifestTrustPolicy>, TrustStoreError> {
-        let file = match fs::File::open(&self.file_path) {
+        let path = match &self.source {
+            TrustStoreSource::File(path) => path,
+            TrustStoreSource::Snapshot(yaml) => return Self::parse_yaml(yaml, package_id),
+        };
+        let file = match fs::File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(TrustStoreError::Io(error)),
@@ -118,8 +145,15 @@ impl YamlManifestTrustPolicyRepository {
             return Err(TrustStoreError::InvalidTrustStoreSize);
         }
 
+        Self::parse_yaml(&yaml, package_id)
+    }
+
+    fn parse_yaml(
+        yaml: &str,
+        package_id: &PackageId,
+    ) -> Result<Option<ManifestTrustPolicy>, TrustStoreError> {
         let document: Option<TrustStoreDocument> =
-            serde_yaml::from_str(&yaml).map_err(TrustStoreError::InvalidYaml)?;
+            serde_yaml::from_str(yaml).map_err(TrustStoreError::InvalidYaml)?;
         let document = document.ok_or(TrustStoreError::EmptyDocument)?;
 
         if document.schema_version != SUPPORTED_SCHEMA_VERSION {
@@ -168,4 +202,33 @@ struct PackageTrustDocument {
     id: String,
     publisher_subject: String,
     certificate_sha256: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_owns_exact_policy_and_keeps_package_scope() {
+        let mut bytes = include_bytes!("../../../examples/manifest-trust.example.yaml").to_vec();
+        let repository = YamlManifestTrustPolicyRepository::from_snapshot(&bytes).unwrap();
+        bytes.fill(b' ');
+        let id = PackageId::parse("example.product").unwrap();
+        let policy = repository.get(&id).unwrap().unwrap();
+        assert_eq!(policy.package_id(), &id);
+        assert_eq!(policy.certificate_sha256(), "0".repeat(64));
+        let other = PackageId::parse("other.product").unwrap();
+        assert!(repository.get(&other).unwrap().is_none());
+    }
+
+    #[test]
+    fn snapshot_rejects_empty_oversized_and_non_utf8_input() {
+        for bytes in [
+            Vec::new(),
+            vec![b' '; MAXIMUM_TRUST_STORE_BYTES as usize + 1],
+            vec![0xff],
+        ] {
+            assert!(YamlManifestTrustPolicyRepository::from_snapshot(&bytes).is_err());
+        }
+    }
 }

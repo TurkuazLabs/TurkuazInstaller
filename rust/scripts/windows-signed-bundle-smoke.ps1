@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.15
+# Version: 0.3.16
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -529,6 +529,24 @@ fn main() {
 
     $versionOne = New-SignedBundle -Version '1.0.0'
     $versionTwo = New-SignedBundle -Version '1.1.0'
+
+    # A valid CMS signature and an identical publisher pin for a different
+    # requested package cannot authorize installation of this signed bundle.
+    $otherPackage = 'ci.other'
+    $otherTrustPath = Join-Path $script:WorkDirectory 'other-package-trust.yaml'
+    $otherTrustYaml = $trustYaml.Replace("id: $script:PackageId", "id: $otherPackage")
+    [IO.File]::WriteAllText($otherTrustPath, $otherTrustYaml, [Text.UTF8Encoding]::new($false))
+    $beforeIdentityRejection = Get-ManagedStateFingerprint
+    $identityRejection = Invoke-InstallerExpectFailure -Step 'reject signed bundle for another package' -Arguments @(
+        'install-bundle', '--package-id', $otherPackage,
+        '--bundle', $versionOne.Bundle, '--trust-store', $otherTrustPath,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--operation', 'install'
+    )
+    if ($identityRejection -notmatch 'Signed manifest package ID does not match the requested package' -or
+        (Get-ManagedStateFingerprint) -cne $beforeIdentityRejection) {
+        throw 'Signed package identity rejection did not preserve managed state.'
+    }
 
     Assert-JournalStorageRejection -Label 'install' -Arguments @(
         'install-bundle', '--package-id', $script:PackageId,

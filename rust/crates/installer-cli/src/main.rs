@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.50
+// Version: 0.2.51
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -909,7 +909,8 @@ async fn install_bundle_with_options(
 
     let manifest = std::fs::read(files.manifest_path())?;
     let signature = std::fs::read(files.signature_path())?;
-    let trust_store = YamlManifestTrustPolicyRepository::new(trust_path)?;
+    let (policy_bytes, _) = read_bounded_local_file(&trust_path, 1024 * 1024)?;
+    let trust_store = YamlManifestTrustPolicyRepository::from_snapshot(&policy_bytes)?;
     let mut manifest_source = std::io::Cursor::new(manifest.as_slice());
     let mut signature_source = std::io::Cursor::new(signature.as_slice());
     let release = read_verified_release(
@@ -2189,9 +2190,7 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
                 // Hash exactly the trust bytes used by this audit, not a second
                 // independent read of the operator-supplied policy file.
                 let (policy_bytes, _) = read_bounded_local_file(&trust_path, 1024 * 1024)?;
-                let policy_snapshot = files.root().join("audit-policy.yaml");
-                std::fs::write(&policy_snapshot, &policy_bytes)?;
-                let trust_store = YamlManifestTrustPolicyRepository::new(policy_snapshot)?;
+                let trust_store = YamlManifestTrustPolicyRepository::from_snapshot(&policy_bytes)?;
                 let release = read_verified_release(
                     &mut std::io::Cursor::new(manifest.as_slice()),
                     &mut std::io::Cursor::new(signature.as_slice()),
