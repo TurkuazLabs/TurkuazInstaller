@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.18
+// Version: 0.1.19
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -612,7 +612,9 @@ impl PreparedWindowsPayloadFile {
 
     /// Caller must durably persist the exact file intent first.
     pub fn remove(self) -> Result<(), PackageEngineError> {
-        let handle = self.handle.ok_or(invalid("verified payload file is absent"))?;
+        let handle = self
+            .handle
+            .ok_or(invalid("verified payload file is absent"))?;
         remove_verified_windows_handle(handle)?;
         match fs::symlink_metadata(&self.path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

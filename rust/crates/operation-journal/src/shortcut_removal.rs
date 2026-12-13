@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
 // Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
 // Modul - Rust Repository Contract
-// Version: 0.1.8
+// Version: 0.1.9
 // Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -483,9 +483,10 @@ impl ShortcutRemovalPlan {
             }
         }
         if let Some(progress) = self.scoped_payload_progress {
-            let scope = self.publication_scope.as_ref().ok_or(invalid(
-                "payload progress requires a scoped removal",
-            ))?;
+            let scope = self
+                .publication_scope
+                .as_ref()
+                .ok_or(invalid("payload progress requires a scoped removal"))?;
             let total = scope.current.files.len() + scope.previous.files.len();
             if self.pending
                 || self.next_step() != Some(ShortcutRemovalStep::RemovePayload)

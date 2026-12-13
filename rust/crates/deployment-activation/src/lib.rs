@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/lib.rs
 // Amac: Kurulum payload'ini immutable surum dizinine yayinlayip etkin surumu atomik secmek
 // Modul - Rust Library
-// Version: 0.3.9
+// Version: 0.3.10
 // Aciklama: Yeni deployment hazirlanirken etkin surum isaretcisini korur
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -17,6 +17,8 @@ use turkuaz_installer_package_engine::PackageStage;
 use uuid::Uuid;
 
 mod integrity;
+#[cfg(windows)]
+pub use integrity::{PartialPublicationEvidence, PartialQuarantineAudit};
 pub use integrity::{
     AuditedRetentionFile, AuditedRetentionPublication, DeploymentIntegrityReport, InventoryEntry,
 };

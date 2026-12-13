@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.47
+// Version: 0.1.48
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1981,6 +1981,107 @@ mod tests {
                         .unwrap(),
                     replacement_bytes
                 );
+                assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
+                // Test-only file disposition exercises the read-only partial
+                // quarantine validator. Product workflow is not enabled yet.
+                use turkuaz_installer_deployment_activation::{
+                    AuditedRetentionFile, PartialPublicationEvidence,
+                };
+                use turkuaz_installer_package_engine::prepare_verified_windows_payload_file;
+                let plan = removed_state.shortcut_removal_plan.as_ref().unwrap();
+                let scope = plan.publication_scope().unwrap();
+                let convert = |files: &[turkuaz_installer_operation_journal::RetentionFile]| {
+                    files
+                        .iter()
+                        .map(|file| AuditedRetentionFile {
+                            path: file.path.clone(),
+                            size_bytes: file.size_bytes,
+                            sha256: file.sha256.clone(),
+                            windows_file_identity: file.windows_file_identity.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let current_files = convert(&scope.current.files);
+                let previous_files = convert(&scope.previous.files);
+                let audit = |confirmed, pending| {
+                    deployment.pin_partial_uninstall_quarantine(
+                        [
+                            PartialPublicationEvidence {
+                                stage: &active_stage,
+                                directory_key: &scope.current.directory_key,
+                                root_identity: &scope.current.root_id,
+                                files: &current_files,
+                            },
+                            PartialPublicationEvidence {
+                                stage: &previous_stage,
+                                directory_key: &scope.previous.directory_key,
+                                root_identity: &scope.previous.root_id,
+                                files: &previous_files,
+                            },
+                        ],
+                        confirmed,
+                        pending,
+                    )
+                };
+                {
+                    let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+                    let _lease =
+                        turkuaz_installer_operation_lock::acquire_package_lock(&lock, &package)
+                            .unwrap();
+                    assert_eq!(audit(0, false).unwrap().remaining_files(), 2);
+                    assert!(audit(1, false).is_err());
+                    assert!(audit(0, true).unwrap().pending_file_present());
+                    let unknown = moved.active().directory().join("foreign-empty");
+                    fs::create_dir(&unknown).unwrap();
+                    assert!(audit(0, false).is_err());
+                    fs::remove_dir(unknown).unwrap();
+                    let mut pending_entry = removed_state.clone();
+                    pending_entry
+                        .shortcut_removal_plan
+                        .as_mut()
+                        .unwrap()
+                        .begin_scoped_payload_file()
+                        .unwrap();
+                    journal
+                        .save_shortcut_removal_checkpoint(&pending_entry)
+                        .await
+                        .unwrap();
+                    let file = &scope.current.files[0];
+                    prepare_verified_windows_payload_file(
+                        moved.active().directory(),
+                        &scope.current.root_id,
+                        &file.path,
+                        file.size_bytes,
+                        &file.sha256,
+                        file.windows_file_identity.as_deref().unwrap(),
+                    )
+                    .unwrap()
+                    .remove()
+                    .unwrap();
+                    assert!(audit(0, false).is_err());
+                    let observed = audit(0, true).unwrap();
+                    assert!(!observed.pending_file_present());
+                    assert_eq!(observed.remaining_files(), 1);
+                    drop(observed);
+                    pending_entry
+                        .shortcut_removal_plan
+                        .as_mut()
+                        .unwrap()
+                        .confirm_scoped_payload_file()
+                        .unwrap();
+                    journal
+                        .save_shortcut_removal_checkpoint(&pending_entry)
+                        .await
+                        .unwrap();
+                    assert_eq!(audit(1, false).unwrap().remaining_files(), 1);
+                    assert!(audit(2, false).is_err());
+                    let reappeared = moved.active().directory().join(&file.path);
+                    fs::copy(active_stage.payload_directory().join(&file.path), &reappeared)
+                        .unwrap();
+                    assert!(audit(1, false).is_err());
+                    fs::remove_file(reappeared).unwrap();
+                    assert_eq!(audit(1, false).unwrap().remaining_files(), 1);
+                }
                 assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
                 // Test-only disposal of isolated fixture, not product removal.
                 drop(receipts);

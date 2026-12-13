@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.12
+Version: 1.2.13
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -236,6 +236,21 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Runtime scoped payload disposition henuz baglanmadi: once kismi
   quarantine remaining-set ve metadata dogrulamasi tamamlanmali.
   Recursive root deletion veya receipt cleanup etkinlestirilmedi.
+
+### Kismi quarantine remaining-set denetimi
+
+- 91. asama Linux #49074005303 rustfmt diagnostic uygulandi;
+  Windows sonucu bu degisiklik hazirlanirken devam ediyordu.
+- Yeni Windows denetimi iki bagimsiz signed stage, tam local inventory,
+  original root/file ID ve monoton prefix'i karsilastirir.
+- Confirmed dosya yok, pending dosya var/yok, sonraki dosyalar
+  mevcut olmalidir. Reappeared/unknown dosya ve yabanci bos dizin
+  reddedilir. Kalan iki publication guard'i canli tutulur.
+- Windows fixture exact intent sonrasi tek test-only disposition,
+  pending replay, reappearance ve foreign empty directory denetimi
+  icerir. Exact-head CI gereklidir.
+- Metadata object pin, runtime disposition, empty-directory/metadata
+  cleanup ve final receipt recovery henuz etkin degildir.
 
 ## Henuz acik kabul kapilari
 
