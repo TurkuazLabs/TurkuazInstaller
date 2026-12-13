@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_window_layout.rs
 // Amac: Standart kurulum penceresini gorev cubugu disinda ortalamak
 // Modul - Rust Windows Adapter
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Ortak compact wizard olculeri, stil ve monitor calisma alani
 // Bagimli Oldugu Katman: Presentation | Tool
 
@@ -17,7 +17,7 @@ pub const GAP_SM: f32 = 8.0;
 #[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
 pub const ACTION_HEIGHT: f32 = 32.0;
 
-/// Shared density only: preserve existing theme palette and font family.
+/// Shared compact appearance: preserve existing theme palette and font family.
 /// The native setup stays resizable and body content scrolls independently.
 #[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
 pub fn configure_compact_style(context: &eframe::egui::Context) {
@@ -40,7 +40,83 @@ pub fn configure_compact_style(context: &eframe::egui::Context) {
         style.spacing.button_padding = egui::vec2(12.0, GAP_XS);
         style.spacing.interact_size = egui::vec2(40.0, ACTION_HEIGHT);
         style.spacing.window_margin = egui::Margin::same(12);
+        let radius = egui::CornerRadius::same(8);
+        style.visuals.window_corner_radius = egui::CornerRadius::same(12);
+        style.visuals.menu_corner_radius = radius;
+        style.visuals.widgets.noninteractive.corner_radius = radius;
+        style.visuals.widgets.inactive.corner_radius = radius;
+        style.visuals.widgets.hovered.corner_radius = radius;
+        style.visuals.widgets.active.corner_radius = radius;
+        style.visuals.widgets.open.corner_radius = radius;
     });
+}
+
+// Primary/on-primary reference from DevStandards v3.6.0 turkuaz.json.
+#[cfg(all(windows, feature = "setup-authoring-gui"))]
+pub const LOCAL_PRIMARY: eframe::egui::Color32 =
+    eframe::egui::Color32::from_rgb(15, 118, 110);
+
+/// Use the configured palette, choosing a contrasting foreground.
+#[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
+pub fn primary_action(
+    label: &str,
+    fill: eframe::egui::Color32,
+    width: f32,
+) -> eframe::egui::Button<'_> {
+    use eframe::egui;
+
+    let linear = |channel: u8| {
+        let value = f32::from(channel) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = 0.2126 * linear(fill.r())
+        + 0.7152 * linear(fill.g())
+        + 0.0722 * linear(fill.b());
+    let foreground = if luminance > 0.179 {
+        egui::Color32::BLACK
+    } else {
+        egui::Color32::WHITE
+    };
+    egui::Button::new(egui::RichText::new(label).strong().color(foreground))
+        .fill(fill)
+        .min_size(egui::vec2(width, ACTION_HEIGHT))
+}
+
+/// Display actual wizard navigation, never an estimated installation percent.
+/// The accessible text is separate and supplied by the localized caller.
+#[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
+pub fn step_track(
+    ui: &mut eframe::egui::Ui,
+    current: usize,
+    total: usize,
+    accent: eframe::egui::Color32,
+) {
+    use eframe::egui;
+
+    if total == 0 || current == 0 || current > total {
+        return;
+    }
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
+    let width = (rect.width() - GAP_XS * (total - 1) as f32) / total as f32;
+    if width <= 0.0 {
+        return;
+    }
+    for index in 0..total {
+        let start = rect.left_top() + egui::vec2(index as f32 * (width + GAP_XS), 0.0);
+        let segment = egui::Rect::from_min_size(start, egui::vec2(width, rect.height()));
+        let fill = if index < current {
+            accent
+        } else {
+            ui.visuals().widgets.inactive.bg_stroke.color
+        };
+        ui.painter()
+            .rect_filled(segment, egui::CornerRadius::same(3), fill);
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

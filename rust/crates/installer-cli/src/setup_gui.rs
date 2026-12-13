@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_gui.rs
 // Amac: Self-extracting Turkuaz setup icin Windows masaustu kurulum sihirbazini sunmak
 // Modul - Rust GUI Module
-// Version: 0.3.3
+// Version: 0.3.4
 // Aciklama: GUI'den install, update, repair, rollback ve onayli uninstall islemlerini yonetir
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -368,7 +368,14 @@ impl eframe::App for SetupApp {
                                     || self.operation != SetupOperation::Uninstall
                                     || self.uninstall_confirmed);
                             if ui
-                                .add_enabled(primary_enabled, egui::Button::new(primary_label))
+                                .add_enabled(
+                                    primary_enabled,
+                                    crate::setup_window_layout::primary_action(
+                                        primary_label,
+                                        egui_color(self.setup_theme.palette(context.style().visuals.dark_mode).accent),
+                                        110.0,
+                                    ),
+                                )
                                 .clicked()
                             {
                                 if self.step < 3 {
@@ -445,6 +452,12 @@ impl eframe::App for SetupApp {
                 }
             });
 
+            crate::setup_window_layout::step_track(
+                ui,
+                self.step + 1,
+                STEPS.len(),
+                egui_color(self.setup_theme.palette(context.style().visuals.dark_mode).accent),
+            );
             ui.add_space(8.0);
             if self.recovery_blocked {
                 ui.group(|ui| {
@@ -496,21 +509,33 @@ impl eframe::App for SetupApp {
                                 ui.add_space(8.0);
 
                                 for operation in SetupOperation::ALL {
-                                    ui.group(|ui| {
-                                        if ui
-                                            .selectable_label(
-                                                self.operation == operation,
-                                                egui::RichText::new(operation.label()).strong(),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.operation = operation;
-                                            self.uninstall_confirmed = false;
-                                            self.status = None;
-                                            self.operation_completed = false;
-                                        }
-                                        ui.small(operation.description());
-                                    });
+                                    let selected = self.operation == operation;
+                                    let stroke = if selected {
+                                        egui::Stroke::new(
+                                            1.0,
+                                            egui_color(self.setup_theme.palette(context.style().visuals.dark_mode).accent),
+                                        )
+                                    } else {
+                                        ui.visuals().widgets.inactive.bg_stroke
+                                    };
+                                    egui::Frame::group(ui.style())
+                                        .stroke(stroke)
+                                        .inner_margin(egui::Margin::same(8))
+                                        .show(ui, |ui| {
+                                            if ui
+                                                .selectable_label(
+                                                    self.operation == operation,
+                                                    egui::RichText::new(operation.label()).strong(),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.operation = operation;
+                                                self.uninstall_confirmed = false;
+                                                self.status = None;
+                                                self.operation_completed = false;
+                                            }
+                                            ui.small(operation.description());
+                                        });
                                     ui.add_space(4.0);
                                 }
                             }

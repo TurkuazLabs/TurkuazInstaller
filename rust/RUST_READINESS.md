@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.43
+Version: 1.2.44
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -690,6 +690,20 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   8 PASS / 2 FAIL (fixture certificate provisioning and CLI missing
   shell adapter). 123 Linux formatting FAIL. These unrelated
   recovery acceptance blockers remain open; no release.
+
+### Modern compact wizard presentation
+
+- Keep 740x560 compact default, existing localization and palettes.
+  Shared 8-point controls and 12-point dialog corners, contrasted
+  primary action, real wizard-step segments (not file progress).
+- Local header uses package identity, localized title and language;
+  welcome package summary is grouped. Signed operation selection
+  highlights the selected card and shares the same navigation treatment.
+- Existing install decisions, consent, error text, scrolling and
+  native keyboard widgets retained. No new theme selector or installer
+  engine change. 124 compact candidate CI pending; new appearance
+  not yet visually accepted on Windows. Earlier recovery failures
+  remain tracked separately.
 
 ## Henuz acik kabul kapilari
 

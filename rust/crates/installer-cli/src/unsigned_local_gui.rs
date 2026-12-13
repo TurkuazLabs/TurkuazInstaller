@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/unsigned_local_gui.rs
 // Amac: Rust yerel standart kurulumunu cok asamali Windows sihirbazi ile sunmak
 // Modul - Rust GUI
-// Version: 0.5.12
+// Version: 0.5.13
 // Aciklama: Windows kaydini recycle sinirinda yeniden dogrulayan guvenli kurulum akisi
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -22,7 +22,10 @@ use turkuaz_installer_package_engine::{
 };
 
 use crate::{
-    setup_window_layout::{ACTION_HEIGHT, GAP_SM, GAP_XS, configure_compact_style},
+    setup_window_layout::{
+        ACTION_HEIGHT, GAP_SM, GAP_XS, LOCAL_PRIMARY, configure_compact_style, primary_action,
+        step_track,
+    },
     windows_elevation::{parse_resumed_arguments, request_elevated_setup},
     windows_install_scope::{
         InstallScope, current_process_is_elevated, default_install_directory, known_folder,
@@ -687,13 +690,12 @@ impl LocalInstaller {
                 }
             }
             WizardStep::Welcome => {
-                ui.heading(language.text("Turkuaz Standart Kurulum", "Turkuaz Standard Setup"));
-                ui.add_space(GAP_SM);
-                ui.label(format!(
-                    "{} {}",
-                    language.text("Kurulacak paket:", "Package to install:"),
-                    self.package_label
-                ));
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.strong(language.text("Kurulacak paket", "Package to install"));
+                        ui.label(&self.package_label);
+                    });
                 ui.add_space(GAP_XS);
                 ui.label(
                     language.text("Bu sihirbaz kurulum klasörünü ve Windows kısayol tercihlerini seçmenize yardımcı olur.", "This wizard lets you choose the destination and Windows shortcut options."),
@@ -813,7 +815,7 @@ impl LocalInstaller {
                 }
             }
             WizardStep::Review => {
-                ui.label(language.text(
+                ui.strong(language.text(
                     "Dosyalar henüz kurulmadı. Seçimlerinizi kontrol edin.",
                     "No files have been installed. Review your choices.",
                 ));
@@ -968,11 +970,14 @@ impl LocalInstaller {
                 .page(self.step.page_id())
                 .map(|settings| settings.title(self.language == WizardLanguage::English))
                 .unwrap_or(self.step.heading(self.language));
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(&self.package_label);
+                ui.separator();
+                ui.small(language.text("Kurulum sihirbazı", "Setup wizard"));
+            });
             ui.heading(title);
             let before = self.language;
             ui.horizontal_wrapped(|ui| {
-                ui.label(&self.package_label);
-                ui.separator();
                 ui.label("Dil / Language");
                 egui::ComboBox::from_id_salt("native-wizard-language")
                     .selected_text(self.language.label())
@@ -998,6 +1003,9 @@ impl LocalInstaller {
             if self.language != before {
                 self.license_accepted = false;
             }
+            if let Some((index, total)) = self.step_counter() {
+                step_track(ui, index, total, LOCAL_PRIMARY);
+            }
             ui.add_space(GAP_XS);
             ui.separator();
         });
@@ -1022,7 +1030,6 @@ impl LocalInstaller {
                         );
                         return;
                     }
-                    let primary = egui::Color32::from_rgb(6, 123, 134);
                     match self.step {
                         WizardStep::Welcome
                         | WizardStep::License
@@ -1031,12 +1038,11 @@ impl LocalInstaller {
                             if ui
                                 .add_enabled(
                                     self.step != WizardStep::License || self.license_accepted,
-                                    egui::Button::new(
-                                        egui::RichText::new(language.text("İleri  ›", "Next  ›"))
-                                            .color(egui::Color32::WHITE),
-                                    )
-                                    .fill(primary)
-                                    .min_size(egui::vec2(110.0, ACTION_HEIGHT)),
+                                    primary_action(
+                                        language.text("İleri  ›", "Next  ›"),
+                                        LOCAL_PRIMARY,
+                                        110.0,
+                                    ),
                                 )
                                 .clicked()
                             {
@@ -1066,13 +1072,11 @@ impl LocalInstaller {
                             if ui
                                 .add_sized(
                                     [175.0, ACTION_HEIGHT],
-                                    egui::Button::new(
-                                        egui::RichText::new(
-                                            language.text("Kurulumu başlat", "Install"),
-                                        )
-                                        .color(egui::Color32::WHITE),
-                                    )
-                                    .fill(primary),
+                                    primary_action(
+                                        language.text("Kurulumu başlat", "Install"),
+                                        LOCAL_PRIMARY,
+                                        175.0,
+                                    ),
                                 )
                                 .clicked()
                             {
@@ -1170,7 +1174,7 @@ fn configure_local_style(context: &egui::Context) {
     }
     configure_compact_style(context);
     context.all_styles_mut(|style| {
-        style.visuals.selection.bg_fill = egui::Color32::from_rgb(6, 123, 134);
+        style.visuals.selection.bg_fill = LOCAL_PRIMARY;
     });
 }
 
