@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.36
+Version: 1.2.37
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -583,6 +583,21 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - The fixture continues to signed update/removal acceptance.
   This is a simulated durable boundary, not a physical power-loss
   test. New CI, partial-link recovery and GUI acceptance remain open.
+
+### Confirmed shortcut creation prefix recovery contract
+
+- 116 CI #49166200577 ve 115 CI #49166028477 bekliyor.
+  114 Windows build ilerliyor; regression sonucu henuz yok.
+- Creation plan artik bagimsiz signed identity ve tam yeniden
+  olusturulmus intent listesiyle confirmed prefix resume kontrolu
+  sunar. Pending intent, degismis target/folder/manifest ve terminal
+  receipt bu recovery kontratindan reddedilir.
+- Operation context mevcut canonical UUID kaydini salt okunur
+  yeniden acar; yeni journal veya eski snapshot rewrite yok.
+- Unit regression pending, wrong UUID, degismis intent ve terminal
+  receipt reddini ve mevcut journal byte'larinin korunmasini kapsar.
+- Live link prefix inspection, receipt reconstruction ve mutation
+  adapter henuz baglanmadi. Yeni testler CI ile dogrulanmali.
 
 ## Henuz acik kabul kapilari
 

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_plan.rs
 // Amac: Ilk signed kisayol yayimlamasi icin kalici niyet ve sonuc kaniti
 // Modul - Rust Repository Contract
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Monoton action ilerlemesi, belirsiz kesinti ve receipt siniri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -116,6 +116,27 @@ impl ShortcutCreationPlan {
 
     pub fn is_complete(&self) -> bool {
         !self.pending && self.outcomes.len() == self.actions.len()
+    }
+
+    /// @dev-id TIZ-SHORTCUT-CREATION-RESUME-010
+    /// Only a confirmed prefix may continue. The caller rebuilds every
+    /// intent from signed policy, pinned targets and actual Known Folders.
+    /// A pending publication may already have created an object; never
+    /// infer its ownership or retry it merely because the path is absent.
+    pub fn verify_resumable_identity(
+        &self,
+        expected: &ShortcutPlanIdentity,
+        actions: &[ShortcutIntent],
+    ) -> Result<(), JournalError> {
+        self.validate()?;
+        if self.pending
+            || self.receipt_sha256.is_some()
+            || &self.identity != expected
+            || self.actions != actions
+        {
+            return Err(invalid("shortcut creation resume evidence mismatch"));
+        }
+        Ok(())
     }
 
     /// Check a complete plan against independently re-established identity.
@@ -311,6 +332,34 @@ pub(super) mod tests {
             }],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn resume_requires_exact_identity_and_confirmed_prefix() {
+        let mut plan = fixture();
+        let identity = plan.identity.clone();
+        let actions = plan.actions.clone();
+        assert!(plan.verify_resumable_identity(&identity, &actions).is_ok());
+        let mut wrong = actions.clone();
+        wrong[0].target_sha256 = "9".repeat(64);
+        assert!(plan.verify_resumable_identity(&identity, &wrong).is_err());
+        let mut wrong_identity = identity.clone();
+        wrong_identity.manifest_sha256 = "9".repeat(64);
+        assert!(
+            plan.verify_resumable_identity(&wrong_identity, &actions)
+                .is_err()
+        );
+        plan.begin_next().unwrap();
+        assert!(plan.verify_resumable_identity(&identity, &actions).is_err());
+        plan.confirm_next(ShortcutOutcome {
+            object_id: object("3"),
+            sha256: "f".repeat(64),
+            size_bytes: 100,
+        })
+        .unwrap();
+        assert!(plan.verify_resumable_identity(&identity, &actions).is_ok());
+        plan.confirm_receipt(b"receipt").unwrap();
+        assert!(plan.verify_resumable_identity(&identity, &actions).is_err());
     }
 
     #[test]

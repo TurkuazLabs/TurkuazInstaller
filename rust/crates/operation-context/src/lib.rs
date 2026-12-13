@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-context/src/lib.rs
 // Amac: Installer operation journal checkpoint yasam dongusunu koordine etmek
 // Modul - Rust Library
-// Version: 0.3.5
+// Version: 0.3.6
 // Aciklama: Typed workflow phase ve reboot resume sozlesmesini uygular
 // Bagimli Oldugu Katman: Service
 
@@ -182,6 +182,38 @@ impl InstallerOperationContext {
             .map_err(RequiredJournalError::Storage)?;
         self.entry = next;
         Ok(())
+    }
+
+    /// @dev-id TIZ-SHORTCUT-CREATION-CONTEXT-RESUME-010
+    /// Reopen the canonical creation checkpoint without rewriting it.
+    /// Caller holds the package lock and must independently verify signed
+    /// identity, all intents and live objects before further checkpoints.
+    /// Ambiguous pending actions and confirmed receipts use other paths.
+    pub async fn resume_shortcut_creation_required(
+        package: &PackageId,
+        operation_id: Uuid,
+        journal: JsonOperationJournalRepository,
+    ) -> Result<Self, RequiredJournalError> {
+        let entry = journal
+            .get(package)
+            .await
+            .map_err(RequiredJournalError::Storage)?
+            .ok_or(RequiredJournalError::PendingOperation)?;
+        if operation_id.is_nil()
+            || entry.operation_id != operation_id
+            || entry.operation != InstallerOperationType::Install
+            || entry.phase != InstallerOperationPhase::ApplyingIntegrations
+            || !entry
+                .shortcut_plan
+                .as_ref()
+                .is_some_and(|plan| !plan.pending() && plan.receipt_sha256().is_none())
+        {
+            return Err(RequiredJournalError::PendingOperation);
+        }
+        Ok(Self {
+            entry,
+            journal: Some(journal),
+        })
     }
 
     /// @dev-id TIZ-SHORTCUT-REMOVE-CONTEXT-010
@@ -624,6 +656,17 @@ mod tests {
                 .await
                 .unwrap();
             let pending = plan.clone();
+            let package = context.entry().package_id.clone();
+            let operation_id = context.entry().operation_id;
+            assert!(
+                InstallerOperationContext::resume_shortcut_creation_required(
+                    &package,
+                    operation_id,
+                    repo.clone(),
+                )
+                .await
+                .is_err()
+            );
             plan.confirm_next(ShortcutOutcome {
                 object_id: object("3"),
                 sha256: "f".repeat(64),
@@ -662,6 +705,36 @@ mod tests {
                 .unwrap();
             assert_eq!(durable.shortcut_plan.as_ref(), Some(&plan));
             assert_eq!(context.entry().shortcut_plan.as_ref(), Some(&plan));
+            let before = fs::read(&path).unwrap();
+            assert!(
+                InstallerOperationContext::resume_shortcut_creation_required(
+                    &package,
+                    Uuid::new_v4(),
+                    repo.clone(),
+                )
+                .await
+                .is_err()
+            );
+            let mut resumed = InstallerOperationContext::resume_shortcut_creation_required(
+                &package,
+                operation_id,
+                repo.clone(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(resumed.entry().shortcut_plan.as_ref(), Some(&plan));
+            assert_eq!(fs::read(&path).unwrap(), before);
+            plan.confirm_receipt(b"receipt").unwrap();
+            resumed.checkpoint_shortcuts_required(plan).await.unwrap();
+            assert!(
+                InstallerOperationContext::resume_shortcut_creation_required(
+                    &package,
+                    operation_id,
+                    repo.clone(),
+                )
+                .await
+                .is_err()
+            );
             fs::remove_dir_all(root).unwrap();
         });
     }
