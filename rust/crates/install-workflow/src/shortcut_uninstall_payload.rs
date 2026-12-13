@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall_payload.rs
 // Amac: Scoped kaldirmada tek verified payload dosyasini journal ile kaldirmak
 // Modul - Rust Windows Service
-// Version: 0.1.5
+// Version: 0.1.6
 // Aciklama: Bagimsiz stage, anchor, receipt ve kalan quarantine kanitini yeniden dogrular
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -14,8 +14,8 @@ use turkuaz_installer_domain::integrations::WindowsShortcutLocation;
 use turkuaz_installer_operation_context::{InstallerOperationContext, RequiredJournalError};
 use turkuaz_installer_operation_journal::{
     JournalEntry, JournalError, PublicationRemovalEvidence, RetentionFile, ScopedCleanupDirectory,
-    ScopedCleanupEvidence, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity, ShortcutRemovalItem,
-    ShortcutRemovalPlan, ShortcutRemovalStep,
+    ScopedCleanupEvidence, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
+    ShortcutRemovalItem, ShortcutRemovalPlan, ShortcutRemovalStep,
 };
 use turkuaz_installer_operation_lock::acquire_package_lock;
 use turkuaz_installer_package_engine::{

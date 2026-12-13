@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
 // Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
 // Modul - Rust Repository Contract
-// Version: 0.1.12
+// Version: 0.1.13
 // Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -437,7 +437,10 @@ impl ShortcutRemovalPlan {
     /// Persist before exact object disposition. No path supplied by progress.
     pub fn begin_scoped_cleanup_step(&mut self) -> Result<(), JournalError> {
         self.validate()?;
-        if self.scoped_cleanup_pending() || self.next_scoped_cleanup_step().is_none() {
+        if self.next_step() != Some(ShortcutRemovalStep::RemovePayload)
+            || self.scoped_cleanup_pending()
+            || self.next_scoped_cleanup_step().is_none()
+        {
             return Err(invalid("scoped cleanup intent is not available"));
         }
         let confirmed = self.scoped_cleanup_confirmed();
@@ -455,7 +458,10 @@ impl ShortcutRemovalPlan {
     /// The final root checkpoint is not yet a complete removal.
     pub fn confirm_scoped_cleanup_step(&mut self) -> Result<(), JournalError> {
         self.validate()?;
-        if !self.scoped_cleanup_pending() || self.next_scoped_cleanup_step().is_none() {
+        if self.next_step() != Some(ShortcutRemovalStep::RemovePayload)
+            || !self.scoped_cleanup_pending()
+            || self.next_scoped_cleanup_step().is_none()
+        {
             return Err(invalid("scoped cleanup confirmation is not available"));
         }
         let confirmed = self.scoped_cleanup_confirmed() + 1;
@@ -469,6 +475,52 @@ impl ShortcutRemovalPlan {
         Ok(())
     }
 
+    fn scoped_cleanup_complete(&self) -> bool {
+        self.scoped_cleanup.as_ref().is_some_and(|record| {
+            !self.scoped_cleanup_pending()
+                && self.scoped_cleanup_confirmed()
+                    == record.evidence.metadata.len() + record.evidence.directories.len() + 1
+        })
+    }
+
+    /// Caller independently verifies both managed roots are absent.
+    pub fn confirm_scoped_cleanup_boundary(&mut self) -> Result<(), JournalError> {
+        self.validate()?;
+        if self.pending
+            || self.next_step() != Some(ShortcutRemovalStep::RemovePayload)
+            || !self.scoped_cleanup_complete()
+        {
+            return Err(invalid("scoped cleanup boundary is incomplete"));
+        }
+        self.confirmed_steps += 1;
+        Ok(())
+    }
+
+    pub fn begin_scoped_receipt_removal(&mut self) -> Result<(), JournalError> {
+        self.validate()?;
+        if self.pending
+            || self.next_step() != Some(ShortcutRemovalStep::RemoveReceipt)
+            || !self.scoped_cleanup_complete()
+        {
+            return Err(invalid("scoped receipt intent is not available"));
+        }
+        self.pending = true;
+        Ok(())
+    }
+
+    pub fn confirm_scoped_receipt_removal(&mut self) -> Result<(), JournalError> {
+        self.validate()?;
+        if !self.pending
+            || self.next_step() != Some(ShortcutRemovalStep::RemoveReceipt)
+            || !self.scoped_cleanup_complete()
+        {
+            return Err(invalid("scoped receipt confirmation is not available"));
+        }
+        self.pending = false;
+        self.confirmed_steps += 1;
+        Ok(())
+    }
+
     fn validate_cleanup_evidence(
         &self,
         evidence: &ScopedCleanupEvidence,
@@ -477,8 +529,8 @@ impl ShortcutRemovalPlan {
             .publication_scope
             .as_ref()
             .ok_or(invalid("cleanup requires publication scope"))?;
-        if self.pending
-            || self.next_step() != Some(ShortcutRemovalStep::RemovePayload)
+        if self.confirmed_steps < self.items.len() + 2
+            || (self.confirmed_steps == self.items.len() + 2 && self.pending)
             || self.scoped_payload_pending()
             || self.scoped_payload_confirmed()
                 != scope.current.files.len() + scope.previous.files.len()
@@ -727,10 +779,11 @@ impl ShortcutRemovalPlan {
         }
         if let Some(scope) = &self.publication_scope {
             scope.validate(&self.identity)?;
-            if self.confirmed_steps > self.items.len() + 2
+            if (self.confirmed_steps > self.items.len() + 2
+                && !self.scoped_cleanup_complete())
                 || (self.pending && self.confirmed_steps == self.items.len() + 2)
             {
-                return Err(invalid("scoped removal cannot progress beyond state"));
+                return Err(invalid("scoped removal requires complete cleanup"));
             }
         }
         if let Some(progress) = self.scoped_payload_progress {
@@ -739,8 +792,10 @@ impl ShortcutRemovalPlan {
                 .as_ref()
                 .ok_or(invalid("payload progress requires a scoped removal"))?;
             let total = scope.current.files.len() + scope.previous.files.len();
-            if self.pending
-                || self.next_step() != Some(ShortcutRemovalStep::RemovePayload)
+            if self.confirmed_steps < self.items.len() + 2
+                || (self.confirmed_steps == self.items.len() + 2 && self.pending)
+                || (self.confirmed_steps > self.items.len() + 2
+                    && (progress.pending || progress.confirmed != total))
                 || progress.confirmed > total
                 || (progress.pending && progress.confirmed == total)
                 || (!progress.pending && progress.confirmed == 0)
@@ -807,7 +862,21 @@ impl ShortcutRemovalPlan {
             return result.is_ok() && expected == *self;
         }
         if self.scoped_cleanup.is_some() {
-            return self == previous;
+            if self == previous {
+                return true;
+            }
+            let mut expected = previous.clone();
+            let result = match previous.next_step() {
+                Some(ShortcutRemovalStep::RemovePayload) => {
+                    expected.confirm_scoped_cleanup_boundary()
+                }
+                Some(ShortcutRemovalStep::RemoveReceipt) if previous.pending() => {
+                    expected.confirm_scoped_receipt_removal()
+                }
+                Some(ShortcutRemovalStep::RemoveReceipt) => expected.begin_scoped_receipt_removal(),
+                _ => return false,
+            };
+            return result.is_ok() && expected == *self;
         }
         if self.scoped_payload_progress != previous.scoped_payload_progress {
             let mut expected = previous.clone();
@@ -1102,6 +1171,20 @@ pub(super) mod tests {
         assert!(plan.next_scoped_cleanup_step().is_none());
         assert!(plan.begin_scoped_cleanup_step().is_err());
         assert!(plan.begin_next().is_err());
+        assert!(plan.begin_scoped_receipt_removal().is_err());
+        let before_boundary = plan.clone();
+        plan.confirm_scoped_cleanup_boundary().unwrap();
+        assert!(plan.follows(&before_boundary));
+        assert!(!plan.is_complete());
+        let before_receipt = plan.clone();
+        plan.begin_scoped_receipt_removal().unwrap();
+        assert!(plan.follows(&before_receipt));
+        let pending_receipt = plan.clone();
+        plan.confirm_scoped_receipt_removal().unwrap();
+        assert!(plan.follows(&pending_receipt));
+        assert!(plan.is_complete());
+        assert!(!plan.follows(&before_receipt));
+        assert!(plan.begin_scoped_receipt_removal().is_err());
         let restored: ShortcutRemovalPlan =
             serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
         assert_eq!(restored, plan);

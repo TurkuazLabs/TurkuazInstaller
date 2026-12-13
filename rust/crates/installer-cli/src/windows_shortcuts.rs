@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.53
+// Version: 0.1.54
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -2412,6 +2412,76 @@ mod tests {
                     fs::read(receipt_dir.join(format!("shortcut-{}.json", package.as_str())))
                         .unwrap(),
                     replacement_bytes
+                );
+                assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
+                // Simulate interruption after receipt disposition but before
+                // its durable confirmation, retaining the exact anchor.
+                let receipt_path =
+                    receipt_dir.join(format!("shortcut-{}.json", package.as_str()));
+                assert!(
+                    workflow
+                        .finish_updated_shortcut_removal_candidate(
+                            removal_request().await,
+                            uuid::Uuid::new_v4(),
+                        )
+                        .await
+                        .is_err()
+                );
+                assert!(receipt_path.is_file());
+                let mut pending_receipt = directory_progress.clone();
+                {
+                    let plan = pending_receipt.shortcut_removal_plan.as_mut().unwrap();
+                    plan.confirm_scoped_cleanup_boundary().unwrap();
+                }
+                {
+                    let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+                    let _lease =
+                        turkuaz_installer_operation_lock::acquire_package_lock(&lock, &package)
+                            .unwrap();
+                    journal
+                        .save_shortcut_removal_checkpoint(&pending_receipt)
+                        .await
+                        .unwrap();
+                    pending_receipt
+                        .shortcut_removal_plan
+                        .as_mut()
+                        .unwrap()
+                        .begin_scoped_receipt_removal()
+                        .unwrap();
+                    journal
+                        .save_shortcut_removal_checkpoint(&pending_receipt)
+                        .await
+                        .unwrap();
+                    let digest =
+                        turkuaz_installer_domain::artifact_digest::ArtifactDigest::parse_sha256(
+                            cleaned.receipt_sha256(),
+                        )
+                        .unwrap();
+                    turkuaz_installer_package_engine::prepare_bound_shortcut_receipt_removal(
+                        &receipts,
+                        &next_release,
+                        &digest,
+                    )
+                    .unwrap()
+                    .remove()
+                    .unwrap();
+                }
+                let finished = workflow
+                    .finish_updated_shortcut_removal_candidate(
+                        removal_request().await,
+                        reserved.operation_id,
+                    )
+                    .await
+                    .unwrap();
+                assert!(finished.shortcut_removal_plan.as_ref().unwrap().is_complete());
+                assert!(!receipt_path.exists());
+                assert!(journal.get(&package).await.unwrap().is_none());
+                assert!(
+                    state
+                        .get_shortcut_removal_anchor(&package)
+                        .await
+                        .unwrap()
+                        .is_none()
                 );
                 assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
                 // Test-only disposal of isolated fixture, not product removal.
