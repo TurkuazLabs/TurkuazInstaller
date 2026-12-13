@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.20
+# Version: 0.3.21
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -637,6 +637,23 @@ fn main() {
     if (!$missingCompleteJournal.Contains('Reserved scoped removal journal is missing') -or
         $beforeAudit -cne (Get-ManagedStateFingerprint)) {
         throw 'Automatic completion without reservation did not fail closed.'
+    }
+    $installRecoveryArgs = @(
+        'recover', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--resume-install', 'YES', '--receipt-folder', $script:WorkDirectory,
+        '--install-bundle', $versionTwo.Bundle, '--install-trust-store', $script:TrustStorePath,
+        '--operation-id', '00000000-0000-0000-0000-000000000001'
+    )
+    $missingInstallJournal = Invoke-InstallerExpectFailure -Step 'reject terminal install recovery without journal' -Arguments $installRecoveryArgs
+    if (!$missingInstallJournal.Contains('Install recovery journal is missing') -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Missing install checkpoint did not fail closed.'
+    }
+    $mixedRecovery = Invoke-InstallerExpectFailure -Step 'reject mixed install and removal recovery' -Arguments ($installRecoveryArgs + @('--resume-scoped', 'YES'))
+    if (!$mixedRecovery.Contains('Install and scoped removal recovery options cannot be combined') -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Mixed recovery options did not fail closed.'
     }
     $audit = Invoke-Installer -Step 'audit intact inactive publication' -Arguments $auditArgs
     if (!$audit.Contains('Inactive publication matches local inventory') -or

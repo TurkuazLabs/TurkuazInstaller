@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.34
+Version: 1.2.35
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -555,6 +555,20 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   denied writes/deletion/rename and unchanged bytes after release.
 - 113 Linux rustfmt diagnostic applied. New CI is required;
   terminal initial install CLI recovery remains pending.
+
+### Terminal install recovery canonical CLI
+
+- 114 CI #49165866896 Linux rustfmt iki diagnostic FAIL;
+  exact format applied. Windows result pending.
+- Existing recover command accepts explicit --resume-install YES,
+  --install-bundle, --install-trust-store, --receipt-folder and
+  --operation-id. Mixed removal/install recovery is rejected before
+  any mutation. Service revalidates the same UUID under package lock.
+- Unit option regression and signed smoke missing/mixed journal
+  negative cases added. No incomplete link recreation or ordinary
+  installation is authorized by this route.
+- Positive interrupted terminal CLI acceptance and 114 sharing fix
+  Windows CI remain unverified; no production release.
 
 ## Henuz acik kabul kapilari
 

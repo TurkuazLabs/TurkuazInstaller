@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.56
+// Version: 0.2.57
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -54,6 +54,7 @@ use url::Url;
 mod setup_gui;
 
 mod scoped_removal;
+mod shortcut_install_recovery;
 mod shortcut_maintenance_cli;
 mod verified_bundle;
 mod web_setup;
@@ -1287,6 +1288,9 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
             "Scoped checkpoint: --resume-scoped YES --operation-id UUID --current-bundle FILE --current-trust-store POLICY --previous-bundle FILE --previous-trust-store POLICY --receipt-folder DIR"
         );
         println!("Optional: --complete-scoped YES advances all remaining checkpoints.");
+        println!(
+            "Confirmed install recovery: --resume-install YES --operation-id UUID --install-bundle FILE --install-trust-store POLICY --receipt-folder DIR"
+        );
         return Ok(());
     }
 
@@ -1317,12 +1321,16 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
             && key != scoped_removal::RESUME_OPTION
             && key != scoped_removal::OPERATION_OPTION
             && key != scoped_removal::COMPLETE_OPTION
+            && !shortcut_install_recovery::OPTIONS.contains(&key.as_str())
     }) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "An unknown recover option was provided.",
         )
         .into());
+    }
+    if shortcut_install_recovery::requested(&values)? {
+        return shortcut_install_recovery::run(&values).await;
     }
     if let Some(mode) = scoped_removal::recover_mode(&values)? {
         return scoped_removal::run(&values, mode).await;

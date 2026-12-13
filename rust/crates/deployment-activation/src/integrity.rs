@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.20
+// Version: 0.1.21
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -499,9 +499,9 @@ impl VersionedDeploymentStore {
                 use turkuaz_installer_package_engine::{
                     pin_verified_windows_read_only, pin_verified_windows_retention,
                 };
-                let entries = files.iter().map(|file| {
-                    (file.path.as_str(), file.size_bytes, file.sha256.as_str())
-                });
+                let entries = files
+                    .iter()
+                    .map(|file| (file.path.as_str(), file.size_bytes, file.sha256.as_str()));
                 let pinned = if _read_only {
                     pin_verified_windows_read_only(directory, entries)
                 } else {
