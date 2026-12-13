@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_publication.rs
 // Amac: Ilk signed kisayol olusturma islemini durable journal ile koordine etmek
 // Modul - Rust Windows Service
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Guard, intent, no-clobber adapter, outcome ve receipt akisi
 // Bagimli Oldugu Katman: Service | Repo | Adapter | Security
 
@@ -128,6 +128,58 @@ pub async fn publish_initial_shortcuts(
     identity: ShortcutPlanIdentity,
     prepared: &[PreparedShortcut<'_>],
     receipt_folder: &PinnedShortcutFolder,
+    publish: impl FnMut(
+        &WindowsShortcutIntegration,
+        &PreparedShortcut<'_>,
+    ) -> Result<PinnedShortcutObservation, ShortcutReceiptError>,
+) -> Result<InitialShortcutPublication, ShortcutReceiptError> {
+    publish_shortcuts(
+        context,
+        release,
+        identity,
+        prepared,
+        receipt_folder,
+        false,
+        publish,
+    )
+    .await
+}
+
+/// @dev-id TIZ-SHORTCUT-CREATION-PREFIX-010
+/// Resume only an independently verified, non-pending creation checkpoint.
+/// Caller holds the package lock and independently pins the signed payload,
+/// effective user, Known Folders and private receipt directory.
+/// Never adopt a replacement object or replay an ambiguous pending intent.
+pub async fn resume_initial_shortcuts(
+    context: &mut InstallerOperationContext,
+    release: &PackageRelease,
+    identity: ShortcutPlanIdentity,
+    prepared: &[PreparedShortcut<'_>],
+    receipt_folder: &PinnedShortcutFolder,
+    publish: impl FnMut(
+        &WindowsShortcutIntegration,
+        &PreparedShortcut<'_>,
+    ) -> Result<PinnedShortcutObservation, ShortcutReceiptError>,
+) -> Result<InitialShortcutPublication, ShortcutReceiptError> {
+    publish_shortcuts(
+        context,
+        release,
+        identity,
+        prepared,
+        receipt_folder,
+        true,
+        publish,
+    )
+    .await
+}
+
+async fn publish_shortcuts(
+    context: &mut InstallerOperationContext,
+    release: &PackageRelease,
+    identity: ShortcutPlanIdentity,
+    prepared: &[PreparedShortcut<'_>],
+    receipt_folder: &PinnedShortcutFolder,
+    resume: bool,
     mut publish: impl FnMut(
         &WindowsShortcutIntegration,
         &PreparedShortcut<'_>,
@@ -136,9 +188,19 @@ pub async fn publish_initial_shortcuts(
     let journal = context.entry();
     let install = release.install();
     let policy = install.windows_integration();
+    let expected_phase = if resume {
+        InstallerOperationPhase::ApplyingIntegrations
+    } else {
+        InstallerOperationPhase::Applying
+    };
     if journal.operation != InstallerOperationType::Install
-        || journal.phase != InstallerOperationPhase::Applying
-        || journal.shortcut_plan.is_some()
+        || journal.phase != expected_phase
+        || journal.shortcut_plan.is_some() != resume
+        || journal.shortcut_removal_plan.is_some()
+        || journal.shortcut_maintenance_plan.is_some()
+        || journal.retention_plan.is_some()
+        || journal.pending_prerequisite_id.is_some()
+        || journal.failure.is_some()
         || &journal.package_id != release.package_id()
         || journal.version.as_deref() != Some(release.version().to_string().as_str())
         || identity.artifact_sha256 != release.artifact().digest().as_str()
@@ -168,12 +230,6 @@ pub async fn publish_initial_shortcuts(
         {
             return Err(invalid("shortcut publication guard mismatch"));
         }
-        if pin_shortcut_observation(item.folder.path(), action)
-            .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?
-            .is_some()
-        {
-            return Err(invalid("shortcut destination already exists"));
-        }
         if let Some(previous) = targets
             .iter()
             .find(|target| target.relative_path == evidence.relative_path)
@@ -193,16 +249,47 @@ pub async fn publish_initial_shortcuts(
             folder_object_id: item.folder.object_id().to_owned(),
         });
     }
-    let mut plan = ShortcutCreationPlan::new(identity.clone(), actions)
-        .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
-    context
-        .checkpoint_shortcuts_required(plan.clone())
-        .await
-        .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
-
+    let mut plan = if let Some(existing) = &journal.shortcut_plan {
+        existing
+            .verify_resumable_identity(&identity, &actions)
+            .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+        existing.clone()
+    } else {
+        ShortcutCreationPlan::new(identity.clone(), actions)
+            .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?
+    };
+    // Preflight every destination before any new intent or publication.
+    // Confirmed links must be the exact recorded objects and remain pinned.
+    let confirmed = plan.outcomes().len();
     let mut links = Vec::with_capacity(prepared.len());
     let mut records = Vec::with_capacity(prepared.len());
-    for (action, item) in policy.shortcuts().iter().zip(prepared) {
+    for (index, (action, item)) in policy.shortcuts().iter().zip(prepared).enumerate() {
+        let observed = pin_shortcut_observation(item.folder.path(), action)
+            .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+        match (plan.outcomes().get(index), observed) {
+            (Some(outcome), Some(link))
+                if link.folder_object_id() == item.folder.object_id()
+                    && link.object_id() == outcome.object_id
+                    && link.observation().sha256 == outcome.sha256
+                    && link.observation().size_bytes == outcome.size_bytes =>
+            {
+                let digest = ArtifactDigest::parse_sha256(&item.target.evidence().sha256)
+                    .map_err(|_| invalid("invalid shortcut target digest"))?;
+                records.push(link.record(action, &digest)?);
+                links.push(link);
+            }
+            (None, None) => {}
+            (None, Some(_)) => return Err(invalid("shortcut destination already exists")),
+            (Some(_), _) => return Err(invalid("confirmed shortcut object changed or missing")),
+        }
+    }
+    if !resume {
+        context
+            .checkpoint_shortcuts_required(plan.clone())
+            .await
+            .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+    }
+    for (action, item) in policy.shortcuts().iter().zip(prepared).skip(confirmed) {
         plan.begin_next()
             .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
         context

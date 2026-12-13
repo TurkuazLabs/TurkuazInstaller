@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.37
+Version: 1.2.38
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -598,6 +598,21 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   receipt reddini ve mevcut journal byte'larinin korunmasini kapsar.
 - Live link prefix inspection, receipt reconstruction ve mutation
   adapter henuz baglanmadi. Yeni testler CI ile dogrulanmali.
+
+### Confirmed prefix shortcut publication service
+
+- 117 CI #49166365125 pending; 114 Windows CI still building.
+- Shared publication engine accepts explicit resume only after
+  independently rebuilding all immutable intents. All destinations
+  are checked before another intent; confirmed links must match
+  exact file identity, digest, size and folder and stay pinned.
+- Missing suffix uses existing durable intent/no-clobber/outcome
+  sequence, then reconstructs and confirms the receipt. Existing
+  receipt and pending ambiguous action are not automatically adopted.
+- Windows isolated link fixture tests replacement with identical bytes,
+  preserved journal, exact confirmed object and completion of suffix.
+- This is the publication service, not yet the canonical CLI recovery
+  orchestration. Tests remain unverified; no production release.
 
 ## Henuz acik kabul kapilari
 

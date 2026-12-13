@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.63
+// Version: 0.1.64
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -752,6 +752,15 @@ mod tests {
 
     #[tokio::test]
     async fn signed_shell_link_publication_persists_intent_outcome_and_receipt() {
+        signed_shell_link_publication_fixture(false).await;
+    }
+
+    #[tokio::test]
+    async fn signed_shell_link_resume_preserves_confirmed_prefix() {
+        signed_shell_link_publication_fixture(true).await;
+    }
+
+    async fn signed_shell_link_publication_fixture(resume: bool) {
         use sha2::{Digest, Sha256};
         use turkuaz_installer_domain::{
             artifact_digest::ArtifactDigest,
@@ -767,22 +776,19 @@ mod tests {
             semantic_version::SemanticVersion,
         };
         use turkuaz_installer_install_workflow::shortcut_publication::{
-            PreparedShortcut, publish_initial_shortcuts,
+            PreparedShortcut, publish_initial_shortcuts, resume_initial_shortcuts,
         };
         use turkuaz_installer_operation_context::InstallerOperationContext;
         use turkuaz_installer_operation_journal::{
             JsonOperationJournalRepository, JsonOperationJournalRepositoryOptions,
-            ShortcutPlanIdentity,
+            ShortcutCreationPlan, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
         };
         use turkuaz_installer_package_engine::{
             IntegrationTargetEvidence, ShortcutReceiptError, pin_published_integration_target,
             pin_shortcut_folder,
         };
 
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let nonce = uuid::Uuid::new_v4();
         let root = std::env::temp_dir().join(format!("turkuaz-publication-{nonce}"));
         let payload = root.join("payload");
         let desktop = root.join("desktop");
@@ -890,31 +896,120 @@ mod tests {
         fs::remove_file(&foreign).unwrap();
 
         let mut calls = 0;
-        let published = publish_initial_shortcuts(
-            &mut context,
-            &release,
-            identity,
-            &prepared,
-            &receipts,
-            |action, item| {
-                let journal = fs::read(journal_dir.join("qa.shortcuts.json"))
-                    .map_err(ShortcutReceiptError::Io)?;
-                let value: serde_json::Value =
-                    serde_json::from_slice(&journal).map_err(ShortcutReceiptError::Json)?;
-                assert_eq!(value["ShortcutPlan"]["Pending"], true);
-                assert_eq!(
-                    value["ShortcutPlan"]["Outcomes"].as_array().unwrap().len(),
-                    calls
-                );
-                let observed = create_signed_link(item.target, item.folder, action)
-                    .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
-                calls += 1;
-                Ok(observed)
-            },
-        )
-        .await
-        .unwrap();
+        let mut confirmed = None;
+        if resume {
+            let intents = actions
+                .iter()
+                .zip(&prepared)
+                .map(|(action, item)| ShortcutIntent {
+                    action_id: action.id().to_owned(),
+                    name: action.name().to_owned(),
+                    desktop: action.location() == WindowsShortcutLocation::Desktop,
+                    executable_relative_path: action.executable_relative_path().to_owned(),
+                    target_sha256: item.target.evidence().sha256.clone(),
+                    folder_object_id: item.folder.object_id().to_owned(),
+                })
+                .collect();
+            let mut plan = ShortcutCreationPlan::new(identity.clone(), intents).unwrap();
+            context
+                .checkpoint_shortcuts_required(plan.clone())
+                .await
+                .unwrap();
+            plan.begin_next().unwrap();
+            context
+                .checkpoint_shortcuts_required(plan.clone())
+                .await
+                .unwrap();
+            let link =
+                create_signed_link(prepared[0].target, &desktop, &actions[0]).unwrap();
+            let outcome = ShortcutOutcome {
+                object_id: link.object_id().to_owned(),
+                sha256: link.observation().sha256.clone(),
+                size_bytes: link.observation().size_bytes,
+            };
+            plan.confirm_next(outcome.clone()).unwrap();
+            context
+                .checkpoint_shortcuts_required(plan)
+                .await
+                .unwrap();
+            drop(link);
+            let operation_id = context.entry().operation_id;
+            drop(context);
+            context = InstallerOperationContext::resume_shortcut_creation_required(
+                &package,
+                operation_id,
+                repository.clone(),
+            )
+            .await
+            .unwrap();
+            let first_path = desktop.path().join("Turkuaz QA.lnk");
+            let original = desktop.path().join("original.lnk");
+            let journal_path = journal_dir.join("qa.shortcuts.json");
+            let before = fs::read(&journal_path).unwrap();
+            fs::rename(&first_path, &original).unwrap();
+            fs::copy(&original, &first_path).unwrap();
+            assert!(
+                resume_initial_shortcuts(
+                    &mut context,
+                    &release,
+                    identity.clone(),
+                    &prepared,
+                    &receipts,
+                    |_, _| panic!("replacement object must block recovery"),
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(fs::read(&journal_path).unwrap(), before);
+            assert!(!foreign.exists());
+            fs::remove_file(&first_path).unwrap();
+            fs::rename(&original, &first_path).unwrap();
+            confirmed = Some(outcome);
+            calls = 1;
+        }
+        let mut publisher = |action: &WindowsShortcutIntegration, item: &PreparedShortcut<'_>| {
+            let journal = fs::read(journal_dir.join("qa.shortcuts.json"))
+                .map_err(ShortcutReceiptError::Io)?;
+            let value: serde_json::Value =
+                serde_json::from_slice(&journal).map_err(ShortcutReceiptError::Json)?;
+            assert_eq!(value["ShortcutPlan"]["Pending"], true);
+            assert_eq!(
+                value["ShortcutPlan"]["Outcomes"].as_array().unwrap().len(),
+                calls
+            );
+            let observed = create_signed_link(item.target, item.folder, action)
+                .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))?;
+            calls += 1;
+            Ok(observed)
+        };
+        let published = if resume {
+            resume_initial_shortcuts(
+                &mut context,
+                &release,
+                identity,
+                &prepared,
+                &receipts,
+                &mut publisher,
+            )
+            .await
+            .unwrap()
+        } else {
+            publish_initial_shortcuts(
+                &mut context,
+                &release,
+                identity,
+                &prepared,
+                &receipts,
+                &mut publisher,
+            )
+            .await
+            .unwrap()
+        };
         assert_eq!(calls, 2);
+        if let Some(outcome) = confirmed {
+            assert_eq!(published.links[0].object_id(), outcome.object_id);
+            assert_eq!(published.links[0].observation().sha256, outcome.sha256);
+        }
         assert_eq!(published.links.len(), 2);
         assert_eq!(
             fs::read(&published.receipt_path).unwrap(),
