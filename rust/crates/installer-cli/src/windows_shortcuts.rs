@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.57
+// Version: 0.1.58
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -991,11 +991,18 @@ mod tests {
         first_install_acceptance_fixture(RemovalBoundary::MaintenanceTerminal).await;
     }
 
+    #[tokio::test]
+    #[ignore = "uses actual Windows Known Folders and signed CLI fixture"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_signed_cli() {
+        first_install_acceptance_fixture(RemovalBoundary::MaintenanceSignedCli).await;
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RemovalBoundary {
         Normal,
         Maintenance,
         MaintenanceTerminal,
+        MaintenanceSignedCli,
         Link,
         Quarantine,
         InstalledState,
@@ -1009,6 +1016,7 @@ mod tests {
             RemovalBoundary::Normal
                 | RemovalBoundary::Maintenance
                 | RemovalBoundary::MaintenanceTerminal
+                | RemovalBoundary::MaintenanceSignedCli
         );
         let quarantined = interrupted && boundary != RemovalBoundary::Link;
         let state_removed = matches!(
@@ -1342,7 +1350,9 @@ mod tests {
             assert_ne!(update.current_targets, update.desired_targets);
             if matches!(
                 boundary,
-                RemovalBoundary::Maintenance | RemovalBoundary::MaintenanceTerminal
+                RemovalBoundary::Maintenance
+                    | RemovalBoundary::MaintenanceTerminal
+                    | RemovalBoundary::MaintenanceSignedCli
             ) {
                 let entry = workflow
                     .prepare_shortcut_maintenance_candidate(
@@ -1530,6 +1540,51 @@ mod tests {
                         .await
                         .is_err()
                 );
+                if boundary == RemovalBoundary::MaintenanceSignedCli {
+                    // Existing service fixture establishes the two publications.
+                    // The subprocess independently signs and verifies both sources.
+                    let sentinel = target.join("unmanaged.txt");
+                    fs::write(&sentinel, b"preserve unrelated file").unwrap();
+                    drop(receipts);
+                    let cli = std::env::var_os("TURKUAZ_SCOPED_TEST_CLI")
+                        .expect("signed CLI fixture requires the development CLI path");
+                    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../scripts/windows-scoped-removal-fixture.ps1");
+                    let output = std::process::Command::new("pwsh")
+                        .args(["-NoProfile", "-NonInteractive", "-File"])
+                        .arg(script)
+                        .arg("-InstallerPath")
+                        .arg(cli)
+                        .arg("-FixtureRoot")
+                        .arg(&root)
+                        .arg("-ShortcutName")
+                        .arg(&name)
+                        .output()
+                        .unwrap();
+                    assert!(
+                        output.status.success(),
+                        "{}\n{}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    assert!(journal.get(&package).await.unwrap().is_none());
+                    assert!(state.get(&package).await.unwrap().is_none());
+                    assert!(
+                        state
+                            .get_shortcut_removal_anchor(&package)
+                            .await
+                            .unwrap()
+                            .is_none()
+                    );
+                    assert!(deployment.uninstall_roots_absent(&package).unwrap());
+                    assert!(!receipt_dir.join(format!("shortcut-{package}.json")).exists());
+                    for action in &actions {
+                        assert!(pin_current_user_shortcut(action).unwrap().is_none());
+                    }
+                    assert_eq!(fs::read(sentinel).unwrap(), b"preserve unrelated file");
+                    fs::remove_dir_all(root).unwrap();
+                    return;
+                }
                 // Independently stage both artifacts, rather than trusting
                 // the locally recorded inventory to authorize removal.
                 use turkuaz_installer_package_engine::stage_full_package;

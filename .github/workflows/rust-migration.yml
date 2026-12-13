@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/rust-migration.yml
 # Amac: Asamali Rust gecisindeki kodu release olusturmadan derleme seviyesinde dogrulamak
 # Modul - GitHub Actions YAML
-# Version: 0.3.24
+# Version: 0.3.25
 # Aciklama: RC artifact icindeki scriptlerin kaynak/hash ve bozulma reddi testleri
 # Bagimli Oldugu Katman: Tool | Repo
 
@@ -159,7 +159,10 @@ jobs:
         run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --release --bin turkuaz-installer --features setup-authoring-gui windows_shortcuts::tests
 
       - name: Accept first shortcut install in real Windows Known Folders
-        run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --release --bin turkuaz-installer --features setup-authoring-gui first_install_candidate_acceptance_uses_real_known_folders -- --ignored
+        shell: pwsh
+        run: |
+          $env:TURKUAZ_SCOPED_TEST_CLI = (Resolve-Path "rust/target/release/turkuaz-installer-v$env:RUST_CLI_VERSION-windows-x64.exe").Path
+          cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --release --bin turkuaz-installer --features setup-authoring-gui first_install_candidate_acceptance_uses_real_known_folders -- --ignored
 
       - name: Test UAC argument escaping and strict resume policy
         run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --release --bin turkuaz-installer --features setup-authoring-gui windows_elevation::tests

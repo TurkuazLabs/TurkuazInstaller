@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.28
+Version: 1.2.29
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -470,6 +470,22 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Eksik reservation ve yanlis mode negatif regresyonlari eklendi.
   Yeni SHA CI, pozitif imzali CLI lifecycle ve gercek Windows GUI
   kabul testi acik. Merge veya production release yok.
+
+### Signed CLI lifecycle acceptance fixture
+
+- 107. asama #49153177861 Linux rustfmt FAIL (tek diagnostic);
+  exact format duzeltmesi uygulandi. Windows sonucu henuz yok.
+- Existing Known Folders fixture iki publication'i service seviyesinde
+  hazirlar; ayri subprocess gecici CMS sertifikasi ile gercek iki
+  offline bundle olusturup kanonik uninstall/recover komutlarini
+  calistirir. Kurulum/update intake bu fixture'da sentetiktir.
+- Preview, explicit reserve, tek checkpoint, yanlis UUID reddi,
+  yeni process ile otomatik tamamlama ve tamamlanmis journal replay
+  reddi test edilir. Rust fixture receipt, link, state, anchor,
+  package root yoklugu ve yabanci dosya korunumunu kontrol eder.
+- CI hosted Windows runner'da test CLI artifact'i kullanilir.
+  Gecici test signer trusted root'a eklenmez. Yeni CI sonucu ve
+  production Windows 10/11 kabul kapilari acik.
 
 ## Henuz acik kabul kapilari
 

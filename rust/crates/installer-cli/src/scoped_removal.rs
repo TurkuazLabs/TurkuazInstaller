@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/scoped_removal.rs
 // Amac: Iki bagimsiz imzali kaynagi kanonik uninstall preflight'ina baglamak
 // Modul - Rust Application
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Tam kaynak grubu, rezervasyon ve ilerleme kontrollu recovery dispatch
 // Bagimli Oldugu Katman: Application | Security | Service
 
@@ -78,7 +78,9 @@ pub(super) fn recover_mode(values: &HashMap<String, String>) -> Result<Option<Mo
     match values.get(COMPLETE_OPTION).map(String::as_str) {
         None => Ok(Some(Mode::Resume)),
         Some("YES") => Ok(Some(Mode::ResumeAll)),
-        _ => Err(invalid_options("Scoped completion requires --complete-scoped YES.")),
+        _ => Err(invalid_options(
+            "Scoped completion requires --complete-scoped YES.",
+        )),
     }
 }
 
