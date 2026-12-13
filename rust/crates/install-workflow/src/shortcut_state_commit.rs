@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_state_commit.rs
 // Amac: Tamamlanmis ilk signed kisayol kurulumunun state ve journal gecisini yapmak
 // Modul - Rust Windows Service
-// Version: 0.1.5
+// Version: 0.1.6
 // Aciklama: Package lock, aktif root, kullanici, EXE ve receipt kaniti
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -25,8 +25,8 @@ use turkuaz_installer_operation_lock::acquire_package_lock;
 use turkuaz_installer_package_engine::{
     PackageExtractionLimits, PinnedIntegrationTarget, PinnedShortcutFolder,
     PinnedShortcutObservation, ShortcutReceiptError, current_user_sid_sha256,
-    inspect_integration_targets, pin_published_integration_target,
-    pin_shortcut_folder, stage_full_package,
+    inspect_integration_targets, pin_published_integration_target, pin_shortcut_folder,
+    stage_full_package,
 };
 use uuid::Uuid;
 
@@ -197,7 +197,9 @@ impl InstallWorkflow {
                     .map_err(InstallWorkflowError::State)?
                     .is_some())
         {
-            return Err(invalid("shortcut recovery conflicts with installed state or removal anchor"));
+            return Err(invalid(
+                "shortcut recovery conflicts with installed state or removal anchor",
+            ));
         }
         let active = self
             .options

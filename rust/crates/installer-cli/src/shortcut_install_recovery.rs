@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/shortcut_install_recovery.rs
 // Amac: Tamamlanmis signed shortcut install checkpoint recovery CLI adapter'i
 // Modul - Rust Application
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Explicit UUID, independent signed bundle ve private receipt folder
 // Bagimli Oldugu Katman: Application | Service | Security
 
@@ -141,7 +141,10 @@ pub(super) async fn run(values: &HashMap<String, String>) -> Result<(), Box<dyn 
                 },
             )
             .await?;
-        println!("Install recovery complete: operation={}", entry.operation_id);
+        println!(
+            "Install recovery complete: operation={}",
+            entry.operation_id
+        );
         return Ok(());
     }
     workflow
@@ -155,7 +158,10 @@ pub(super) async fn run(values: &HashMap<String, String>) -> Result<(), Box<dyn 
             &receipt_folder,
         )
         .await?;
-    println!("Install recovery complete: operation={}", entry.operation_id);
+    println!(
+        "Install recovery complete: operation={}",
+        entry.operation_id
+    );
     Ok(())
 }
 

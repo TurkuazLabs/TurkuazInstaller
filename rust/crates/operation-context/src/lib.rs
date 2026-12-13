@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-context/src/lib.rs
 // Amac: Installer operation journal checkpoint yasam dongusunu koordine etmek
 // Modul - Rust Library
-// Version: 0.3.6
+// Version: 0.3.7
 // Aciklama: Typed workflow phase ve reboot resume sozlesmesini uygular
 // Bagimli Oldugu Katman: Service
 
@@ -686,7 +686,7 @@ mod tests {
             );
             assert_eq!(context.entry().shortcut_plan.as_ref(), Some(&pending));
             fs::remove_dir(&path).unwrap();
-            fs::rename(saved, path).unwrap();
+            fs::rename(saved, &path).unwrap();
             context
                 .checkpoint_shortcuts_required(plan.clone())
                 .await

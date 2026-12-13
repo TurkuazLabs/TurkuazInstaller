@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.39
+Version: 1.2.40
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -629,6 +629,19 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Pending actions, installed-state conflicts and removal anchors
   cannot authorize new shortcut publication. Positive CLI prefix
   interruption acceptance and all new candidate CI remain open.
+
+### Signed confirmed prefix CLI acceptance and CI corrections
+
+- 117 Windows compile FAIL: test PathBuf move E0382, fixed by
+  borrowing destination. 119 Linux rustfmt six diagnostics applied.
+  114 full Windows CI SUCCESS; 119 Windows build still in progress.
+- Signed Known Folders fixture gains an independent confirmed-prefix
+  variant: persist first actual link outcome, leave second absent,
+  no receipt/state; restart canonical recover CLI. Wrong UUID and
+  replay rejection retained. Verify original file object and digest,
+  second link, reconstructed receipt and normal maintenance/removal.
+- Positive prefix and terminal recovery tests remain NOT RUN on
+  this commit. No production release or GUI acceptance claim.
 
 ## Henuz acik kabul kapilari
 

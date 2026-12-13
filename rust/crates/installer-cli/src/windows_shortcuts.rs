@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.65
+// Version: 0.1.66
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -920,18 +920,14 @@ mod tests {
                 .checkpoint_shortcuts_required(plan.clone())
                 .await
                 .unwrap();
-            let link =
-                create_signed_link(prepared[0].target, &desktop, &actions[0]).unwrap();
+            let link = create_signed_link(prepared[0].target, &desktop, &actions[0]).unwrap();
             let outcome = ShortcutOutcome {
                 object_id: link.object_id().to_owned(),
                 sha256: link.observation().sha256.clone(),
                 size_bytes: link.observation().size_bytes,
             };
             plan.confirm_next(outcome.clone()).unwrap();
-            context
-                .checkpoint_shortcuts_required(plan)
-                .await
-                .unwrap();
+            context.checkpoint_shortcuts_required(plan).await.unwrap();
             drop(link);
             let operation_id = context.entry().operation_id;
             drop(context);
@@ -1092,12 +1088,19 @@ mod tests {
         first_install_acceptance_fixture(RemovalBoundary::MaintenanceSignedCli).await;
     }
 
+    #[tokio::test]
+    #[ignore = "uses actual Windows Known Folders and signed CLI fixture"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_signed_prefix() {
+        first_install_acceptance_fixture(RemovalBoundary::MaintenanceSignedPrefix).await;
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RemovalBoundary {
         Normal,
         Maintenance,
         MaintenanceTerminal,
         MaintenanceSignedCli,
+        MaintenanceSignedPrefix,
         Link,
         Quarantine,
         InstalledState,
@@ -1147,12 +1150,15 @@ mod tests {
     }
 
     async fn first_install_acceptance_fixture(boundary: RemovalBoundary) {
+        let prefix_recovery = boundary == RemovalBoundary::MaintenanceSignedPrefix;
+        let signed_cli = boundary == RemovalBoundary::MaintenanceSignedCli || prefix_recovery;
         let interrupted = !matches!(
             boundary,
             RemovalBoundary::Normal
                 | RemovalBoundary::Maintenance
                 | RemovalBoundary::MaintenanceTerminal
                 | RemovalBoundary::MaintenanceSignedCli
+                | RemovalBoundary::MaintenanceSignedPrefix
         );
         let quarantined = interrupted && boundary != RemovalBoundary::Link;
         let state_removed = matches!(
@@ -1272,7 +1278,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let signed_previous = if boundary == RemovalBoundary::MaintenanceSignedCli {
+        let signed_previous = if signed_cli {
             Some(prepare_signed_fixture_release(&root, &name, &package, "1.0.0").await)
         } else {
             None
@@ -1366,21 +1372,24 @@ mod tests {
         assert!(state.get(&package).await.unwrap().is_none());
         assert!(deployment.current(&package).unwrap().is_none());
 
-        let active = if boundary == RemovalBoundary::MaintenanceSignedCli {
+        let active = if signed_cli {
             use turkuaz_installer_domain::operation::{
                 InstallerOperationPhase, InstallerOperationType,
             };
             use turkuaz_installer_install_workflow::shortcut_publication::publish_current_user_initial_shortcuts;
             use turkuaz_installer_operation_context::InstallerOperationContext;
-            use turkuaz_installer_operation_journal::ShortcutPlanIdentity;
+            use turkuaz_installer_operation_journal::{
+                ShortcutCreationPlan, ShortcutIntent, ShortcutOutcome, ShortcutPlanIdentity,
+            };
             use turkuaz_installer_operation_lock::acquire_package_lock;
             use turkuaz_installer_package_engine::{
-                current_user_sid_sha256, inspect_integration_targets, stage_full_package,
+                current_user_sid_sha256, inspect_integration_targets,
+                pin_current_user_shortcut_folder, stage_full_package,
             };
 
-            // Materialize the real terminal checkpoint, then release all
-            // operation guards without committing the installed state.
-            // This models the interruption immediately after receipt confirmation.
+            // Persist a real terminal or confirmed-prefix checkpoint, then
+            // release the operation guards without committing installed state.
+            // The recovery CLI must continue without replacing confirmed links.
             let (active, operation, outcomes, receipt_bytes) = {
                 let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
                 let _lease = acquire_package_lock(&lock, &package).unwrap();
@@ -1425,26 +1434,76 @@ mod tests {
                     user_sid_sha256: current_user_sid_sha256().unwrap(),
                     publication_root_id: targets[0].root_object_id().to_owned(),
                 };
-                let publication = publish_current_user_initial_shortcuts(
-                    &mut context,
-                    &release,
-                    identity,
-                    &targets,
-                    &receipts,
-                    |action, item| {
-                        create_signed_link(item.target, item.folder, action)
-                            .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))
-                    },
-                )
-                .await
-                .unwrap();
+                let bytes = if prefix_recovery {
+                    let folders: Vec<_> = actions
+                        .iter()
+                        .map(|action| pin_current_user_shortcut_folder(action.location()).unwrap())
+                        .collect();
+                    let intents = actions
+                        .iter()
+                        .zip(&folders)
+                        .map(|(action, folder)| ShortcutIntent {
+                            action_id: action.id().to_owned(),
+                            name: action.name().to_owned(),
+                            desktop: action.location() == WindowsShortcutLocation::Desktop,
+                            executable_relative_path: action.executable_relative_path().to_owned(),
+                            target_sha256: targets[0].evidence().sha256.clone(),
+                            folder_object_id: folder.object_id().to_owned(),
+                        })
+                        .collect();
+                    let mut plan = ShortcutCreationPlan::new(identity, intents).unwrap();
+                    context
+                        .checkpoint_shortcuts_required(plan.clone())
+                        .await
+                        .unwrap();
+                    plan.begin_next().unwrap();
+                    context
+                        .checkpoint_shortcuts_required(plan.clone())
+                        .await
+                        .unwrap();
+                    let link = create_signed_link(&targets[0], &folders[0], &actions[0]).unwrap();
+                    plan.confirm_next(ShortcutOutcome {
+                        object_id: link.object_id().to_owned(),
+                        sha256: link.observation().sha256.clone(),
+                        size_bytes: link.observation().size_bytes,
+                    })
+                    .unwrap();
+                    context.checkpoint_shortcuts_required(plan).await.unwrap();
+                    assert!(pin_current_user_shortcut(&actions[1]).unwrap().is_none());
+                    None
+                } else {
+                    let publication = publish_current_user_initial_shortcuts(
+                        &mut context,
+                        &release,
+                        identity,
+                        &targets,
+                        &receipts,
+                        |action, item| {
+                            create_signed_link(item.target, item.folder, action)
+                                .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    Some(fs::read(&publication.receipt_path).unwrap())
+                };
                 let entry = journal.get(&package).await.unwrap().unwrap();
                 let plan = entry.shortcut_plan.as_ref().unwrap();
-                assert!(plan.is_complete());
-                assert!(plan.receipt_sha256().is_some());
+                assert!(!plan.pending());
                 assert!(state.get(&package).await.unwrap().is_none());
-                let bytes = fs::read(&publication.receipt_path).unwrap();
-                plan.verify_receipt_bytes(&bytes).unwrap();
+                if let Some(bytes) = &bytes {
+                    assert!(plan.is_complete());
+                    assert!(plan.receipt_sha256().is_some());
+                    plan.verify_receipt_bytes(bytes).unwrap();
+                } else {
+                    assert_eq!(plan.outcomes().len(), 1);
+                    assert!(plan.receipt_sha256().is_none());
+                    assert!(
+                        !receipt_dir
+                            .join(format!("shortcut-{package}.json"))
+                            .exists()
+                    );
+                }
                 (active, entry.operation_id, plan.outcomes().to_vec(), bytes)
             };
             let cli = std::env::var_os("TURKUAZ_SCOPED_TEST_CLI").unwrap();
@@ -1471,10 +1530,12 @@ mod tests {
             );
             assert!(journal.get(&package).await.unwrap().is_none());
             assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
-            assert_eq!(
-                fs::read(receipt_dir.join(format!("shortcut-{package}.json"))).unwrap(),
-                receipt_bytes
-            );
+            let recovered_bytes =
+                fs::read(receipt_dir.join(format!("shortcut-{package}.json"))).unwrap();
+            if let Some(receipt_bytes) = receipt_bytes {
+                assert_eq!(recovered_bytes, receipt_bytes);
+            }
+            assert!(pin_current_user_shortcut(&actions[1]).unwrap().is_some());
             for (action, outcome) in actions.iter().zip(&outcomes) {
                 let link = pin_current_user_shortcut(action).unwrap().unwrap();
                 assert_eq!(link.object_id(), outcome.object_id);
@@ -1617,7 +1678,7 @@ mod tests {
                 None,
             )
             .unwrap();
-            let signed_current = if boundary == RemovalBoundary::MaintenanceSignedCli {
+            let signed_current = if signed_cli {
                 Some(prepare_signed_fixture_release(&root, &name, &package, "1.1.0").await)
             } else {
                 None
@@ -1631,7 +1692,7 @@ mod tests {
                     .as_ref()
                     .map_or_else(&source, |bundle| bundle.shortcut_source().unwrap())
             };
-            if boundary == RemovalBoundary::MaintenanceSignedCli {
+            if signed_cli {
                 let cli = std::env::var_os("TURKUAZ_SCOPED_TEST_CLI").unwrap();
                 let script = Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("../../scripts/windows-scoped-removal-fixture.ps1");
@@ -1674,7 +1735,7 @@ mod tests {
                 .unwrap();
             assert_eq!(update.owned_action_ids, check.owned_action_ids);
             assert_ne!(update.current_targets, update.desired_targets);
-            if boundary == RemovalBoundary::MaintenanceSignedCli {
+            if signed_cli {
                 // A locally consistent inventory must not authorize an
                 // active publication with bytes from a different release.
                 let wrong_stage = turkuaz_installer_package_engine::stage_full_package(
@@ -1700,6 +1761,7 @@ mod tests {
                 RemovalBoundary::Maintenance
                     | RemovalBoundary::MaintenanceTerminal
                     | RemovalBoundary::MaintenanceSignedCli
+                    | RemovalBoundary::MaintenanceSignedPrefix
             ) {
                 let entry = workflow
                     .prepare_shortcut_maintenance_candidate(
@@ -1887,7 +1949,7 @@ mod tests {
                         .await
                         .is_err()
                 );
-                if boundary == RemovalBoundary::MaintenanceSignedCli {
+                if signed_cli {
                     // Installation and maintenance consumed the same independently
                     // signed releases that the CLI must now verify again.
                     let sentinel = target.join("unmanaged.txt");
