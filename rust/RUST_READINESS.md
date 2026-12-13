@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.42
+Version: 1.2.43
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -673,6 +673,23 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - This models durable checkpoint interruption, not power loss.
   New fixtures are NOT RUN; CLI maintenance recovery and later
   receipt/activation boundaries remain open.
+
+### Compact customer-facing setup wizard
+
+- User-requested presentation-only change: local and signed setup
+  default window 740x560 logical points (previously 900x700 /
+  900x680). Shared spacing, 32-point actions, readable typography,
+  wrapped language/appearance rows and existing scroll/navigation.
+- Existing signed/unsigned security decisions, EULA, UAC, paths,
+  consent, language and theme behavior retained. Studio authoring
+  and independent uninstall UI not changed.
+- Local layout regression uses 740x560, 640x480, 560x420;
+  physical monitor placement tested at 125 percent. Render and
+  real Windows DPI acceptance remain pending for this candidate.
+- Prior 120 CI #49167201867 Linux SUCCESS; Windows Known Folders
+  8 PASS / 2 FAIL (fixture certificate provisioning and CLI missing
+  shell adapter). 123 Linux formatting FAIL. These unrelated
+  recovery acceptance blockers remain open; no release.
 
 ## Henuz acik kabul kapilari
 

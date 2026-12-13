@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/unsigned_local_gui.rs
 // Amac: Rust yerel standart kurulumunu cok asamali Windows sihirbazi ile sunmak
 // Modul - Rust GUI
-// Version: 0.5.11
+// Version: 0.5.12
 // Aciklama: Windows kaydini recycle sinirinda yeniden dogrulayan guvenli kurulum akisi
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -22,6 +22,7 @@ use turkuaz_installer_package_engine::{
 };
 
 use crate::{
+    setup_window_layout::{ACTION_HEIGHT, GAP_SM, GAP_XS, configure_compact_style},
     windows_elevation::{parse_resumed_arguments, request_elevated_setup},
     windows_install_scope::{
         InstallScope, current_process_is_elevated, default_install_directory, known_folder,
@@ -36,7 +37,7 @@ use windows::Win32::UI::Shell::FOLDERID_ProgramFiles;
 
 // Reserve the action row, separator and padding before egui has measured it.
 // Without this initial estimate, the first frame clips the navigation labels.
-const INITIAL_ACTION_PANEL_HEIGHT: f32 = 100.0;
+const INITIAL_ACTION_PANEL_HEIGHT: f32 = 64.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WizardStep {
@@ -653,7 +654,7 @@ impl LocalInstaller {
         let language = self.language;
         if let Some(settings) = self.wizard.page(self.step.page_id()) {
             ui.label(settings.description(self.language == WizardLanguage::English));
-            ui.add_space(12.0);
+            ui.add_space(GAP_SM);
         }
         match self.step {
             WizardStep::License => {
@@ -661,12 +662,12 @@ impl LocalInstaller {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("local-eula-scroll")
-                        .max_height(275.0)
+                        .max_height(210.0)
                         .show(ui, |ui| {
                             ui.add(egui::Label::new(self.wizard.license_text(english)).wrap());
                         });
                 });
-                ui.add_space(14.0);
+                ui.add_space(GAP_SM);
                 ui.checkbox(
                     &mut self.license_accepted,
                     self.language.text(
@@ -674,7 +675,7 @@ impl LocalInstaller {
                         "I accept the terms in the License Agreement.",
                     ),
                 );
-                ui.add_space(10.0);
+                ui.add_space(GAP_XS);
                 if !self.license_accepted {
                     ui.colored_label(
                         egui::Color32::from_rgb(173, 101, 37),
@@ -687,17 +688,17 @@ impl LocalInstaller {
             }
             WizardStep::Welcome => {
                 ui.heading(language.text("Turkuaz Standart Kurulum", "Turkuaz Standard Setup"));
-                ui.add_space(12.0);
+                ui.add_space(GAP_SM);
                 ui.label(format!(
                     "{} {}",
                     language.text("Kurulacak paket:", "Package to install:"),
                     self.package_label
                 ));
-                ui.add_space(8.0);
+                ui.add_space(GAP_XS);
                 ui.label(
                     language.text("Bu sihirbaz kurulum klasörünü ve Windows kısayol tercihlerini seçmenize yardımcı olur.", "This wizard lets you choose the destination and Windows shortcut options."),
                 );
-                ui.add_space(12.0);
+                ui.add_space(GAP_SM);
                 ui.colored_label(
                     egui::Color32::from_rgb(170, 95, 32),
                     language.text("Bu imzasız yerel paket yalnızca dosya bütünlüğünü denetler; yayıncı kimliğini doğrulamaz.", "This unsigned local package checks file integrity only; it cannot verify the publisher."),
@@ -712,17 +713,17 @@ impl LocalInstaller {
                     "Kurulum klasörünü seçin. Varsa eski klasör gözden geçirme ekranında ayrıca onaylanır.",
                     "Choose the destination. An existing folder requires separate approval on Review.",
                 ));
-                ui.add_space(14.0);
+                ui.add_space(GAP_SM);
                 ui.strong(language.text("Kurulum kapsamı", "Installation scope"));
-                ui.add_space(6.0);
+                ui.add_space(GAP_XS);
                 let mut selected = self.scope;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.radio_value(
                         &mut selected,
                         InstallScope::CurrentUser,
                         language.text("Yalnızca bu kullanıcı", "Only for this user"),
                     );
-                    ui.add_space(18.0);
+                    ui.add_space(GAP_SM);
                     ui.radio_value(
                         &mut selected,
                         InstallScope::AllUsers,
@@ -733,7 +734,7 @@ impl LocalInstaller {
                     );
                 });
                 self.select_scope(selected);
-                ui.add_space(8.0);
+                ui.add_space(GAP_XS);
                 if self.scope == InstallScope::AllUsers {
                     ui.colored_label(
                         egui::Color32::from_rgb(170, 95, 32),
@@ -745,12 +746,12 @@ impl LocalInstaller {
                         "Installation will be available only for the current user.",
                     ));
                 }
-                ui.add_space(16.0);
+                ui.add_space(GAP_SM);
                 ui.horizontal(|ui| {
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut self.target)
-                                .desired_width((ui.available_width() - 94.0).max(240.0)),
+                                .desired_width((ui.available_width() - 108.0).max(80.0)),
                         )
                         .changed()
                     {
@@ -775,7 +776,7 @@ impl LocalInstaller {
                     "An existing folder can be moved to the Recycle Bin only with your explicit approval; no overwrite.",
                 ));
                 if let Some(error) = &self.path_error {
-                    ui.add_space(10.0);
+                    ui.add_space(GAP_XS);
                     ui.colored_label(egui::Color32::RED, error);
                 }
             }
@@ -785,7 +786,7 @@ impl LocalInstaller {
                         "Başlat menüsünde uygulama ve '<Program Adı> Kaldır' kısayolları oluşturulur.",
                         "The Start menu includes the app shortcut and '<App Name> Kaldır' uninstall shortcut.",
                     ));
-                    ui.add_space(12.0);
+                    ui.add_space(GAP_SM);
                     ui.checkbox(
                         &mut self.desktop_shortcut,
                         language.text("Masaüstü kısayolu oluştur", "Create a Desktop shortcut"),
@@ -794,7 +795,7 @@ impl LocalInstaller {
                         "Bu seçenek varsayılan olarak işaretlidir; masaüstü kısayolu istemiyorsanız işareti kaldırın.",
                         "This option is selected by default; clear it if you do not want a Desktop shortcut.",
                     ));
-                    ui.add_space(8.0);
+                    ui.add_space(GAP_XS);
                     ui.small(language.text(
                         "Kısayollar yalnızca pakette tanımlı uygulama EXE'sine bağlanır.",
                         "Shortcuts are created only for the EXE declared in the package.",
@@ -807,7 +808,7 @@ impl LocalInstaller {
                     ui.label(
                         language.text("Bu pakette ana EXE tanımlı olmadığı için uygulama kısayolu oluşturulamaz.", "No main EXE is defined in the package, so application shortcuts are unavailable."),
                     );
-                    ui.add_space(10.0);
+                    ui.add_space(GAP_XS);
                     ui.small(language.text("Yeni paket oluştururken Studio / 02 Uygulama dosyaları bölümünden ana EXE seçebilirsiniz.", "Choose the main EXE in Studio / 02 Application files when building a new package."));
                 }
             }
@@ -816,10 +817,10 @@ impl LocalInstaller {
                     "Dosyalar henüz kurulmadı. Seçimlerinizi kontrol edin.",
                     "No files have been installed. Review your choices.",
                 ));
-                ui.add_space(12.0);
+                ui.add_space(GAP_SM);
                 egui::Grid::new("local_setup_review")
                     .num_columns(2)
-                    .spacing([14.0, 12.0])
+                    .spacing([12.0, GAP_SM])
                     .show(ui, |ui| {
                         ui.strong(language.text("Uygulama", "Application"));
                         ui.label(&self.package_label);
@@ -849,14 +850,14 @@ impl LocalInstaller {
                         });
                         ui.end_row();
                     });
-                ui.add_space(16.0);
+                ui.add_space(GAP_SM);
                 ui.small(language.text(
                     "Kurulumu başlat düğmesiyle onay verdiğinizde dosyalar hazırlanır.",
                     "Files will be prepared after you confirm with Install.",
                 ));
                 match inspect_destination(&self.target, &self.package_id) {
                     Ok((path, true)) => {
-                        ui.add_space(8.0);
+                        ui.add_space(GAP_XS);
                         ui.colored_label(
                             egui::Color32::from_rgb(190, 112, 39),
                             language.text(
@@ -890,7 +891,7 @@ impl LocalInstaller {
                     }
                 }
                 if let Some(error) = &self.path_error {
-                    ui.add_space(10.0);
+                    ui.add_space(GAP_XS);
                     ui.colored_label(egui::Color32::RED, error);
                 }
             }
@@ -899,7 +900,7 @@ impl LocalInstaller {
                     ui.spinner();
                     ui.strong(self.progress_label);
                 });
-                ui.add_space(12.0);
+                ui.add_space(GAP_SM);
                 ui.label(language.text("Kurulum aşamaları Rust paket motorundan alınan gerçek olaylara dayanır.", "Installation stages reflect actual operations performed by the Rust package engine."));
                 ui.small(language.text("Dosya bazlı yüzde ölçülmediği için yanıltıcı bir ilerleme yüzdesi gösterilmez.", "An estimated completion percentage is not shown because exact byte-level progress is unavailable."));
                 ui.small(
@@ -918,7 +919,7 @@ impl LocalInstaller {
                             } else {
                                 language.text("Kurulum tamamlandı", "Installation complete")
                             });
-                            ui.add_space(12.0);
+                            ui.add_space(GAP_SM);
                             ui.colored_label(
                                 if *warning {
                                     egui::Color32::from_rgb(170, 95, 32)
@@ -927,7 +928,7 @@ impl LocalInstaller {
                                 },
                                 message,
                             );
-                            ui.add_space(12.0);
+                            ui.add_space(GAP_SM);
                             ui.small(
                                 language.text("Bu imzasız paket için güvenli güncelleme/rollback desteği yoktur.", "Trusted updates and rollback are not available for this unsigned package."),
                             );
@@ -937,9 +938,9 @@ impl LocalInstaller {
                                 language
                                     .text("Kurulum tamamlanamadı", "Installation could not finish"),
                             );
-                            ui.add_space(12.0);
+                            ui.add_space(GAP_SM);
                             ui.colored_label(egui::Color32::RED, message);
-                            ui.add_space(12.0);
+                            ui.add_space(GAP_SM);
                             ui.label(language.text(
                                 "Kurulum konumunu değiştirip yeniden deneyebilirsiniz.",
                                 "Change the destination folder and try again.",
@@ -961,16 +962,17 @@ impl LocalInstaller {
         }
 
         egui::TopBottomPanel::top("local_setup_header").show(ctx, |ui| {
-            ui.add_space(12.0);
+            ui.add_space(GAP_SM);
             let title = self
                 .wizard
                 .page(self.step.page_id())
                 .map(|settings| settings.title(self.language == WizardLanguage::English))
                 .unwrap_or(self.step.heading(self.language));
-            ui.heading(egui::RichText::new(title).size(25.0).strong());
-            ui.label(egui::RichText::new(&self.package_label).size(15.0));
+            ui.heading(title);
             let before = self.language;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(&self.package_label);
+                ui.separator();
                 ui.label("Dil / Language");
                 egui::ComboBox::from_id_salt("native-wizard-language")
                     .selected_text(self.language.label())
@@ -986,17 +988,17 @@ impl LocalInstaller {
                             WizardLanguage::English.label(),
                         );
                     });
+                if let Some((index, total)) = self.step_counter() {
+                    ui.small(format!(
+                        "{} {index}/{total}",
+                        self.language.text("Hazırlık adımı", "Preparation step")
+                    ));
+                }
             });
             if self.language != before {
                 self.license_accepted = false;
             }
-            if let Some((index, total)) = self.step_counter() {
-                ui.small(format!(
-                    "{} {index}/{total}",
-                    self.language.text("Hazırlık adımı", "Preparation step")
-                ));
-            }
-            ui.add_space(10.0);
+            ui.add_space(GAP_XS);
             ui.separator();
         });
 
@@ -1004,13 +1006,13 @@ impl LocalInstaller {
             .default_height(INITIAL_ACTION_PANEL_HEIGHT);
         footer.show(ctx, |ui| {
             ui.separator();
-            ui.add_space(10.0);
+            ui.add_space(GAP_XS);
             // @dev-id TI-WIZARD-LAYOUT-001
             // @purpose Reserve only one action row and keep the page visible.
             // @reason with_layout inherits the full remaining height, making
             // the bottom panel consume the body and clip every page control.
             ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), 38.0),
+                egui::vec2(ui.available_width(), ACTION_HEIGHT),
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
                     if self.busy.is_some() {
@@ -1034,7 +1036,7 @@ impl LocalInstaller {
                                             .color(egui::Color32::WHITE),
                                     )
                                     .fill(primary)
-                                    .min_size(egui::vec2(110.0, 38.0)),
+                                    .min_size(egui::vec2(110.0, ACTION_HEIGHT)),
                                 )
                                 .clicked()
                             {
@@ -1042,7 +1044,7 @@ impl LocalInstaller {
                             }
                             if ui
                                 .add_sized(
-                                    [95.0, 38.0],
+                                    [95.0, ACTION_HEIGHT],
                                     egui::Button::new(language.text("İptal", "Cancel")),
                                 )
                                 .clicked()
@@ -1052,7 +1054,7 @@ impl LocalInstaller {
                             if self.previous_step().is_some()
                                 && ui
                                     .add_sized(
-                                        [95.0, 38.0],
+                                        [95.0, ACTION_HEIGHT],
                                         egui::Button::new(language.text("‹  Geri", "‹  Back")),
                                     )
                                     .clicked()
@@ -1063,7 +1065,7 @@ impl LocalInstaller {
                         WizardStep::Review => {
                             if ui
                                 .add_sized(
-                                    [175.0, 38.0],
+                                    [175.0, ACTION_HEIGHT],
                                     egui::Button::new(
                                         egui::RichText::new(
                                             language.text("Kurulumu başlat", "Install"),
@@ -1080,7 +1082,7 @@ impl LocalInstaller {
                             }
                             if ui
                                 .add_sized(
-                                    [95.0, 38.0],
+                                    [95.0, ACTION_HEIGHT],
                                     egui::Button::new(language.text("İptal", "Cancel")),
                                 )
                                 .clicked()
@@ -1089,7 +1091,7 @@ impl LocalInstaller {
                             }
                             if ui
                                 .add_sized(
-                                    [95.0, 38.0],
+                                    [95.0, ACTION_HEIGHT],
                                     egui::Button::new(language.text("‹  Geri", "‹  Back")),
                                 )
                                 .clicked()
@@ -1101,7 +1103,7 @@ impl LocalInstaller {
                         WizardStep::Finished => {
                             if ui
                                 .add_sized(
-                                    [105.0, 38.0],
+                                    [105.0, ACTION_HEIGHT],
                                     egui::Button::new(language.text("Kapat", "Close")),
                                 )
                                 .clicked()
@@ -1111,7 +1113,7 @@ impl LocalInstaller {
                             if self.status.as_ref().is_some_and(Result::is_err)
                                 && ui
                                     .add_sized(
-                                        [165.0, 38.0],
+                                        [165.0, ACTION_HEIGHT],
                                         egui::Button::new(
                                             language.text("Seçimleri düzenle", "Change settings"),
                                         ),
@@ -1126,7 +1128,7 @@ impl LocalInstaller {
                     }
                 },
             );
-            ui.add_space(10.0);
+            ui.add_space(GAP_XS);
         });
 
         // egui CentralPanel must come after all top/bottom panels.
@@ -1135,7 +1137,7 @@ impl LocalInstaller {
                 .id_salt(("local_setup_page", self.step.page_id()))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.add_space(22.0);
+                    ui.add_space(GAP_SM);
                     self.page(ui);
                 });
         });
@@ -1166,23 +1168,8 @@ fn configure_local_style(context: &egui::Context) {
             context.set_fonts(fonts);
         }
     }
+    configure_compact_style(context);
     context.all_styles_mut(|style| {
-        style
-            .text_styles
-            .insert(egui::TextStyle::Small, egui::FontId::proportional(14.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::proportional(17.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::proportional(16.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Heading, egui::FontId::proportional(26.0));
-        style.spacing.item_spacing = egui::vec2(12.0, 10.0);
-        style.spacing.button_padding = egui::vec2(14.0, 8.0);
-        style.spacing.interact_size = egui::vec2(40.0, 38.0);
-        style.spacing.window_margin = egui::Margin::same(18);
         style.visuals.selection.bg_fill = egui::Color32::from_rgb(6, 123, 134);
     });
 }
@@ -1299,7 +1286,7 @@ mod tests {
     #[test]
     fn destination_controls_remain_visible_beside_header_and_footer() {
         let default_size = crate::setup_window_layout::DEFAULT_INNER_SIZE;
-        for size in [default_size, [860.0, 550.0], [760.0, 490.0]] {
+        for size in [default_size, [640.0, 480.0], [560.0, 420.0]] {
             for dark in [false, true] {
                 for language in [WizardLanguage::Turkish, WizardLanguage::English] {
                     let ctx = egui::Context::default();

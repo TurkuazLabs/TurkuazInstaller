@@ -1,11 +1,47 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_window_layout.rs
 // Amac: Standart kurulum penceresini gorev cubugu disinda ortalamak
 // Modul - Rust Windows Adapter
-// Version: 0.1.0
-// Aciklama: Fiziksel pencere cercevesini monitorun calisma alanina sigdirir
+// Version: 0.1.1
+// Aciklama: Ortak compact wizard olculeri, stil ve monitor calisma alani
 // Bagimli Oldugu Katman: Presentation | Tool
 
-pub const DEFAULT_INNER_SIZE: [f32; 2] = [900.0, 700.0];
+// Logical points, not physical pixels. Keep native DPI scaling enabled.
+// Spacing derives from DevStandards v3.6.0 design/tokens/common.json.
+pub const DEFAULT_INNER_SIZE: [f32; 2] = [740.0, 560.0];
+#[cfg(all(windows, feature = "setup-gui"))]
+pub const MIN_SIGNED_INNER_SIZE: [f32; 2] = [560.0, 420.0];
+#[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
+pub const GAP_XS: f32 = 4.0;
+#[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
+pub const GAP_SM: f32 = 8.0;
+#[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
+pub const ACTION_HEIGHT: f32 = 32.0;
+
+/// Shared density only: preserve existing theme palette and font family.
+/// The native setup stays resizable and body content scrolls independently.
+#[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
+pub fn configure_compact_style(context: &eframe::egui::Context) {
+    use eframe::egui;
+
+    context.all_styles_mut(|style| {
+        style
+            .text_styles
+            .insert(egui::TextStyle::Small, egui::FontId::proportional(13.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(15.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Heading, egui::FontId::proportional(22.0));
+        style.spacing.item_spacing = egui::vec2(GAP_SM, GAP_XS);
+        style.spacing.button_padding = egui::vec2(12.0, GAP_XS);
+        style.spacing.interact_size = egui::vec2(40.0, ACTION_HEIGHT);
+        style.spacing.window_margin = egui::Margin::same(12);
+    });
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct Placement {
@@ -101,12 +137,24 @@ mod tests {
         assert_eq!(
             centered_placement([0, 0, 1920, 1040], outer),
             Some(Placement {
-                x: 502,
-                y: 150,
-                width: 916,
-                height: 739
+                x: 582,
+                y: 220,
+                width: 756,
+                height: 599
             })
         );
+    }
+
+    #[test]
+    fn default_wizard_fits_1366_by_768_at_125_percent() {
+        let outer = [
+            ((DEFAULT_INNER_SIZE[0] + 16.0) * 1.25) as i32,
+            ((DEFAULT_INNER_SIZE[1] + 39.0) * 1.25) as i32,
+        ];
+        let placement = centered_placement([0, 0, 1366, 728], outer).unwrap();
+        assert_eq!(placement.width, outer[0]);
+        // Height must clamp to the available work area, not hide the footer.
+        assert_eq!(placement.height, 728);
     }
 
     #[test]

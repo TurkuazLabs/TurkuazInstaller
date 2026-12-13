@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_gui.rs
 // Amac: Self-extracting Turkuaz setup icin Windows masaustu kurulum sihirbazini sunmak
 // Modul - Rust GUI Module
-// Version: 0.3.2
+// Version: 0.3.3
 // Aciklama: GUI'den install, update, repair, rollback ve onayli uninstall islemlerini yonetir
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -267,8 +267,8 @@ fn run_with_startup_notice(notice: Option<(bool, String)>) -> eframe::Result {
     );
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([900.0, 680.0])
-            .with_min_inner_size([740.0, 560.0])
+            .with_inner_size(crate::setup_window_layout::DEFAULT_INNER_SIZE)
+            .with_min_inner_size(crate::setup_window_layout::MIN_SIGNED_INNER_SIZE)
             .with_title(window_title.clone()),
         ..Default::default()
     };
@@ -302,6 +302,7 @@ fn run_with_startup_notice(notice: Option<(bool, String)>) -> eframe::Result {
             creation_context
                 .egui_ctx
                 .set_theme(app.appearance.preference());
+            crate::setup_window_layout::configure_compact_style(&creation_context.egui_ctx);
             apply_setup_palette(&creation_context.egui_ctx, &app.setup_theme);
             if let Some((succeeded, message)) = notice {
                 if !app.recovery_blocked {
@@ -334,9 +335,9 @@ impl eframe::App for SetupApp {
         egui::TopBottomPanel::bottom("setup_navigation_footer")
             .resizable(false)
             .show(context, |ui| {
-                ui.add_space(8.0);
+                ui.add_space(crate::setup_window_layout::GAP_XS);
                 ui.separator();
-                ui.add_space(6.0);
+                ui.add_space(crate::setup_window_layout::GAP_XS);
 
                 ui.horizontal(|ui| {
                     if is_working {
@@ -386,48 +387,41 @@ impl eframe::App for SetupApp {
 
         egui::CentralPanel::default().show(context, |ui| {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     egui::RichText::new("T")
-                        .size(28.0)
+                        .size(24.0)
                         .strong()
                         .color(egui_color(self.setup_theme.palette(context.style().visuals.dark_mode).accent)),
                 );
-                ui.vertical(|ui| {
-                    ui.heading(self.setup_theme.brand_name());
-                    ui.label(self.setup_theme.subtitle());
-                });
-                ui.with_layout(
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        let previous_appearance = self.appearance;
-                        egui::ComboBox::from_id_salt("setup-appearance")
-                            .selected_text(self.appearance.label())
-                            .width(94.0)
-                            .show_ui(ui, |ui| {
-                                for appearance in AppearancePreference::ALL {
-                                    ui.selectable_value(
-                                        &mut self.appearance,
-                                        appearance,
-                                        appearance.label(),
-                                    );
-                                }
-                            });
-                        appearance_changed = previous_appearance != self.appearance;
-                        ui.label("Görünüm");
-                        ui.separator();
-                        ui.label(if self.install_source == InstallSource::Online {
-                            "Çevrimiçi kurulum"
-                        } else {
-                            "Tam Kurulum"
-                        });
-                    },
-                );
+                ui.heading(self.setup_theme.brand_name());
+                ui.label(self.setup_theme.subtitle());
             });
-
-            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(if self.install_source == InstallSource::Online {
+                    "Çevrimiçi kurulum"
+                } else {
+                    "Tam Kurulum"
+                });
+                ui.separator();
+                ui.label("Görünüm");
+                let previous_appearance = self.appearance;
+                egui::ComboBox::from_id_salt("setup-appearance")
+                    .selected_text(self.appearance.label())
+                    .width(94.0)
+                    .show_ui(ui, |ui| {
+                        for appearance in AppearancePreference::ALL {
+                            ui.selectable_value(
+                                &mut self.appearance,
+                                appearance,
+                                appearance.label(),
+                            );
+                        }
+                    });
+                appearance_changed = previous_appearance != self.appearance;
+            });
             ui.separator();
-            ui.add_space(8.0);
+            ui.add_space(crate::setup_window_layout::GAP_XS);
 
             const STEPS: [&str; 4] = ["İşlem", "Paket ve doğrulama", "Konumlar", "Son kontrol"];
             ui.horizontal_wrapped(|ui| {
