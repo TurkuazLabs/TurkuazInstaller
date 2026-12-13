@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/unsigned_local_gui.rs
 // Amac: Rust yerel standart kurulumunu cok asamali Windows sihirbazi ile sunmak
 // Modul - Rust GUI
-// Version: 0.5.13
+// Version: 0.5.14
 // Aciklama: Windows kaydini recycle sinirinda yeniden dogrulayan guvenli kurulum akisi
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -22,9 +22,9 @@ use turkuaz_installer_package_engine::{
 };
 
 use crate::{
+    setup_appearance::{self, Appearance},
     setup_window_layout::{
-        ACTION_HEIGHT, GAP_SM, GAP_XS, LOCAL_PRIMARY, configure_compact_style, primary_action,
-        step_track,
+        ACTION_HEIGHT, GAP_SM, GAP_XS, configure_compact_style, primary_action, step_track,
     },
     windows_elevation::{parse_resumed_arguments, request_elevated_setup},
     windows_install_scope::{
@@ -211,6 +211,7 @@ struct LocalInstaller {
     current_user_root: PathBuf,
     scope: InstallScope,
     language: WizardLanguage,
+    appearance: Appearance,
     wizard: WizardConfig,
     license_accepted: bool,
     recycle_approved: bool,
@@ -270,6 +271,7 @@ impl LocalInstaller {
             current_user_root,
             scope: InstallScope::CurrentUser,
             language: WizardLanguage::default(),
+            appearance: Appearance::default(),
             wizard,
             license_accepted: false,
             recycle_approved: false,
@@ -681,7 +683,7 @@ impl LocalInstaller {
                 ui.add_space(GAP_XS);
                 if !self.license_accepted {
                     ui.colored_label(
-                        egui::Color32::from_rgb(173, 101, 37),
+                        setup_appearance::warning(ui),
                         self.language.text(
                             "Devam etmek için lisans koşullarını kabul etmelisiniz.",
                             "Accept the license terms to enable Next.",
@@ -702,7 +704,7 @@ impl LocalInstaller {
                 );
                 ui.add_space(GAP_SM);
                 ui.colored_label(
-                    egui::Color32::from_rgb(170, 95, 32),
+                    setup_appearance::warning(ui),
                     language.text("Bu imzasız yerel paket yalnızca dosya bütünlüğünü denetler; yayıncı kimliğini doğrulamaz.", "This unsigned local package checks file integrity only; it cannot verify the publisher."),
                 );
                 ui.small(language.text(
@@ -739,7 +741,7 @@ impl LocalInstaller {
                 ui.add_space(GAP_XS);
                 if self.scope == InstallScope::AllUsers {
                     ui.colored_label(
-                        egui::Color32::from_rgb(170, 95, 32),
+                        setup_appearance::warning(ui),
                         language.text("Tüm kullanıcılar kurulumu başlatılırken Windows yönetici onayı isteyecektir.", "Windows will request administrator consent before an all-users installation begins."),
                     );
                 } else {
@@ -779,7 +781,7 @@ impl LocalInstaller {
                 ));
                 if let Some(error) = &self.path_error {
                     ui.add_space(GAP_XS);
-                    ui.colored_label(egui::Color32::RED, error);
+                    ui.colored_label(setup_appearance::error(ui), error);
                 }
             }
             WizardStep::Shortcuts => {
@@ -861,7 +863,7 @@ impl LocalInstaller {
                     Ok((path, true)) => {
                         ui.add_space(GAP_XS);
                         ui.colored_label(
-                            egui::Color32::from_rgb(190, 112, 39),
+                            setup_appearance::warning(ui),
                             language.text(
                                 "DİKKAT: Bu klasör zaten var. İçindeki tüm dosyalar ve kullanıcı verileri birlikte Geri Dönüşüm Kutusu'na taşınacak.",
                                 "WARNING: This folder exists. All its files, including user data, will be moved together to the Recycle Bin.",
@@ -889,12 +891,12 @@ impl LocalInstaller {
                     }
                     Err(error) => {
                         self.recycle_approved = false;
-                        ui.colored_label(egui::Color32::RED, error);
+                        ui.colored_label(setup_appearance::error(ui), error);
                     }
                 }
                 if let Some(error) = &self.path_error {
                     ui.add_space(GAP_XS);
-                    ui.colored_label(egui::Color32::RED, error);
+                    ui.colored_label(setup_appearance::error(ui), error);
                 }
             }
             WizardStep::Installing => {
@@ -924,9 +926,9 @@ impl LocalInstaller {
                             ui.add_space(GAP_SM);
                             ui.colored_label(
                                 if *warning {
-                                    egui::Color32::from_rgb(170, 95, 32)
+                                    setup_appearance::warning(ui)
                                 } else {
-                                    egui::Color32::DARK_GREEN
+                                    setup_appearance::success(ui)
                                 },
                                 message,
                             );
@@ -941,7 +943,7 @@ impl LocalInstaller {
                                     .text("Kurulum tamamlanamadı", "Installation could not finish"),
                             );
                             ui.add_space(GAP_SM);
-                            ui.colored_label(egui::Color32::RED, message);
+                            ui.colored_label(setup_appearance::error(ui), message);
                             ui.add_space(GAP_SM);
                             ui.label(language.text(
                                 "Kurulum konumunu değiştirip yeniden deneyebilirsiniz.",
@@ -959,6 +961,7 @@ impl LocalInstaller {
     fn show(&mut self, ctx: &egui::Context) {
         let language = self.language;
         self.poll(ctx);
+        setup_appearance::apply(ctx, self.appearance, None);
         if self.busy.is_some() && ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
@@ -993,6 +996,8 @@ impl LocalInstaller {
                             WizardLanguage::English.label(),
                         );
                     });
+                ui.label(language.text("Görünüm", "Appearance"));
+                setup_appearance::choose(ui, &mut self.appearance, language == WizardLanguage::English);
                 if let Some((index, total)) = self.step_counter() {
                     ui.small(format!(
                         "{} {index}/{total}",
@@ -1004,7 +1009,7 @@ impl LocalInstaller {
                 self.license_accepted = false;
             }
             if let Some((index, total)) = self.step_counter() {
-                step_track(ui, index, total, LOCAL_PRIMARY);
+                step_track(ui, index, total, setup_appearance::primary(ui));
             }
             ui.add_space(GAP_XS);
             ui.separator();
@@ -1040,7 +1045,7 @@ impl LocalInstaller {
                                     self.step != WizardStep::License || self.license_accepted,
                                     primary_action(
                                         language.text("İleri  ›", "Next  ›"),
-                                        LOCAL_PRIMARY,
+                                        setup_appearance::primary(ui),
                                         110.0,
                                     ),
                                 )
@@ -1074,7 +1079,7 @@ impl LocalInstaller {
                                     [175.0, ACTION_HEIGHT],
                                     primary_action(
                                         language.text("Kurulumu başlat", "Install"),
-                                        LOCAL_PRIMARY,
+                                        setup_appearance::primary(ui),
                                         175.0,
                                     ),
                                 )
@@ -1173,9 +1178,7 @@ fn configure_local_style(context: &egui::Context) {
         }
     }
     configure_compact_style(context);
-    context.all_styles_mut(|style| {
-        style.visuals.selection.bg_fill = LOCAL_PRIMARY;
-    });
+
 }
 
 /// @dev-id BRK-UAC-002
@@ -1258,6 +1261,7 @@ mod tests {
             current_user_root: user.clone(),
             scope: InstallScope::CurrentUser,
             language: WizardLanguage::Turkish,
+            appearance: Appearance::default(),
             wizard: WizardConfig::default(),
             license_accepted: false,
             recycle_approved: true,
@@ -1302,6 +1306,7 @@ mod tests {
                     });
                     let mut app = layout_fixture();
                     app.language = language;
+                    app.appearance = if dark { Appearance::Dark } else { Appearance::Light };
                     app.path_error = None;
                     let input = egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
@@ -1470,6 +1475,7 @@ mod tests {
             current_user_root: user.clone(),
             scope: InstallScope::CurrentUser,
             language: WizardLanguage::Turkish,
+            appearance: Appearance::default(),
             wizard: WizardConfig::default(),
             license_accepted: false,
             recycle_approved: true,

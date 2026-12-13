@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.44
+Version: 1.2.45
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -704,6 +704,25 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   engine change. 124 compact candidate CI pending; new appearance
   not yet visually accepted on Windows. Earlier recovery failures
   remain tracked separately.
+
+### DevStandards v3.6.0 wizard color adoption
+
+- Source verified at 95f9ea8361a83fe71d93b470db725437115c9476;
+  BURAK-THEME-001 and BURAK-DESIGN-001, three central 14-role
+  palettes copied into one typed presentation adapter.
+- Customer-facing local/signed wizard exposes light, dark, Turkuaz
+  and automatic time/system modes. Default time 07:00-19:00 uses
+  Win32 local clock with periodic re-evaluation; manual mode is fixed.
+  System unavailable fallback is indicated. Existing signed authored
+  colors retained in light/dark; explicit Turkuaz selects standard.
+- Common surfaces, foreground, primary, focus, warning/error/success
+  and selection replace previous page-specific hardcoded colors.
+  Unit tests cover standard opaque contrast pairs and time boundaries.
+- This is staged adoption, not full BURAK-THEME-001 acceptance:
+  persistence, configurable transition times/reset, native high
+  contrast integration, Studio/uninstaller migration and actual
+  Windows render/keyboard/DPI verification remain open. CI pending.
+  Earlier unrelated recovery/formatting failures remain open.
 
 ## Henuz acik kabul kapilari
 

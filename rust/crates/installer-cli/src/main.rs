@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.58
+// Version: 0.2.59
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -70,6 +70,12 @@ mod unsigned_local_gui;
     all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui"))
 ))]
 mod setup_window_layout;
+
+#[cfg(any(
+    test,
+    all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui"))
+))]
+mod setup_appearance;
 
 #[cfg(all(windows, feature = "setup-authoring-gui"))]
 mod windows_elevation;

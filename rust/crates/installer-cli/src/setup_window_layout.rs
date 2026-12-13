@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_window_layout.rs
 // Amac: Standart kurulum penceresini gorev cubugu disinda ortalamak
 // Modul - Rust Windows Adapter
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Ortak compact wizard olculeri, stil ve monitor calisma alani
 // Bagimli Oldugu Katman: Presentation | Tool
 
@@ -50,11 +50,6 @@ pub fn configure_compact_style(context: &eframe::egui::Context) {
         style.visuals.widgets.open.corner_radius = radius;
     });
 }
-
-// Primary/on-primary reference from DevStandards v3.6.0 turkuaz.json.
-#[cfg(all(windows, feature = "setup-authoring-gui"))]
-pub const LOCAL_PRIMARY: eframe::egui::Color32 =
-    eframe::egui::Color32::from_rgb(15, 118, 110);
 
 /// Use the configured palette, choosing a contrasting foreground.
 #[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
