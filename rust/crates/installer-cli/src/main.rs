@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.53
+// Version: 0.2.54
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -1272,6 +1272,9 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
         .is_some_and(|argument| matches!(argument.as_str(), "--help" | "-h"))
     {
         println!("Usage: turkuaz-installer recover --package-id ID --target DIR --data-root DIR");
+        println!(
+            "Scoped checkpoint: --resume-scoped YES --operation-id UUID --current-bundle FILE --current-trust-store POLICY --previous-bundle FILE --previous-trust-store POLICY --receipt-folder DIR"
+        );
         return Ok(());
     }
 
@@ -1296,12 +1299,20 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
         }
     }
     let allowed = ["package-id", "target", "data-root"];
-    if values.keys().any(|key| !allowed.contains(&key.as_str())) {
+    if values.keys().any(|key| {
+        !allowed.contains(&key.as_str())
+            && !scoped_removal::SOURCE_OPTIONS.contains(&key.as_str())
+            && key != scoped_removal::RESUME_OPTION
+            && key != scoped_removal::OPERATION_OPTION
+    }) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "An unknown recover option was provided.",
         )
         .into());
+    }
+    if let Some(mode) = scoped_removal::recover_mode(&values)? {
+        return scoped_removal::run(&values, mode).await;
     }
 
     let package_id = PackageId::parse(required(&values, "package-id")?)?;
@@ -1660,6 +1671,7 @@ async fn uninstall_command() -> Result<(), Box<dyn Error>> {
         println!(
             "Read-only scoped preview: --preview-scoped YES --current-bundle FILE --current-trust-store POLICY --previous-bundle FILE --previous-trust-store POLICY --receipt-folder DIR"
         );
+        println!("Reserve without deletion: --reserve-scoped YES --confirm-uninstall YES and the same five source options.");
         return Ok(());
     }
     let mut values = HashMap::new();
@@ -1687,6 +1699,7 @@ async fn uninstall_command() -> Result<(), Box<dyn Error>> {
         !allowed.contains(&key.as_str())
             && !scoped_removal::SOURCE_OPTIONS.contains(&key.as_str())
             && key != scoped_removal::PREVIEW_OPTION
+            && key != scoped_removal::RESERVE_OPTION
     }) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1694,8 +1707,8 @@ async fn uninstall_command() -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
-    if scoped_removal::preview_requested(&values)? {
-        return scoped_removal::preview(&values).await;
+    if let Some(mode) = scoped_removal::uninstall_mode(&values)? {
+        return scoped_removal::run(&values, mode).await;
     }
     if required(&values, "confirm-uninstall")? != "YES" {
         return Err(io::Error::new(

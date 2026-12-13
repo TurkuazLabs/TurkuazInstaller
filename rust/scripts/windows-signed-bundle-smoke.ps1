@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.18
+# Version: 0.3.19
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -606,6 +606,32 @@ fn main() {
         $beforeAudit -cne (Get-ManagedStateFingerprint) -or
         @(Get-ChildItem -LiteralPath $script:DataRoot -Directory -Force -Filter '.setup-bundle-*').Count -ne 0) {
         throw 'Reversed release pair changed managed state or left an extraction directory.'
+    }
+    $reserveArgs = @(
+        'uninstall', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--reserve-scoped', 'YES', '--receipt-folder', $script:WorkDirectory,
+        '--current-trust-store', $script:TrustStorePath,
+        '--previous-trust-store', $script:TrustStorePath,
+        '--current-bundle', $versionTwo.Bundle, '--previous-bundle', $versionOne.Bundle
+    )
+    $missingConfirmation = Invoke-InstallerExpectFailure -Step 'reject scoped reservation without confirmation' -Arguments $reserveArgs
+    if (!$missingConfirmation.Contains('Scoped reservation requires')) {
+        throw 'Unconfirmed scoped reservation was not rejected.'
+    }
+    $resumeArgs = @(
+        'recover', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--resume-scoped', 'YES', '--receipt-folder', $script:WorkDirectory,
+        '--current-trust-store', $script:TrustStorePath,
+        '--previous-trust-store', $script:TrustStorePath,
+        '--current-bundle', $versionTwo.Bundle, '--previous-bundle', $versionOne.Bundle,
+        '--operation-id', '00000000-0000-0000-0000-000000000001'
+    )
+    $missingJournal = Invoke-InstallerExpectFailure -Step 'reject scoped recovery without reservation' -Arguments $resumeArgs
+    if (!$missingJournal.Contains('Reserved scoped removal journal is missing') -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint)) {
+        throw 'Missing scoped reservation did not fail closed.'
     }
     $audit = Invoke-Installer -Step 'audit intact inactive publication' -Arguments $auditArgs
     if (!$audit.Contains('Inactive publication matches local inventory') -or

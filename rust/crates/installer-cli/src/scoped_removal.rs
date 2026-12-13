@@ -1,8 +1,8 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/scoped_removal.rs
 // Amac: Iki bagimsiz imzali kaynagi kanonik uninstall preflight'ina baglamak
 // Modul - Rust Application
-// Version: 0.1.0
-// Aciklama: Tam kaynak grubu, surum sirasi ve salt okunur removal plan dogrulamasi
+// Version: 0.1.1
+// Aciklama: Tam kaynak grubu, rezervasyon ve tek checkpoint recovery dispatch
 // Bagimli Oldugu Katman: Application | Security | Service
 
 use std::{collections::HashMap, error::Error, io};
@@ -15,6 +15,67 @@ pub(super) const SOURCE_OPTIONS: [&str; 5] = [
     "receipt-folder",
 ];
 pub(super) const PREVIEW_OPTION: &str = "preview-scoped";
+pub(super) const RESERVE_OPTION: &str = "reserve-scoped";
+pub(super) const RESUME_OPTION: &str = "resume-scoped";
+pub(super) const OPERATION_OPTION: &str = "operation-id";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Preview,
+    Reserve,
+    Resume,
+}
+
+fn complete_sources(values: &HashMap<String, String>) -> bool {
+    SOURCE_OPTIONS.iter().all(|key| {
+        values
+            .get(*key)
+            .is_some_and(|value| !value.trim().is_empty())
+    })
+}
+
+fn invalid_options(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+pub(super) fn uninstall_mode(
+    values: &HashMap<String, String>,
+) -> Result<Option<Mode>, io::Error> {
+    if values.contains_key(RESERVE_OPTION) {
+        if values.get(RESERVE_OPTION).map(String::as_str) != Some("YES")
+            || values.get("confirm-uninstall").map(String::as_str) != Some("YES")
+            || values.contains_key(PREVIEW_OPTION)
+            || !complete_sources(values)
+        {
+            return Err(invalid_options(
+                "Scoped reservation requires --reserve-scoped YES, --confirm-uninstall YES and all five source options.",
+            ));
+        }
+        return Ok(Some(Mode::Reserve));
+    }
+    Ok(preview_requested(values)?.then_some(Mode::Preview))
+}
+
+pub(super) fn recover_mode(values: &HashMap<String, String>) -> Result<Option<Mode>, io::Error> {
+    let any_source = SOURCE_OPTIONS.iter().any(|key| values.contains_key(*key));
+    if !any_source
+        && !values.contains_key(RESUME_OPTION)
+        && !values.contains_key(OPERATION_OPTION)
+    {
+        return Ok(None);
+    }
+    if values.get(RESUME_OPTION).map(String::as_str) != Some("YES")
+        || !complete_sources(values)
+        || !values
+            .get(OPERATION_OPTION)
+            .is_some_and(|value| !value.trim().is_empty())
+    {
+        return Err(invalid_options(
+            "Scoped recovery requires --resume-scoped YES, --operation-id and all five source options.",
+        ));
+    }
+    Ok(Some(Mode::Resume))
+}
 
 /// @dev-id TIZ-SCOPED-CLI-010
 /// Partial or unexpected scoped options must never fall through to legacy uninstall.
@@ -24,11 +85,7 @@ pub(super) fn preview_requested(values: &HashMap<String, String>) -> Result<bool
     if !any_source && preview.is_none() {
         return Ok(false);
     }
-    if preview != Some("YES")
-        || SOURCE_OPTIONS
-            .iter()
-            .any(|key| !values.get(*key).is_some_and(|value| !value.trim().is_empty()))
-    {
+    if preview != Some("YES") || !complete_sources(values) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Scoped preview requires --preview-scoped YES and all five source options.",
@@ -38,7 +95,10 @@ pub(super) fn preview_requested(values: &HashMap<String, String>) -> Result<bool
 }
 
 #[cfg(windows)]
-pub(super) async fn preview(values: &HashMap<String, String>) -> Result<(), Box<dyn Error>> {
+pub(super) async fn run(
+    values: &HashMap<String, String>,
+    mode: Mode,
+) -> Result<(), Box<dyn Error>> {
     use std::path::Path;
 
     use turkuaz_installer_deployment_activation::{
@@ -63,6 +123,29 @@ pub(super) async fn preview(values: &HashMap<String, String>) -> Result<(), Box<
     let target = absolute_path(Path::new(required(values, "target")?.trim()))?;
     let data_root = absolute_path(Path::new(required(values, "data-root")?))?;
     let receipt_path = absolute_path(Path::new(required(values, "receipt-folder")?))?;
+    let journal = JsonOperationJournalRepository::new(JsonOperationJournalRepositoryOptions::new(
+        data_root.join("journal"),
+    )?);
+    // This unlocked read is a routing hint only. The service reacquires the
+    // package lock and validates the exact operation before every mutation.
+    let operation_id = if mode == Mode::Resume {
+        let expected = required(values, OPERATION_OPTION)?;
+        let entry = journal.get(&package).await?.ok_or_else(|| {
+            invalid_options("Reserved scoped removal journal is missing.")
+        })?;
+        if entry.operation_id.to_string() != expected
+            || entry.target_path != target.to_string_lossy().as_ref()
+            || !entry
+                .shortcut_removal_plan
+                .as_ref()
+                .is_some_and(|plan| plan.publication_scope().is_some())
+        {
+            return Err(invalid_options("Reserved scoped removal identity mismatch.").into());
+        }
+        Some(entry.operation_id)
+    } else {
+        None
+    };
     let current = verified_bundle::load(
         absolute_path(Path::new(required(values, "current-bundle")?))?,
         &absolute_path(Path::new(required(values, "current-trust-store")?))?,
@@ -97,9 +180,7 @@ pub(super) async fn preview(values: &HashMap<String, String>) -> Result<(), Box<
     let receipt_folder = pin_shortcut_folder(&receipt_path)?;
     let workflow = InstallWorkflow::new(InstallWorkflowOptions::new(
         FileOperationLockOptions::new(data_root.join("locks"))?,
-        Some(JsonOperationJournalRepository::new(
-            JsonOperationJournalRepositoryOptions::new(data_root.join("journal"))?,
-        )),
+        Some(journal),
         JsonInstallStateRepository::new(JsonInstallStateRepositoryOptions::new(
             data_root.join("state"),
         )?),
@@ -109,34 +190,71 @@ pub(super) async fn preview(values: &HashMap<String, String>) -> Result<(), Box<
         data_root.join("staging"),
     )?);
     let target_path = target.to_string_lossy();
-    let plan = workflow
-        .preflight_updated_shortcut_removal_candidate(UpdatedShortcutRemovalRequest {
-            current_release: &current.release,
-            previous_release: &previous.release,
-            current_artifact: current.artifact,
-            previous_artifact: previous.artifact,
-            current_source,
-            previous_source,
-            target_path: &target_path,
-            limits: PackageExtractionLimits::default(),
-            receipt_folder: &receipt_folder,
-        })
-        .await?;
-    println!(
-        "Scoped removal preview: current={} previous={} shortcuts={}",
-        current.release.version(),
-        previous.release.version(),
-        plan.items().len()
-    );
-    println!("Preview only; no removal journal or deletion was created.");
+    let request = UpdatedShortcutRemovalRequest {
+        current_release: &current.release,
+        previous_release: &previous.release,
+        current_artifact: current.artifact,
+        previous_artifact: previous.artifact,
+        current_source,
+        previous_source,
+        target_path: &target_path,
+        limits: PackageExtractionLimits::default(),
+        receipt_folder: &receipt_folder,
+    };
+    match mode {
+        Mode::Preview => {
+            let plan = workflow
+                .preflight_updated_shortcut_removal_candidate(request)
+                .await?;
+            println!(
+                "Scoped removal preview: current={} previous={} shortcuts={}",
+                current.release.version(),
+                previous.release.version(),
+                plan.items().len()
+            );
+            println!("Preview only; no removal journal or deletion was created.");
+        }
+        Mode::Reserve => {
+            let entry = workflow
+                .reserve_updated_shortcut_removal_candidate(request)
+                .await?;
+            println!("Scoped removal reserved: operation={}", entry.operation_id);
+            println!("No deletion performed; explicit scoped recovery is required.");
+        }
+        Mode::Resume => {
+            let operation_id = operation_id
+                .ok_or_else(|| invalid_options("Reserved scoped removal identity missing."))?;
+            let entry = workflow
+                .advance_reserved_updated_shortcut_removal(request, operation_id)
+                .await?;
+            let plan = entry
+                .shortcut_removal_plan
+                .as_ref()
+                .ok_or_else(|| invalid_options("Scoped removal checkpoint missing."))?;
+            if plan.is_complete() {
+                println!("Scoped removal complete: operation={operation_id}");
+            } else {
+                println!(
+                    "Scoped removal checkpoint: operation={operation_id}; steps={}/{}; payload={}; cleanup={}",
+                    plan.confirmed_steps(),
+                    plan.items().len() + 4,
+                    plan.scoped_payload_confirmed(),
+                    plan.scoped_cleanup_confirmed()
+                );
+            }
+        }
+    }
     Ok(())
 }
 
 #[cfg(not(windows))]
-pub(super) async fn preview(_values: &HashMap<String, String>) -> Result<(), Box<dyn Error>> {
+pub(super) async fn run(
+    _values: &HashMap<String, String>,
+    _mode: Mode,
+) -> Result<(), Box<dyn Error>> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "Scoped shortcut removal preview is supported only on Windows.",
+        "Scoped shortcut removal is supported only on Windows.",
     )
     .into())
 }
@@ -144,6 +262,31 @@ pub(super) async fn preview(_values: &HashMap<String, String>) -> Result<(), Box
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_reservation_and_recovery_require_explicit_complete_options() {
+        let mut values = HashMap::new();
+        assert_eq!(uninstall_mode(&values).unwrap(), None);
+        assert_eq!(recover_mode(&values).unwrap(), None);
+        values.insert(RESERVE_OPTION.to_owned(), "YES".to_owned());
+        for key in SOURCE_OPTIONS {
+            values.insert(key.to_owned(), "source".to_owned());
+        }
+        assert!(uninstall_mode(&values).is_err());
+        values.insert("confirm-uninstall".to_owned(), "YES".to_owned());
+        assert_eq!(uninstall_mode(&values).unwrap(), Some(Mode::Reserve));
+        values.insert(PREVIEW_OPTION.to_owned(), "YES".to_owned());
+        assert!(uninstall_mode(&values).is_err());
+        values.remove(PREVIEW_OPTION);
+        values.remove(RESERVE_OPTION);
+        assert!(recover_mode(&values).is_err());
+        values.insert(RESUME_OPTION.to_owned(), "YES".to_owned());
+        assert!(recover_mode(&values).is_err());
+        values.insert(OPERATION_OPTION.to_owned(), "operation".to_owned());
+        assert_eq!(recover_mode(&values).unwrap(), Some(Mode::Resume));
+        values.remove(SOURCE_OPTIONS[0]);
+        assert!(recover_mode(&values).is_err());
+    }
 
     #[test]
     fn scoped_preview_options_never_fall_back_to_legacy_uninstall() {
