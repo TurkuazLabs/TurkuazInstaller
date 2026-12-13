@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.67
+// Version: 0.1.68
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1993,10 +1993,9 @@ mod tests {
                             entry.operation_id,
                             |action, item| {
                                 published.push(action.id().to_owned());
-                                create_signed_link(item.target, item.folder, action)
-                                    .map_err(|error| {
-                                        ShortcutReceiptError::Io(io::Error::other(error))
-                                    })
+                                create_signed_link(item.target, item.folder, action).map_err(
+                                    |error| ShortcutReceiptError::Io(io::Error::other(error)),
+                                )
                             },
                         )
                         .await
@@ -2026,10 +2025,9 @@ mod tests {
                             source(),
                             next_source(),
                             |action, item| {
-                                create_signed_link(item.target, item.folder, action)
-                                    .map_err(|error| {
-                                        ShortcutReceiptError::Io(io::Error::other(error))
-                                    })
+                                create_signed_link(item.target, item.folder, action).map_err(
+                                    |error| ShortcutReceiptError::Io(io::Error::other(error)),
+                                )
                             },
                         )
                         .await

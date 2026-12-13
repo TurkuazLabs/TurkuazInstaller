@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin sirali islem kontrati
 // Modul - Rust Repository Contract
-// Version: 0.1.8
+// Version: 0.1.9
 // Aciklama: Eski sahiplik, yeni release, payload ve sonuc kanitlarini baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -153,7 +153,9 @@ impl ShortcutMaintenancePlan {
             || self.new_receipt_sha256.is_some()
             || index >= self.desired_actions.len()
         {
-            return Err(invalid("maintenance link recovery boundary is not confirmed"));
+            return Err(invalid(
+                "maintenance link recovery boundary is not confirmed",
+            ));
         }
         let removal = 1 + index * 2;
         Ok(if self.confirmed_steps <= removal {
@@ -483,7 +485,8 @@ pub(super) mod tests {
             plan.confirmed_link_state(0).unwrap(),
             MaintenanceLinkState::Replacement
         );
-        plan.begin_receipt_replacement(b"replacement receipt").unwrap();
+        plan.begin_receipt_replacement(b"replacement receipt")
+            .unwrap();
         assert!(plan.confirmed_link_state(0).is_err());
     }
 

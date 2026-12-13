@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.45
+Version: 1.2.46
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -723,6 +723,23 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   contrast integration, Studio/uninstaller migration and actual
   Windows render/keyboard/DPI verification remain open. CI pending.
   Earlier unrelated recovery/formatting failures remain open.
+
+### Persistent setup appearance preferences
+
+- Shared signed/local wizard preference stored as one bounded versioned
+  HKCU registry value, separate from installation registration/state.
+  Stable selection auto/light/dark/turkuaz and method time/system.
+- Theme settings expose minute-resolution times, midnight wrapping
+  and appearance-only reset. Equal times are rejected, invalid stored
+  values fall back to auto/time 07:00-19:00. Failed save retains old
+  preference. No change to package or install consent.
+- Added schedule, manual override, serialization and invalid input
+  tests. Native registry and GUI acceptance remain NOT RUN.
+- Earlier exact rustfmt diagnostics corrected in three recovery
+  files and shared layout. 126 CI #49169792385 pending; previous
+  Windows recovery failures not claimed resolved.
+- Native high contrast and complete Studio/uninstall adoption remain
+  open. No production release.
 
 ## Henuz acik kabul kapilari
 

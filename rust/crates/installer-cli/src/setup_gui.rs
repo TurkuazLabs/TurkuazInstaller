@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_gui.rs
 // Amac: Self-extracting Turkuaz setup icin Windows masaustu kurulum sihirbazini sunmak
 // Modul - Rust GUI Module
-// Version: 0.3.5
+// Version: 0.3.6
 // Aciklama: GUI'den install, update, repair, rollback ve onayli uninstall islemlerini yonetir
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -253,6 +253,7 @@ fn run_with_startup_notice(notice: Option<(bool, String)>) -> eframe::Result {
         Box::new(move |creation_context| {
             let mut app = SetupApp {
                 setup_theme,
+                appearance: setup_appearance::load(),
                 ..SetupApp::default()
             };
             match web_result {
@@ -275,7 +276,11 @@ fn run_with_startup_notice(notice: Option<(bool, String)>) -> eframe::Result {
                 Ok(None) => {}
             }
             crate::setup_window_layout::configure_compact_style(&creation_context.egui_ctx);
-            setup_appearance::apply(&creation_context.egui_ctx, app.appearance, Some(&app.setup_theme));
+            setup_appearance::apply(
+                &creation_context.egui_ctx,
+                app.appearance,
+                Some(&app.setup_theme),
+            );
             if let Some((succeeded, message)) = notice {
                 if !app.recovery_blocked {
                     app.recovery_blocked = !succeeded;

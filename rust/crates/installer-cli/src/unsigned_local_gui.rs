@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/unsigned_local_gui.rs
 // Amac: Rust yerel standart kurulumunu cok asamali Windows sihirbazi ile sunmak
 // Modul - Rust GUI
-// Version: 0.5.14
+// Version: 0.5.15
 // Aciklama: Windows kaydini recycle sinirinda yeniden dogrulayan guvenli kurulum akisi
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -1221,7 +1221,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     launch(app)
 }
 
-fn launch(app: LocalInstaller) -> Result<(), Box<dyn std::error::Error>> {
+fn launch(mut app: LocalInstaller) -> Result<(), Box<dyn std::error::Error>> {
+    app.appearance = setup_appearance::load();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(crate::setup_window_layout::DEFAULT_INNER_SIZE)
@@ -1306,7 +1307,7 @@ mod tests {
                     });
                     let mut app = layout_fixture();
                     app.language = language;
-                    app.appearance = if dark { Appearance::Dark } else { Appearance::Light };
+                    app.appearance = Appearance::fixed_dark(dark);
                     app.path_error = None;
                     let input = egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),

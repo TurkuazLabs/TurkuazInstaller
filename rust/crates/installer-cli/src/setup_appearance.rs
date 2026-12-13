@@ -1,18 +1,48 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_appearance.rs
 // Amac: Kurulum arayuzunde merkezi semantik renk ve tema cozumlemesi
 // Modul - Rust Presentation
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: DevStandards v3.6.0 95f9ea8361a83fe71d93b470db725437115c9476
 // Bagimli Oldugu Katman: View | Config
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Appearance {
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Selection {
     #[default]
-    AutoTime,
-    AutoSystem,
+    Auto,
     Light,
     Dark,
     Turkuaz,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Method {
+    #[default]
+    Time,
+    System,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Appearance {
+    selection: Selection,
+    method: Method,
+    light_start: u16,
+    dark_start: u16,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            selection: Selection::Auto,
+            method: Method::Time,
+            light_start: 420,
+            dark_start: 1140,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,22 +53,42 @@ enum Resolved {
 }
 
 impl Appearance {
+    fn valid(self) -> bool {
+        self.light_start < 1440 && self.dark_start < 1440 && self.light_start != self.dark_start
+    }
+
+    fn decode(bytes: &[u8]) -> Self {
+        serde_json::from_slice::<Self>(bytes)
+            .ok()
+            .filter(|p| p.valid())
+            .unwrap_or_default()
+    }
+
+    #[cfg(all(test, windows, feature = "setup-authoring-gui"))]
+    pub fn fixed_dark(dark: bool) -> Self {
+        Self {
+            selection: if dark { Selection::Dark } else { Selection::Light },
+            ..Self::default()
+        }
+    }
+
     fn resolve(self, minute: u16, system_dark: Option<bool>) -> Resolved {
-        let time = if (420..1140).contains(&minute) {
-            Resolved::Light
+        let light = if self.light_start < self.dark_start {
+            (self.light_start..self.dark_start).contains(&minute)
         } else {
-            Resolved::Dark
+            minute >= self.light_start || minute < self.dark_start
         };
-        match self {
-            Self::AutoTime => time,
-            Self::AutoSystem => match system_dark {
+        let time = if light { Resolved::Light } else { Resolved::Dark };
+        match (self.selection, self.method) {
+            (Selection::Auto, Method::System) => match system_dark {
                 Some(true) => Resolved::Dark,
                 Some(false) => Resolved::Light,
                 None => time,
             },
-            Self::Light => Resolved::Light,
-            Self::Dark => Resolved::Dark,
-            Self::Turkuaz => Resolved::Turkuaz,
+            (Selection::Auto, Method::Time) => time,
+            (Selection::Light, _) => Resolved::Light,
+            (Selection::Dark, _) => Resolved::Dark,
+            (Selection::Turkuaz, _) => Resolved::Turkuaz,
         }
     }
 }
@@ -156,33 +206,202 @@ mod gui {
         now.wHour * 60 + now.wMinute
     }
 
+    // Separate HKCU value: never write package registration, install state,
+    // machine policy or files. One bounded value prevents partial settings.
+    mod preference_store {
+        use super::*;
+        use windows::{
+            Win32::{
+                Foundation::ERROR_SUCCESS,
+                System::Registry::{
+                    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY,
+                    REG_OPTION_NON_VOLATILE, RegCloseKey, RegCreateKeyExW, RegOpenKeyExW,
+                    RegQueryValueExW, RegSetValueExW,
+                },
+            },
+            core::PCWSTR,
+        };
+
+        const KEY: &str = "Software\\TurkuazLabs\\TurkuazInstaller\\Appearance";
+        const VALUE: &str = "PreferencesV1";
+        const MAX_BYTES: usize = 512;
+
+        struct Key(HKEY);
+        impl Drop for Key {
+            fn drop(&mut self) {
+                let _ = unsafe { RegCloseKey(self.0) };
+            }
+        }
+
+        fn wide(text: &str) -> Vec<u16> {
+            text.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+
+        pub(super) fn load() -> Appearance {
+            let path = wide(KEY);
+            let name = wide(VALUE);
+            let mut handle = HKEY::default();
+            let status = unsafe {
+                RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    PCWSTR(path.as_ptr()),
+                    None,
+                    KEY_QUERY_VALUE,
+                    &mut handle,
+                )
+            };
+            if status != ERROR_SUCCESS {
+                return Appearance::default();
+            }
+            let key = Key(handle);
+            let mut bytes = [0_u8; MAX_BYTES];
+            let mut length = MAX_BYTES as u32;
+            let mut kind = REG_BINARY;
+            let status = unsafe {
+                RegQueryValueExW(
+                    key.0,
+                    PCWSTR(name.as_ptr()),
+                    None,
+                    Some(&mut kind),
+                    Some(bytes.as_mut_ptr()),
+                    Some(&mut length),
+                )
+            };
+            if status != ERROR_SUCCESS || kind != REG_BINARY || length as usize > MAX_BYTES {
+                return Appearance::default();
+            }
+            Appearance::decode(&bytes[..length as usize])
+        }
+
+        pub(super) fn save(value: Appearance) -> bool {
+            if !value.valid() {
+                return false;
+            }
+            let Ok(bytes) = serde_json::to_vec(&value) else {
+                return false;
+            };
+            if bytes.len() > MAX_BYTES {
+                return false;
+            }
+            let path = wide(KEY);
+            let name = wide(VALUE);
+            let mut handle = HKEY::default();
+            let status = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    PCWSTR(path.as_ptr()),
+                    None,
+                    PCWSTR::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_SET_VALUE,
+                    None,
+                    &mut handle,
+                    None,
+                )
+            };
+            if status != ERROR_SUCCESS {
+                return false;
+            }
+            let key = Key(handle);
+            let status = unsafe {
+                RegSetValueExW(
+                    key.0,
+                    PCWSTR(name.as_ptr()),
+                    None,
+                    REG_BINARY,
+                    Some(&bytes),
+                )
+            };
+            status == ERROR_SUCCESS
+        }
+    }
+
+    pub fn load() -> Appearance {
+        preference_store::load()
+    }
+
     pub fn choose(ui: &mut egui::Ui, appearance: &mut Appearance, english: bool) {
         let label = |item| match (item, english) {
-            (Appearance::AutoTime, false) => "Otomatik (Varsayılan)",
-            (Appearance::AutoTime, true) => "Automatic (Default)",
-            (Appearance::AutoSystem, false) => "Otomatik (Sistem)",
-            (Appearance::AutoSystem, true) => "Automatic (System)",
-            (Appearance::Light, false) => "Açık",
-            (Appearance::Light, true) => "Light",
-            (Appearance::Dark, false) => "Koyu",
-            (Appearance::Dark, true) => "Dark",
-            (Appearance::Turkuaz, false) => "Turkuaz",
-            (Appearance::Turkuaz, true) => "Turquoise",
+            (Selection::Auto, false) => "Otomatik (Varsayılan)",
+            (Selection::Auto, true) => "Automatic (Default)",
+            (Selection::Light, false) => "Açık",
+            (Selection::Light, true) => "Light",
+            (Selection::Dark, false) => "Koyu",
+            (Selection::Dark, true) => "Dark",
+            (Selection::Turkuaz, false) => "Turkuaz",
+            (Selection::Turkuaz, true) => "Turquoise",
         };
+        let mut next = *appearance;
         egui::ComboBox::from_id_salt("installer-appearance")
-            .selected_text(label(*appearance))
+            .selected_text(label(next.selection))
             .show_ui(ui, |ui| {
-                for item in [
-                    Appearance::AutoTime,
-                    Appearance::AutoSystem,
-                    Appearance::Light,
-                    Appearance::Dark,
-                    Appearance::Turkuaz,
-                ] {
-                    ui.selectable_value(appearance, item, label(item));
+                for item in [Selection::Auto, Selection::Light, Selection::Dark, Selection::Turkuaz] {
+                    ui.selectable_value(&mut next.selection, item, label(item));
                 }
             });
-        if *appearance == Appearance::AutoSystem && ui.ctx().system_theme().is_none() {
+        ui.menu_button(if english { "Theme settings" } else { "Tema ayarları" }, |ui| {
+            ui.label(if english { "Automatic method" } else { "Otomatik yöntem" });
+            ui.selectable_value(&mut next.method, Method::Time, if english { "Time" } else { "Saat" });
+            if ui.ctx().system_theme().is_some() || next.method == Method::System {
+                ui.selectable_value(&mut next.method, Method::System, if english { "System" } else { "Sistem" });
+            }
+            for (title, minute) in [
+                (if english { "Light starts" } else { "Açık tema başlangıcı" }, &mut next.light_start),
+                (if english { "Dark starts" } else { "Koyu tema başlangıcı" }, &mut next.dark_start),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(title);
+                    ui.add(
+                        egui::DragValue::new(minute)
+                            .range(0..=1439)
+                            .custom_formatter(|value, _| {
+                                let value = value as u16;
+                                format!("{:02}:{:02}", value / 60, value % 60)
+                            })
+                            .custom_parser(|text| {
+                                let (hour, minute) = text.split_once(':')?;
+                                if hour.len() != 2 || minute.len() != 2 {
+                                    return None;
+                                }
+                                let hour = hour.parse::<u16>().ok()?;
+                                let minute = minute.parse::<u16>().ok()?;
+                                (hour < 24 && minute < 60).then(|| f64::from(hour * 60 + minute))
+                            }),
+                    );
+                });
+            }
+            if !next.valid() {
+                ui.colored_label(ui.visuals().error_fg_color, if english {
+                    "Transition times must differ."
+                } else {
+                    "Geçiş saatleri farklı olmalıdır."
+                });
+            }
+            if ui.button(if english { "Reset appearance" } else { "Görünümü sıfırla" }).clicked() {
+                next = Appearance::default();
+            }
+        });
+        let failure_id = ui.id().with("appearance-save-failed");
+        if next != *appearance && next.valid() {
+            if preference_store::save(next) {
+                *appearance = next;
+                ui.data_mut(|data| data.insert_temp(failure_id, false));
+                ui.ctx().request_repaint();
+            } else {
+                ui.data_mut(|data| data.insert_temp(failure_id, true));
+            }
+        }
+        if ui.data_mut(|data| data.get_temp::<bool>(failure_id)).unwrap_or(false) {
+            ui.small(if english {
+                "Appearance could not be saved; previous settings retained."
+            } else {
+                "Görünüm kaydedilemedi; önceki ayarlar korundu."
+            });
+        }
+        if appearance.selection == Selection::Auto
+            && appearance.method == Method::System
+            && ui.ctx().system_theme().is_none()
+        {
             ui.small(if english {
                 "System appearance unavailable; using local time."
             } else {
@@ -205,7 +424,7 @@ mod gui {
         if context.theme() != native {
             context.set_theme(native);
         }
-        if matches!(appearance, Appearance::AutoTime | Appearance::AutoSystem) {
+        if appearance.selection == Selection::Auto {
             context.request_repaint_after(std::time::Duration::from_secs(15));
         }
         let mut p = palette(resolved);
@@ -308,7 +527,7 @@ mod gui {
 }
 
 #[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
-pub use gui::{apply, choose, error, primary, success, warning};
+pub use gui::{apply, choose, error, load, primary, success, warning};
 
 #[cfg(test)]
 mod tests {
@@ -316,6 +535,8 @@ mod tests {
 
     #[test]
     fn automatic_boundaries_and_manual_choices() {
+        let time = Appearance::default();
+        let system = Appearance { method: Method::System, ..time };
         for (minute, expected) in [
             (0, Resolved::Dark),
             (419, Resolved::Dark),
@@ -324,14 +545,56 @@ mod tests {
             (1140, Resolved::Dark),
             (1439, Resolved::Dark),
         ] {
-            assert_eq!(Appearance::AutoTime.resolve(minute, None), expected);
-            assert_eq!(Appearance::AutoSystem.resolve(minute, None), expected);
-            assert_eq!(Appearance::Light.resolve(minute, Some(true)), Resolved::Light);
-            assert_eq!(Appearance::Dark.resolve(minute, Some(false)), Resolved::Dark);
-            assert_eq!(Appearance::Turkuaz.resolve(minute, None), Resolved::Turkuaz);
+            assert_eq!(time.resolve(minute, None), expected);
+            assert_eq!(system.resolve(minute, None), expected);
+            for (selection, theme) in [
+                (Selection::Light, Resolved::Light),
+                (Selection::Dark, Resolved::Dark),
+                (Selection::Turkuaz, Resolved::Turkuaz),
+            ] {
+                let manual = Appearance { selection, ..system };
+                assert_eq!(manual.resolve(minute, Some(true)), theme);
+                assert_eq!(manual.resolve(minute, Some(false)), theme);
+            }
         }
-        assert_eq!(Appearance::AutoSystem.resolve(0, Some(false)), Resolved::Light);
-        assert_eq!(Appearance::AutoSystem.resolve(720, Some(true)), Resolved::Dark);
+        assert_eq!(system.resolve(0, Some(false)), Resolved::Light);
+        assert_eq!(system.resolve(720, Some(true)), Resolved::Dark);
+    }
+
+    #[test]
+    fn custom_schedule_and_midnight_wrap() {
+        let custom = Appearance { light_start: 495, dark_start: 1245, ..Appearance::default() };
+        assert_eq!(custom.resolve(494, None), Resolved::Dark);
+        assert_eq!(custom.resolve(495, None), Resolved::Light);
+        assert_eq!(custom.resolve(1245, None), Resolved::Dark);
+        let wrap = Appearance { light_start: 1200, dark_start: 360, ..custom };
+        for (minute, expected) in [
+            (1199, Resolved::Dark),
+            (1200, Resolved::Light),
+            (0, Resolved::Light),
+            (360, Resolved::Dark),
+        ] {
+            assert_eq!(wrap.resolve(minute, None), expected);
+        }
+    }
+
+    #[test]
+    fn preferences_round_trip_and_corrupt_values_fall_back() {
+        let custom = Appearance {
+            selection: Selection::Turkuaz,
+            method: Method::System,
+            light_start: 495,
+            dark_start: 1245,
+        };
+        assert_eq!(Appearance::decode(&serde_json::to_vec(&custom).unwrap()), custom);
+        for bytes in [
+            b"broken".as_slice(),
+            br#"{"selection":"auto","method":"time","light_start":420,"dark_start":420}"#,
+            br#"{"selection":"auto","method":"time","light_start":1440,"dark_start":1140}"#,
+            br#"{"selection":"default","method":"time","light_start":420,"dark_start":1140}"#,
+        ] {
+            assert_eq!(Appearance::decode(bytes), Appearance::default());
+        }
     }
 
     #[test]

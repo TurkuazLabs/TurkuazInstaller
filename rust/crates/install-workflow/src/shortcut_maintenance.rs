@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin mutation oncesi dogrulama
 // Modul - Rust Windows Service
-// Version: 0.1.12
+// Version: 0.1.13
 // Aciklama: Verified artifact, installed state, receipt ve live link evidence
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -717,10 +717,9 @@ impl InstallWorkflow {
                             let link = published_links
                                 .get(index)
                                 .ok_or_else(|| invalid("maintenance replacement guard missing"))?;
-                            records.push(
-                                link.record(action, &target_digest)
-                                    .map_err(|error| InstallWorkflowError::Io(io::Error::other(error)))?,
-                            );
+                            records.push(link.record(action, &target_digest).map_err(|error| {
+                                InstallWorkflowError::Io(io::Error::other(error))
+                            })?);
                             continue;
                         }
                         if progress == MaintenanceLinkState::Original {

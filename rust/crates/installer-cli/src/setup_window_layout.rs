@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_window_layout.rs
 // Amac: Standart kurulum penceresini gorev cubugu disinda ortalamak
 // Modul - Rust Windows Adapter
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: Ortak compact wizard olculeri, stil ve monitor calisma alani
 // Bagimli Oldugu Katman: Presentation | Tool
 
@@ -68,9 +68,8 @@ pub fn primary_action(
             ((value + 0.055) / 1.055).powf(2.4)
         }
     };
-    let luminance = 0.2126 * linear(fill.r())
-        + 0.7152 * linear(fill.g())
-        + 0.0722 * linear(fill.b());
+    let luminance =
+        0.2126 * linear(fill.r()) + 0.7152 * linear(fill.g()) + 0.0722 * linear(fill.b());
     let foreground = if luminance > 0.179 {
         egui::Color32::BLACK
     } else {
