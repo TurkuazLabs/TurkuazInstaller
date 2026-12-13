@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin mutation oncesi dogrulama
 // Modul - Rust Windows Service
-// Version: 0.1.10
+// Version: 0.1.11
 // Aciklama: Verified artifact, installed state, receipt ve live link evidence
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -86,7 +86,10 @@ async fn inspect_verified_artifact(
         &ActiveDeployment,
     )>,
 ) -> Result<
-    (Vec<IntegrationTargetEvidence>, Option<AuditedRetentionPublication>),
+    (
+        Vec<IntegrationTargetEvidence>,
+        Option<AuditedRetentionPublication>,
+    ),
     InstallWorkflowError,
 > {
     // This directory belongs exclusively to this preflight invocation.

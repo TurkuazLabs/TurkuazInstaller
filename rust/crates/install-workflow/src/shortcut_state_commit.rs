@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_state_commit.rs
 // Amac: Tamamlanmis ilk signed kisayol kurulumunun state ve journal gecisini yapmak
 // Modul - Rust Windows Service
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Package lock, aktif root, kullanici, EXE ve receipt kaniti
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -11,6 +11,7 @@ use std::{
     os::windows::fs::{MetadataExt, OpenOptionsExt},
 };
 
+use turkuaz_installer_artifact_validation::VerifiedArtifact;
 use turkuaz_installer_deployment_activation::ActiveDeployment;
 use turkuaz_installer_domain::{
     artifact_digest::ArtifactDigest,
@@ -21,12 +22,14 @@ use turkuaz_installer_operation_context::RequiredJournalError;
 use turkuaz_installer_operation_journal::ShortcutPlanIdentity;
 use turkuaz_installer_operation_lock::acquire_package_lock;
 use turkuaz_installer_package_engine::{
-    PinnedIntegrationTarget, PinnedShortcutFolder, ShortcutReceiptError, current_user_sid_sha256,
-    pin_shortcut_folder,
+    PackageExtractionLimits, PinnedIntegrationTarget, PinnedShortcutFolder, ShortcutReceiptError,
+    current_user_sid_sha256, inspect_integration_targets, pin_published_integration_target,
+    pin_shortcut_folder, stage_full_package,
 };
+use uuid::Uuid;
 
 use crate::{
-    InstallWorkflow, InstallWorkflowError,
+    InstallWorkflow, InstallWorkflowError, VerifiedShortcutSource,
     shortcut_completion::verify_initial_shortcut_live_completion,
 };
 
@@ -68,6 +71,120 @@ impl InstallWorkflow {
             receipt_folder,
         )
         .await
+    }
+
+    /// @dev-id TIZ-SHORTCUT-STATE-RECOVERY-010
+    /// Reconstruct terminal install evidence from a verified artifact and
+    /// independent source digests. Never republish links or resume a partial
+    /// plan. The explicit operation ID is checked under the package lock.
+    pub async fn recover_confirmed_shortcut_install(
+        &self,
+        artifact: VerifiedArtifact,
+        release: &PackageRelease,
+        source: VerifiedShortcutSource,
+        operation_id: Uuid,
+        target_path: &str,
+        limits: PackageExtractionLimits,
+        receipt_folder: &PinnedShortcutFolder,
+    ) -> Result<ActiveDeployment, InstallWorkflowError> {
+        let package = release.package_id();
+        let _lease = acquire_package_lock(&self.options.lock, package)
+            .map_err(InstallWorkflowError::Lock)?;
+        self.require_no_uninstall_quarantine(package)?;
+        let journal = self
+            .options
+            .journal
+            .as_ref()
+            .ok_or(InstallWorkflowError::Journal(
+                RequiredJournalError::MissingRepository,
+            ))?;
+        let entry = journal
+            .get(package)
+            .await
+            .map_err(|error| InstallWorkflowError::Journal(RequiredJournalError::Storage(error)))?
+            .ok_or_else(|| invalid("shortcut recovery journal missing"))?;
+        let plan = entry
+            .shortcut_plan
+            .as_ref()
+            .ok_or_else(|| invalid("shortcut recovery plan missing"))?;
+        if operation_id.is_nil()
+            || entry.operation_id != operation_id
+            || entry.target_path != target_path
+            || entry.version.as_deref() != Some(release.version().to_string().as_str())
+            || !plan.is_complete()
+            || plan.receipt_sha256().is_none()
+            || artifact.descriptor() != release.artifact()
+        {
+            return Err(invalid("shortcut recovery checkpoint identity mismatch"));
+        }
+        let active = self
+            .options
+            .deployment
+            .current(package)
+            .map_err(InstallWorkflowError::Activation)?
+            .ok_or(InstallWorkflowError::ActiveAndInstalledStateMismatch)?;
+        if active.version() != release.version() || active.previous_version().is_some() {
+            return Err(InstallWorkflowError::ActiveAndInstalledStateMismatch);
+        }
+        fs::create_dir_all(&self.options.staging_root).map_err(InstallWorkflowError::Io)?;
+        let workspace = self
+            .options
+            .staging_root
+            .join(format!("shortcut-recover-{}", Uuid::new_v4()));
+        fs::create_dir(&workspace).map_err(InstallWorkflowError::Io)?;
+        let result = async {
+            let stage = stage_full_package(artifact, release, workspace.join("package"), limits)
+                .await
+                .map_err(InstallWorkflowError::Package)?;
+            let audit = self
+                .options
+                .deployment
+                .pin_current_signed_publication(&stage, &active)
+                .map_err(InstallWorkflowError::Activation)?;
+            let evidence =
+                inspect_integration_targets(&stage, release).map_err(InstallWorkflowError::Package)?;
+            let mut targets = Vec::with_capacity(evidence.len());
+            for expected in &evidence {
+                targets.push(
+                    pin_published_integration_target(active.directory(), expected)
+                        .map_err(InstallWorkflowError::Package)?,
+                );
+            }
+            let identity = ShortcutPlanIdentity {
+                artifact_sha256: release.artifact().digest().to_string(),
+                manifest_sha256: source.manifest_sha256.to_string(),
+                trust_policy_sha256: source.trust_policy_sha256.to_string(),
+                user_sid_sha256: current_user_sid_sha256()
+                    .map_err(InstallWorkflowError::Package)?,
+                publication_root_id: audit
+                    .windows_root_identity
+                    .clone()
+                    .ok_or_else(|| invalid("shortcut recovery root identity missing"))?,
+            };
+            plan.verify_completion_identity(&identity)
+                .map_err(|error| {
+                    InstallWorkflowError::Journal(RequiredJournalError::Storage(error))
+                })?;
+            // Clean the temporary extraction before committing state. Keep
+            // all live publication guards through terminal journal retirement.
+            fs::remove_dir_all(&workspace).map_err(InstallWorkflowError::Io)?;
+            let active = self
+                .finish_confirmed_shortcut_install_locked(
+                    release,
+                    &identity,
+                    target_path,
+                    &targets,
+                    receipt_folder,
+                )
+                .await?;
+            drop(audit);
+            Ok(active)
+        }
+        .await;
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&workspace);
+        }
+        result
     }
 
     /// Internal transaction continuation; the package lock is already held.

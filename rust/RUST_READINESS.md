@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.32
+Version: 1.2.33
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -529,6 +529,19 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   release reddi fixture'a eklendi. Yeni CI sonucu acik.
 - Public install/update mutation adapter ve interrupted transfer
   recovery henuz acilmadi. Production release yok.
+
+### Terminal initial shortcut install recovery service
+
+- 112 CI #49159970243 Linux rustfmt tek diagnostic FAIL; exact
+  format uygulandi. Windows build ilerliyor; sonuc henuz yok.
+- Recover confirmed shortcut install service explicit operation UUID
+  ve package lock altinda tamamlanmis receipt checkpoint'i ister.
+  Bagimsiz verified artifact stage, signed active full inventory,
+  pinned executable, SID ve manifest/trust digests yeniden kurulur.
+  Mevcut terminal state commit fonksiyonu tekrar kullanilir.
+- Eksik journal negatif regression Known Folders fixture'a eklendi.
+  Positive interruption ve CLI recovery dispatch henuz acik.
+  Partial plan replay, yeni link publication veya otomatik cleanup yok.
 
 ## Henuz acik kabul kapilari
 

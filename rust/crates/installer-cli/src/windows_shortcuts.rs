@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.61
+// Version: 0.1.62
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1220,6 +1220,25 @@ mod tests {
         for action in &actions {
             assert!(pin_current_user_shortcut(action).unwrap().is_none());
         }
+
+        // Terminal recovery is not an alternative install path.
+        assert!(
+            workflow
+                .recover_confirmed_shortcut_install(
+                    verify_staged_artifact(&archive, &descriptor).await.unwrap(),
+                    &release,
+                    source(),
+                    uuid::Uuid::new_v4(),
+                    &target_text,
+                    limits,
+                    &receipts,
+                )
+                .await
+                .is_err()
+        );
+        assert!(journal.get(&package).await.unwrap().is_none());
+        assert!(state.get(&package).await.unwrap().is_none());
+        assert!(deployment.current(&package).unwrap().is_none());
 
         // A foreign Start Menu link must stop the entire transaction before
         // activation, journal creation, installed state or desktop writes.
