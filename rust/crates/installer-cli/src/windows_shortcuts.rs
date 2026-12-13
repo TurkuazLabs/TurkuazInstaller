@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.60
+// Version: 0.1.61
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1442,6 +1442,27 @@ mod tests {
                 .unwrap();
             assert_eq!(update.owned_action_ids, check.owned_action_ids);
             assert_ne!(update.current_targets, update.desired_targets);
+            if boundary == RemovalBoundary::MaintenanceSignedCli {
+                // A locally consistent inventory must not authorize an
+                // active publication with bytes from a different release.
+                let wrong_stage = turkuaz_installer_package_engine::stage_full_package(
+                    verify_staged_artifact(&next_archive, &next_descriptor)
+                        .await
+                        .unwrap(),
+                    &next_release,
+                    root.join("wrong-signed-active-stage"),
+                    limits,
+                )
+                .await
+                .unwrap();
+                assert!(
+                    deployment
+                        .pin_current_signed_publication(&wrong_stage, &active)
+                        .is_err()
+                );
+                assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
+                assert!(journal.get(&package).await.unwrap().is_none());
+            }
             if matches!(
                 boundary,
                 RemovalBoundary::Maintenance
@@ -1672,7 +1693,11 @@ mod tests {
                             .is_none()
                     );
                     assert!(deployment.uninstall_roots_absent(&package).unwrap());
-                    assert!(!receipt_dir.join(format!("shortcut-{package}.json")).exists());
+                    assert!(
+                        !receipt_dir
+                            .join(format!("shortcut-{package}.json"))
+                            .exists()
+                    );
                     for action in &actions {
                         assert!(pin_current_user_shortcut(action).unwrap().is_none());
                     }

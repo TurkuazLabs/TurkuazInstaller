@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.31
+Version: 1.2.32
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -515,6 +515,20 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Initial shortcut install ve maintenance transfer mutation
   girisleri henuz public CLI'ya acilmadi: interrupted transfer ve
   single-publication removal recovery kapilari acik. Yeni CI gerekli.
+
+### Signed update aktif publication tam dosya kaniti
+
+- 110 CI #49154006049 Windows SUCCESS; gercek signed CLI Known
+  Folders fixture ve signed offline lifecycle smoke PASS.
+  Linux rustfmt iki diagnostic FAIL; bildirilen format uygulandi.
+- Update preflight, preparation ve transfer artik mevcut
+  publication'in butun dosyalarini bagimsiz staged signed payload
+  ile karsilastirir. Sadece local inventory veya EXE digest yeterli
+  degil. Guard service boyunca tutulur.
+- Repair hasarli payload kabul kontrati korunur. Yanlis signed
+  release reddi fixture'a eklendi. Yeni CI sonucu acik.
+- Public install/update mutation adapter ve interrupted transfer
+  recovery henuz acilmadi. Production release yok.
 
 ## Henuz acik kabul kapilari
 

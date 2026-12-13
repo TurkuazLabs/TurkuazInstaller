@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/shortcut_maintenance_cli.rs
 // Amac: Signed shortcut maintenance preflight'i mevcut install-bundle komutuna baglamak
 // Modul - Rust Application
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Bagimsiz current/desired kaynaklar ve salt okunur update/repair kontrolu
 // Bagimli Oldugu Katman: Application | Security | Service
 
@@ -54,7 +54,8 @@ pub(super) async fn preview(values: &HashMap<String, String>) -> Result<(), Box<
         JsonInstallStateRepository, JsonInstallStateRepositoryOptions,
     };
     use turkuaz_installer_install_workflow::{
-        InstallWorkflow, InstallWorkflowOptions, ShortcutMaintenanceKind, ShortcutMaintenanceRequest,
+        InstallWorkflow, InstallWorkflowOptions, ShortcutMaintenanceKind,
+        ShortcutMaintenanceRequest,
     };
     use turkuaz_installer_operation_journal::{
         JsonOperationJournalRepository, JsonOperationJournalRepositoryOptions,

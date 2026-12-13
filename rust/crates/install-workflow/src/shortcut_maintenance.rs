@@ -1,13 +1,14 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin mutation oncesi dogrulama
 // Modul - Rust Windows Service
-// Version: 0.1.9
+// Version: 0.1.10
 // Aciklama: Verified artifact, installed state, receipt ve live link evidence
 // Bagimli Oldugu Katman: Service | Security | Repo
 
 use std::{fs, io, path::Path};
 
 use turkuaz_installer_artifact_validation::VerifiedArtifact;
+use turkuaz_installer_deployment_activation::{ActiveDeployment, AuditedRetentionPublication};
 use turkuaz_installer_domain::{
     artifact_digest::ArtifactDigest,
     integrations::{WindowsShortcutIntegration, WindowsShortcutLocation},
@@ -80,14 +81,27 @@ async fn inspect_verified_artifact(
     release: &PackageRelease,
     stage_path: &Path,
     limits: PackageExtractionLimits,
-) -> Result<Vec<IntegrationTargetEvidence>, InstallWorkflowError> {
+    signed_active: Option<(
+        &turkuaz_installer_deployment_activation::VersionedDeploymentStore,
+        &ActiveDeployment,
+    )>,
+) -> Result<
+    (Vec<IntegrationTargetEvidence>, Option<AuditedRetentionPublication>),
+    InstallWorkflowError,
+> {
     // This directory belongs exclusively to this preflight invocation.
     fs::create_dir(stage_path).map_err(InstallWorkflowError::Io)?;
     let result = async {
         let stage = stage_full_package(artifact, release, &stage_path.join("package"), limits)
             .await
             .map_err(InstallWorkflowError::Package)?;
-        inspect_integration_targets(&stage, release).map_err(InstallWorkflowError::Package)
+        let targets =
+            inspect_integration_targets(&stage, release).map_err(InstallWorkflowError::Package)?;
+        let audit = signed_active
+            .map(|(deployment, active)| deployment.pin_current_signed_publication(&stage, active))
+            .transpose()
+            .map_err(InstallWorkflowError::Activation)?;
+        Ok((targets, audit))
     }
     .await;
     let cleanup = fs::remove_dir_all(stage_path).map_err(InstallWorkflowError::Io);
@@ -372,7 +386,7 @@ impl InstallWorkflow {
         // Independently extract old and desired artifacts, not local receipt
         // hashes or a possibly damaged installation as the source of truth.
         fs::create_dir_all(&self.options.staging_root).map_err(InstallWorkflowError::Io)?;
-        let current_targets = inspect_verified_artifact(
+        let (current_targets, signed_active_guard) = inspect_verified_artifact(
             current_artifact,
             current_release,
             &self
@@ -380,6 +394,8 @@ impl InstallWorkflow {
                 .staging_root
                 .join(format!("shortcut-check-{}", Uuid::new_v4())),
             limits,
+            (kind == ShortcutMaintenanceKind::Update)
+                .then_some((&self.options.deployment, &active)),
         )
         .await?;
         receipt
@@ -892,6 +908,7 @@ impl InstallWorkflow {
         }
         .await;
         drop(current_guards);
+        drop(signed_active_guard);
         drop(links);
         let cleanup = fs::remove_dir_all(stage_path).map_err(InstallWorkflowError::Io);
         match result {

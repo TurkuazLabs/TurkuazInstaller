@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/src/integrity.rs
 // Amac: Surumlu deployment dosyalarinin SHA-256 envanterini olusturmak ve denetlemek
 // Modul - Rust Library
-// Version: 0.1.18
+// Version: 0.1.19
 // Aciklama: Etkin surumde ekleme, silme, boyut ve icerik degisikliklerini kayitli envanterle karsilastirir
 // Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -145,6 +145,39 @@ impl VersionedDeploymentStore {
             active,
             verified_file_count,
         }))
+    }
+
+    /// @dev-id TIZ-DEPLOY-SIGNED-ACTIVE-010
+    /// Compare the complete active publication against independently staged
+    /// signed bytes, not merely its mutable local inventory. The caller
+    /// holds the package lock. Keep the returned guard alive during use.
+    pub fn pin_current_signed_publication(
+        &self,
+        stage: &turkuaz_installer_package_engine::PackageStage,
+        expected: &ActiveDeployment,
+    ) -> Result<AuditedRetentionPublication, DeploymentActivationError> {
+        let package = stage.package_id();
+        if expected.package_id() != package
+            || expected.version() != stage.version()
+            || expected.entry_point() != stage.entry_point()
+            || self.has_uninstall_quarantine(package)?
+            || self.current(package)?.as_ref() != Some(expected)
+        {
+            return Err(DeploymentActivationError::ActiveDeploymentMismatch);
+        }
+        let audit = self.audit_directory_usage(
+            package,
+            stage.version(),
+            expected.directory(),
+            Some(stage.payload_directory()),
+        )?;
+        if self.verified_directory_files(package, stage.version(), expected.directory())?
+            != collect_inventory(stage.payload_directory())?
+            || self.current(package)?.as_ref() != Some(expected)
+        {
+            return Err(DeploymentActivationError::IntegrityMismatch);
+        }
+        Ok(audit)
     }
 
     /// Read-only audit of a package that was already moved to quarantine.
