@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.48
+// Version: 0.2.49
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -987,6 +987,17 @@ async fn recover_pending_journal(
     )?);
     if journal.get(package_id).await?.is_some() {
         run_startup_recovery(package_id, target_directory, data_root)?;
+    } else {
+        let state = JsonInstallStateRepository::new(JsonInstallStateRepositoryOptions::new(
+            data_root.join("state"),
+        )?);
+        if state.get_shortcut_removal_anchor(package_id).await?.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Shortcut removal anchor has no recovery journal. No package files were changed.",
+            )
+            .into());
+        }
     }
     Ok(())
 }
@@ -1339,7 +1350,15 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
     let installed = state.get(&package_id).await?;
     let active = deployment.current(&package_id)?;
     let has_quarantine = deployment.has_uninstall_quarantine(&package_id)?;
+    let anchor = state.get_shortcut_removal_anchor(&package_id).await?;
     let Some(entry) = journal.get(&package_id).await? else {
+        if anchor.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Shortcut removal anchor has no recovery journal. Manual recovery is required.",
+            )
+            .into());
+        }
         if has_quarantine {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -1381,6 +1400,36 @@ async fn recover_command() -> Result<(), Box<dyn Error>> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Recovery target does not match the operation journal.",
+        )
+        .into());
+    }
+
+    // Scoped removal can outlive both the installed state and active record.
+    // Never let the legacy recovery path interpret those absences as success.
+    if let Some(plan) = entry
+        .shortcut_removal_plan
+        .as_ref()
+        .filter(|plan| plan.publication_scope().is_some())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "Scoped removal requires both independently verified release sources. No files or state were changed. Operation: {}; removal steps: {}/{}; payload files confirmed: {}; payload pending: {}; cleanup objects confirmed: {}; cleanup pending: {}.",
+                entry.operation_id,
+                plan.confirmed_steps(),
+                plan.items().len() + 4,
+                plan.scoped_payload_confirmed(),
+                plan.scoped_payload_pending(),
+                plan.scoped_cleanup_confirmed(),
+                plan.scoped_cleanup_pending()
+            ),
+        )
+        .into());
+    }
+    if anchor.is_some() && entry.shortcut_removal_plan.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Shortcut removal anchor conflicts with the recovery journal. No files or state were changed.",
         )
         .into());
     }

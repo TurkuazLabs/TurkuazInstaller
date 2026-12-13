@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.55
+// Version: 0.1.56
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1778,7 +1778,7 @@ mod tests {
                     .await
                     .unwrap();
                 let first = workflow
-                    .advance_updated_shortcut_removal_link_candidate(
+                    .advance_reserved_updated_shortcut_removal(
                         removal_request().await,
                         reserved.operation_id,
                     )
@@ -1867,7 +1867,7 @@ mod tests {
                     replacement_bytes
                 );
                 let quarantined = workflow
-                    .quarantine_updated_shortcut_removal_candidate(
+                    .advance_reserved_updated_shortcut_removal(
                         removal_request().await,
                         reserved.operation_id,
                     )
@@ -1956,7 +1956,7 @@ mod tests {
                         .unwrap();
                 }
                 let removed_state = workflow
-                    .remove_updated_shortcut_installed_state_candidate(
+                    .advance_reserved_updated_shortcut_removal(
                         removal_request().await,
                         reserved.operation_id,
                     )
@@ -2088,7 +2088,7 @@ mod tests {
                     assert_eq!(audit(1, false).unwrap().remaining_files(), 1);
                 }
                 let replayed = workflow
-                    .advance_updated_shortcut_payload_removal_candidate(
+                    .advance_reserved_updated_shortcut_removal(
                         removal_request().await,
                         reserved.operation_id,
                     )
@@ -2120,7 +2120,7 @@ mod tests {
                 assert_eq!(fs::read(&unknown).unwrap(), b"preserve");
                 fs::remove_file(unknown).unwrap();
                 let completed_files = workflow
-                    .advance_updated_shortcut_payload_removal_candidate(
+                    .advance_reserved_updated_shortcut_removal(
                         removal_request().await,
                         reserved.operation_id,
                     )
@@ -2206,7 +2206,7 @@ mod tests {
                 );
                 assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
                 let metadata_first = workflow
-                    .advance_updated_shortcut_cleanup_candidate(
+                    .advance_reserved_updated_shortcut_removal(
                         removal_request().await,
                         reserved.operation_id,
                     )
@@ -2272,7 +2272,7 @@ mod tests {
                     .unwrap();
                 }
                 let metadata_replay = workflow
-                    .advance_updated_shortcut_cleanup_candidate(
+                    .advance_reserved_updated_shortcut_removal(
                         removal_request().await,
                         reserved.operation_id,
                     )
@@ -2287,7 +2287,7 @@ mod tests {
                     2
                 );
                 let metadata_done = workflow
-                    .advance_updated_shortcut_cleanup_candidate(
+                    .advance_reserved_updated_shortcut_removal(
                         removal_request().await,
                         reserved.operation_id,
                     )
@@ -2402,7 +2402,7 @@ mod tests {
                 assert!(!cleaned.is_complete());
                 assert!(!quarantine_root.exists());
                 let replayed = workflow
-                    .advance_updated_shortcut_cleanup_candidate(
+                    .advance_reserved_updated_shortcut_removal(
                         removal_request().await,
                         reserved.operation_id,
                     )
@@ -2531,7 +2531,7 @@ mod tests {
                     assert!(journal.get(&package).await.unwrap().is_some());
                 }
                 let finished = workflow
-                    .finish_updated_shortcut_removal_candidate(
+                    .advance_reserved_updated_shortcut_removal(
                         removal_request().await,
                         reserved.operation_id,
                     )

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall_preflight.rs
 // Amac: Guncellenmis kurulum icin bagimsiz ve salt okunur kaldirma plani hazirlamak
 // Modul - Rust Windows Service
-// Version: 0.1.5
+// Version: 0.1.6
 // Aciklama: Iki verified artifact, live publication ve bound receipt kanitlarini birlestirir
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -170,6 +170,70 @@ impl InstallWorkflow {
             .await?
             .1
             .ok_or_else(|| invalid("removal state checkpoint is missing"))
+    }
+
+    /// @dev-id TIZ-SHORTCUT-UNINSTALL-DISPATCH-010
+    /// Resume one step of an already reserved scoped operation. The initial
+    /// journal read is only a routing hint; each selected service reacquires
+    /// the package lock and validates the operation ID and live evidence.
+    /// Never reserve a new operation or fall back to legacy recursive removal.
+    pub async fn advance_reserved_updated_shortcut_removal(
+        &self,
+        request: UpdatedShortcutRemovalRequest<'_>,
+        operation_id: Uuid,
+    ) -> Result<JournalEntry, InstallWorkflowError> {
+        let journal = self
+            .options
+            .journal
+            .as_ref()
+            .ok_or(InstallWorkflowError::Journal(
+                RequiredJournalError::MissingRepository,
+            ))?;
+        let entry = journal
+            .get(request.current_release.package_id())
+            .await
+            .map_err(|error| InstallWorkflowError::Journal(RequiredJournalError::Storage(error)))?
+            .ok_or_else(|| invalid("reserved scoped removal journal is missing"))?;
+        let plan = entry
+            .shortcut_removal_plan
+            .as_ref()
+            .ok_or_else(|| invalid("reserved scoped removal plan is missing"))?;
+        if entry.operation_id != operation_id
+            || entry.target_path != request.target_path
+            || entry.version.as_deref()
+                != Some(request.current_release.version().to_string().as_str())
+            || plan.publication_scope().is_none()
+        {
+            return Err(invalid("reserved scoped removal routing identity mismatch"));
+        }
+        match plan.next_step() {
+            Some(ShortcutRemovalStep::Link(_)) => {
+                self.advance_updated_shortcut_removal_link_candidate(request, operation_id)
+                    .await
+            }
+            Some(ShortcutRemovalStep::QuarantinePayload) => {
+                self.quarantine_updated_shortcut_removal_candidate(request, operation_id)
+                    .await
+            }
+            Some(ShortcutRemovalStep::RemoveInstalledState) => {
+                self.remove_updated_shortcut_installed_state_candidate(request, operation_id)
+                    .await
+            }
+            Some(ShortcutRemovalStep::RemovePayload) if plan.scoped_cleanup_evidence().is_none() => {
+                self.advance_updated_shortcut_payload_removal_candidate(request, operation_id)
+                    .await
+            }
+            Some(ShortcutRemovalStep::RemovePayload)
+                if plan.next_scoped_cleanup_step().is_some() =>
+            {
+                self.advance_updated_shortcut_cleanup_candidate(request, operation_id)
+                    .await
+            }
+            Some(ShortcutRemovalStep::RemovePayload | ShortcutRemovalStep::RemoveReceipt) | None => {
+                self.finish_updated_shortcut_removal_candidate(request, operation_id)
+                    .await
+            }
+        }
     }
 
     async fn prepare_updated_removal(

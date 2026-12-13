@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.21
+Version: 1.2.22
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -370,6 +370,20 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   journal retirement tekrar denenir. Eski pending receipt fixture korunur.
 - Exact-head CI beklenir. Windows directory-entry power-loss
   durability garanti edilmez. CLI exposure acik; release yok.
+
+### Scoped removal ortak resume dispatcher
+
+- 100. asama #49136206109 CI bu degisiklik hazirlanirken devam ediyor.
+- Mevcut reserved operation icin next-step dispatcher eklendi;
+  journal okuma yalniz routing hint, her service package lock
+  altinda operation/evidence yeniden dogrular. Yeni reservation
+  veya legacy fallback olusturmaz.
+- Gercek Windows fixture ileri adimlarda ortak dispatcher kullanir.
+- Mevcut CLI recover scoped journal veya orphan anchor gorurse
+  fail closed kalir ve scoped ilerleme bilgisini raporlar.
+- Iki bagimsiz imzali release kaynaginin CLI tarafinda edinilmesi
+  ve kanonik uninstall/recover entegrasyonu acik kabul kapisidir.
+  Exact-head CI gerekli; release yok.
 
 ## Henuz acik kabul kapilari
 
