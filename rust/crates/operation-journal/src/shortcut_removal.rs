@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
 // Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
 // Modul - Rust Repository Contract
-// Version: 0.1.13
+// Version: 0.1.14
 // Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -779,8 +779,7 @@ impl ShortcutRemovalPlan {
         }
         if let Some(scope) = &self.publication_scope {
             scope.validate(&self.identity)?;
-            if (self.confirmed_steps > self.items.len() + 2
-                && !self.scoped_cleanup_complete())
+            if (self.confirmed_steps > self.items.len() + 2 && !self.scoped_cleanup_complete())
                 || (self.pending && self.confirmed_steps == self.items.len() + 2)
             {
                 return Err(invalid("scoped removal requires complete cleanup"));

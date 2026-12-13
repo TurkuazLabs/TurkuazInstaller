@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.54
+// Version: 0.1.55
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -985,10 +985,17 @@ mod tests {
         first_install_acceptance_fixture(RemovalBoundary::Maintenance).await;
     }
 
+    #[tokio::test]
+    #[ignore = "uses actual Windows current-user Known Folders"]
+    async fn first_install_candidate_acceptance_uses_real_known_folders_terminal_replay() {
+        first_install_acceptance_fixture(RemovalBoundary::MaintenanceTerminal).await;
+    }
+
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RemovalBoundary {
         Normal,
         Maintenance,
+        MaintenanceTerminal,
         Link,
         Quarantine,
         InstalledState,
@@ -999,7 +1006,9 @@ mod tests {
     async fn first_install_acceptance_fixture(boundary: RemovalBoundary) {
         let interrupted = !matches!(
             boundary,
-            RemovalBoundary::Normal | RemovalBoundary::Maintenance
+            RemovalBoundary::Normal
+                | RemovalBoundary::Maintenance
+                | RemovalBoundary::MaintenanceTerminal
         );
         let quarantined = interrupted && boundary != RemovalBoundary::Link;
         let state_removed = matches!(
@@ -1331,7 +1340,10 @@ mod tests {
                 .unwrap();
             assert_eq!(update.owned_action_ids, check.owned_action_ids);
             assert_ne!(update.current_targets, update.desired_targets);
-            if boundary == RemovalBoundary::Maintenance {
+            if matches!(
+                boundary,
+                RemovalBoundary::Maintenance | RemovalBoundary::MaintenanceTerminal
+            ) {
                 let entry = workflow
                     .prepare_shortcut_maintenance_candidate(
                         ShortcutMaintenanceRequest {
@@ -2416,8 +2428,7 @@ mod tests {
                 assert_eq!(fs::read(&foreign_path).unwrap(), b"preserve unrelated file");
                 // Simulate interruption after receipt disposition but before
                 // its durable confirmation, retaining the exact anchor.
-                let receipt_path =
-                    receipt_dir.join(format!("shortcut-{}.json", package.as_str()));
+                let receipt_path = receipt_dir.join(format!("shortcut-{}.json", package.as_str()));
                 assert!(
                     workflow
                         .finish_updated_shortcut_removal_candidate(
@@ -2466,6 +2477,59 @@ mod tests {
                     .remove()
                     .unwrap();
                 }
+                if boundary == RemovalBoundary::MaintenanceTerminal {
+                    // Simulate the precise terminal interruption: receipt
+                    // confirmation is durable and the anchor is removed,
+                    // but the completed journal has not been retired.
+                    let mut terminal = pending_receipt.clone();
+                    terminal
+                        .shortcut_removal_plan
+                        .as_mut()
+                        .unwrap()
+                        .confirm_scoped_receipt_removal()
+                        .unwrap();
+                    {
+                        let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+                        let _lease =
+                            turkuaz_installer_operation_lock::acquire_package_lock(&lock, &package)
+                                .unwrap();
+                        journal
+                            .save_shortcut_removal_checkpoint(&terminal)
+                            .await
+                            .unwrap();
+                        let anchor = state
+                            .get_shortcut_removal_anchor(&package)
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        state.clear_shortcut_removal_anchor(&anchor).await.unwrap();
+                    }
+                    // No further deletion is authorized by a complete
+                    // journal. A reappeared receipt must be preserved.
+                    fs::write(&receipt_path, &replacement_bytes).unwrap();
+                    assert!(
+                        workflow
+                            .finish_updated_shortcut_removal_candidate(
+                                removal_request().await,
+                                reserved.operation_id,
+                            )
+                            .await
+                            .is_err()
+                    );
+                    assert_eq!(fs::read(&receipt_path).unwrap(), replacement_bytes);
+                    assert!(journal.get(&package).await.unwrap().is_some());
+                    fs::remove_file(&receipt_path).unwrap();
+                    assert!(
+                        workflow
+                            .finish_updated_shortcut_removal_candidate(
+                                removal_request().await,
+                                uuid::Uuid::new_v4(),
+                            )
+                            .await
+                            .is_err()
+                    );
+                    assert!(journal.get(&package).await.unwrap().is_some());
+                }
                 let finished = workflow
                     .finish_updated_shortcut_removal_candidate(
                         removal_request().await,
@@ -2473,7 +2537,13 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                assert!(finished.shortcut_removal_plan.as_ref().unwrap().is_complete());
+                assert!(
+                    finished
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .is_complete()
+                );
                 assert!(!receipt_path.exists());
                 assert!(journal.get(&package).await.unwrap().is_none());
                 assert!(

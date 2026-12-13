@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall.rs
 // Amac: Signed kisayol kaldirma adayini tek package lock altinda tamamlamak
 // Modul - Rust Windows Service
-// Version: 0.1.10
+// Version: 0.1.11
 // Aciklama: Bound receipt, tum hedefler icin on kontrol ve durable intent
 // Bagimli Oldugu Katman: Service | Repo | Security
 
@@ -533,8 +533,7 @@ impl InstallWorkflow {
         }
         if !plan.is_complete() {
             if !plan.pending() {
-                plan.begin_scoped_receipt_removal()
-                    .map_err(journal_error)?;
+                plan.begin_scoped_receipt_removal().map_err(journal_error)?;
                 context
                     .checkpoint_shortcut_removal_required(plan.clone())
                     .await
@@ -586,6 +585,8 @@ impl InstallWorkflow {
         // Keep the complete journal until anchor retirement succeeds.
         // If interrupted afterwards, only this exact complete journal may
         // be retired without an anchor; no further payload/receipt deletion.
+        // This is a process-interruption contract, not a guarantee of
+        // directory-entry durability across sudden Windows power loss.
         if self
             .options
             .state
@@ -602,6 +603,43 @@ impl InstallWorkflow {
                 .clear_shortcut_removal_anchor(anchor)
                 .await
                 .map_err(InstallWorkflowError::State)?;
+        }
+        // Do not discard the last durable recovery record unless the
+        // terminal postconditions still hold after anchor retirement.
+        if self
+            .options
+            .state
+            .get_shortcut_removal_anchor(package)
+            .await
+            .map_err(InstallWorkflowError::State)?
+            .is_some()
+            || self
+                .options
+                .state
+                .get(package)
+                .await
+                .map_err(InstallWorkflowError::State)?
+                .is_some()
+            || !self
+                .options
+                .deployment
+                .uninstall_roots_absent(package)
+                .map_err(InstallWorkflowError::Activation)?
+            || current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user
+        {
+            return Err(invalid("scoped terminal retirement postcondition changed"));
+        }
+        require_absent_receipt(&path)?;
+        for (action, original) in integration.shortcuts().iter().zip(&folders) {
+            let folder = pin_current_user_shortcut_folder(action.location())
+                .map_err(InstallWorkflowError::Package)?;
+            if folder.object_id() != original.object_id()
+                || pin_shortcut_observation(folder.path(), action)
+                    .map_err(InstallWorkflowError::Package)?
+                    .is_some()
+            {
+                return Err(invalid("scoped terminal shortcut evidence changed"));
+            }
         }
         journal
             .finish_shortcut_removal_checkpoint(context.entry())

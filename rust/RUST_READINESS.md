@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.20
+Version: 1.2.21
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -356,6 +356,20 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Private managed root varsayimi korunur. Anchor retirement
   power-loss durability ve anchor-missing terminal replay icin
   ek regression gerekli. Exact-head CI ve CLI exposure acik.
+
+### Scoped terminal retirement regression
+
+- 99. asama #49129876855 Windows SUCCESS, Linux rustfmt FAIL.
+  Dort format diagnostic uygulandi.
+- Anchor retirement sonrasi state, anchor, roots, SID, receipt
+  ve Known Folder link absence yeniden denetlenir; degisiklikte
+  complete journal korunur.
+- Ayri Windows Known Folders fixture complete receipt checkpoint
+  ve anchor removal sonrasinda process interruption simule eder.
+  Reappeared receipt ve wrong UUID reddedilir; dogru terminal
+  journal retirement tekrar denenir. Eski pending receipt fixture korunur.
+- Exact-head CI beklenir. Windows directory-entry power-loss
+  durability garanti edilmez. CLI exposure acik; release yok.
 
 ## Henuz acik kabul kapilari
 
