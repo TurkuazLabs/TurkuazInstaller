@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.41
+Version: 1.2.42
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -658,6 +658,21 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   activation and state-commit recovery remain closed.
 - Journal classification tests added. Windows end-to-end interruption
   acceptance and CLI routing are not yet complete. New CI pending.
+
+### Maintenance confirmed transfer Windows fixtures
+
+- 120 Linux workspace SUCCESS; Windows CI still in progress.
+  122 CI #49167574015 queued.
+- Existing independently CMS-signed Known Folders fixtures now
+  persist actual old-link removal, and in the second variant
+  confirm its replacement before releasing operation guards.
+- Recovery checks wrong UUID rejection, unchanged journal/active
+  state, exact publication count and preserved confirmed object.
+  Existing final receipt, activation, installed state and scoped
+  removal assertions still run after recovery.
+- This models durable checkpoint interruption, not power loss.
+  New fixtures are NOT RUN; CLI maintenance recovery and later
+  receipt/activation boundaries remain open.
 
 ## Henuz acik kabul kapilari
 

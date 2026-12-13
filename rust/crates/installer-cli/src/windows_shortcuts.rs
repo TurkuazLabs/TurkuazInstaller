@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.66
+// Version: 0.1.67
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1863,18 +1863,178 @@ mod tests {
                 assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
                 assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
                 fs::remove_file(candidate.join("unexpected.txt")).unwrap();
-                let transferred = workflow
-                    .transfer_prepared_shortcut_maintenance_candidate(
-                        request().await,
-                        source(),
-                        next_source(),
-                        |action, item| {
-                            create_signed_link(item.target, item.folder, action)
-                                .map_err(|error| ShortcutReceiptError::Io(io::Error::other(error)))
-                        },
-                    )
-                    .await
-                    .unwrap();
+                let transferred = if signed_cli {
+                    use turkuaz_installer_operation_context::InstallerOperationContext;
+                    use turkuaz_installer_operation_journal::{
+                        MaintenanceEvidence, MaintenanceStep, ShortcutOutcome,
+                    };
+                    use turkuaz_installer_operation_lock::acquire_package_lock;
+                    use turkuaz_installer_package_engine::{
+                        inspect_integration_targets, pin_current_user_shortcut_folder,
+                        prepare_recorded_shortcut_removal, stage_full_package,
+                    };
+
+                    // Persist an actual completed removal. In the prefix
+                    // variant also publish and confirm its replacement.
+                    // All guards are released before the recovery service.
+                    let confirmed = {
+                        let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
+                        let _lease = acquire_package_lock(&lock, &package).unwrap();
+                        let mut context =
+                            InstallerOperationContext::resume_shortcut_maintenance_required(
+                                resumed.clone(),
+                                journal.clone(),
+                            )
+                            .await
+                            .unwrap();
+                        let mut progress = plan.clone();
+                        let action = &actions[0];
+                        let folder = pin_current_user_shortcut_folder(action.location()).unwrap();
+                        let record = receipt.entry(action.id()).unwrap();
+                        let removal = prepare_recorded_shortcut_removal(&folder, action, record)
+                            .unwrap()
+                            .unwrap();
+                        assert_eq!(
+                            progress.begin_next().unwrap(),
+                            MaintenanceStep::RemoveOldLink(0)
+                        );
+                        context
+                            .checkpoint_shortcut_maintenance_required(progress.clone())
+                            .await
+                            .unwrap();
+                        removal.remove().unwrap();
+                        assert!(pin_current_user_shortcut(action).unwrap().is_none());
+                        progress
+                            .confirm_next(MaintenanceEvidence::VerifiedPostcondition)
+                            .unwrap();
+                        context
+                            .checkpoint_shortcut_maintenance_required(progress.clone())
+                            .await
+                            .unwrap();
+                        if prefix_recovery {
+                            let stage = stage_full_package(
+                                verify_staged_artifact(&next_archive, &next_descriptor)
+                                    .await
+                                    .unwrap(),
+                                &next_release,
+                                root.join("transfer-recovery-fixture"),
+                                limits,
+                            )
+                            .await
+                            .unwrap();
+                            let evidence =
+                                inspect_integration_targets(&stage, &next_release).unwrap();
+                            let target =
+                                pin_published_integration_target(&candidate, &evidence[0]).unwrap();
+                            assert_eq!(
+                                progress.begin_next().unwrap(),
+                                MaintenanceStep::PublishNewLink(0)
+                            );
+                            context
+                                .checkpoint_shortcut_maintenance_required(progress.clone())
+                                .await
+                                .unwrap();
+                            let link = create_signed_link(&target, &folder, action).unwrap();
+                            let outcome = ShortcutOutcome {
+                                object_id: link.object_id().to_owned(),
+                                sha256: link.observation().sha256.clone(),
+                                size_bytes: link.observation().size_bytes,
+                            };
+                            progress
+                                .confirm_next(MaintenanceEvidence::Link(outcome.clone()))
+                                .unwrap();
+                            context
+                                .checkpoint_shortcut_maintenance_required(progress)
+                                .await
+                                .unwrap();
+                            Some(outcome)
+                        } else {
+                            None
+                        }
+                    };
+                    let before = journal.get(&package).await.unwrap().unwrap();
+                    assert_eq!(
+                        before
+                            .shortcut_maintenance_plan
+                            .as_ref()
+                            .unwrap()
+                            .confirmed_steps(),
+                        if prefix_recovery { 3 } else { 2 }
+                    );
+                    assert_eq!(state.get(&package).await.unwrap().unwrap(), installed);
+                    assert_eq!(deployment.current(&package).unwrap().unwrap(), active);
+                    assert!(
+                        workflow
+                            .resume_confirmed_shortcut_maintenance_transfer(
+                                request().await,
+                                source(),
+                                next_source(),
+                                uuid::Uuid::new_v4(),
+                                |_, _| panic!("wrong operation must not publish"),
+                            )
+                            .await
+                            .is_err()
+                    );
+                    assert_eq!(
+                        journal
+                            .get(&package)
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .shortcut_maintenance_plan,
+                        before.shortcut_maintenance_plan
+                    );
+                    let mut published = Vec::new();
+                    let result = workflow
+                        .resume_confirmed_shortcut_maintenance_transfer(
+                            request().await,
+                            source(),
+                            next_source(),
+                            entry.operation_id,
+                            |action, item| {
+                                published.push(action.id().to_owned());
+                                create_signed_link(item.target, item.folder, action)
+                                    .map_err(|error| {
+                                        ShortcutReceiptError::Io(io::Error::other(error))
+                                    })
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        published,
+                        if prefix_recovery {
+                            vec![actions[1].id().to_owned()]
+                        } else {
+                            actions
+                                .iter()
+                                .map(|action| action.id().to_owned())
+                                .collect::<Vec<_>>()
+                        }
+                    );
+                    if let Some(outcome) = confirmed {
+                        let link = pin_current_user_shortcut(&actions[0]).unwrap().unwrap();
+                        assert_eq!(link.object_id(), outcome.object_id);
+                        assert_eq!(link.observation().sha256, outcome.sha256);
+                        assert_eq!(link.observation().size_bytes, outcome.size_bytes);
+                    }
+                    result
+                } else {
+                    workflow
+                        .transfer_prepared_shortcut_maintenance_candidate(
+                            request().await,
+                            source(),
+                            next_source(),
+                            |action, item| {
+                                create_signed_link(item.target, item.folder, action)
+                                    .map_err(|error| {
+                                        ShortcutReceiptError::Io(io::Error::other(error))
+                                    })
+                            },
+                        )
+                        .await
+                        .unwrap()
+                };
                 let transferred_plan = transferred.shortcut_maintenance_plan.as_ref().unwrap();
                 assert!(journal.get(&package).await.unwrap().is_none());
                 assert!(transferred_plan.is_complete());
