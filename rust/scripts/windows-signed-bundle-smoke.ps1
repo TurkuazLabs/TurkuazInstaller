@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.17
+# Version: 0.3.18
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -588,6 +588,25 @@ fn main() {
         '--audit-key', '1.1.0', '--audit-version', '1.1.0'
     )
     $beforeAudit = Get-ManagedStateFingerprint
+    $scopedArgs = @(
+        'uninstall', '--package-id', $script:PackageId,
+        '--target', $script:TargetPath, '--data-root', $script:DataRoot,
+        '--preview-scoped', 'YES', '--receipt-folder', $script:WorkDirectory,
+        '--current-trust-store', $script:TrustStorePath,
+        '--previous-trust-store', $script:TrustStorePath
+    )
+    $partialPair = Invoke-InstallerExpectFailure -Step 'reject incomplete scoped preview sources' -Arguments $scopedArgs
+    if (!$partialPair.Contains('Scoped preview requires --preview-scoped YES and all five source options')) {
+        throw 'Incomplete scoped source group was not rejected by the CLI.'
+    }
+    $reversePair = Invoke-InstallerExpectFailure -Step 'reject reversed signed release pair' -Arguments ($scopedArgs + @(
+        '--current-bundle', $versionOne.Bundle, '--previous-bundle', $versionTwo.Bundle
+    ))
+    if (!$reversePair.Contains('Scoped release pair requires an older previous version in the same channel') -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint) -or
+        @(Get-ChildItem -LiteralPath $script:DataRoot -Directory -Force -Filter '.setup-bundle-*').Count -ne 0) {
+        throw 'Reversed release pair changed managed state or left an extraction directory.'
+    }
     $audit = Invoke-Installer -Step 'audit intact inactive publication' -Arguments $auditArgs
     if (!$audit.Contains('Inactive publication matches local inventory') -or
         $beforeAudit -cne (Get-ManagedStateFingerprint)) {

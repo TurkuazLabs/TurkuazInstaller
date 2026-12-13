@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.52
+// Version: 0.2.53
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -45,14 +45,15 @@ use turkuaz_installer_operation_lock::FileOperationLockOptions;
 use turkuaz_installer_package_engine::{
     MAXIMUM_SETUP_THEME_BYTES, PackageExtractionLimits, SetupThemeConfig, SetupThemePreset,
     build_full_package_with_entry_point, create_self_extracting_setup, create_unsigned_local_setup,
-    extract_embedded_setup_bundle, install_unsigned_local_setup,
-    uninstall_local_install, write_setup_bundle_with_theme,
+    extract_embedded_setup_bundle, install_unsigned_local_setup, uninstall_local_install,
+    write_setup_bundle_with_theme,
 };
 use url::Url;
 
 #[cfg(all(windows, feature = "setup-gui"))]
 mod setup_gui;
 
+mod scoped_removal;
 mod verified_bundle;
 mod web_setup;
 
@@ -1656,6 +1657,9 @@ async fn uninstall_command() -> Result<(), Box<dyn Error>> {
         println!(
             "Usage: turkuaz-installer uninstall --package-id ID --target DIR --data-root DIR --confirm-uninstall YES"
         );
+        println!(
+            "Read-only scoped preview: --preview-scoped YES --current-bundle FILE --current-trust-store POLICY --previous-bundle FILE --previous-trust-store POLICY --receipt-folder DIR"
+        );
         return Ok(());
     }
     let mut values = HashMap::new();
@@ -1679,12 +1683,19 @@ async fn uninstall_command() -> Result<(), Box<dyn Error>> {
         }
     }
     let allowed = ["package-id", "target", "data-root", "confirm-uninstall"];
-    if values.keys().any(|key| !allowed.contains(&key.as_str())) {
+    if values.keys().any(|key| {
+        !allowed.contains(&key.as_str())
+            && !scoped_removal::SOURCE_OPTIONS.contains(&key.as_str())
+            && key != scoped_removal::PREVIEW_OPTION
+    }) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "An unknown uninstall option was provided.",
         )
         .into());
+    }
+    if scoped_removal::preview_requested(&values)? {
+        return scoped_removal::preview(&values).await;
     }
     if required(&values, "confirm-uninstall")? != "YES" {
         return Err(io::Error::new(

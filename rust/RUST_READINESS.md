@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.25
+Version: 1.2.26
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -424,6 +424,22 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   negatif smoke senaryosu eklendi. Yeni aday CI gerekli.
 - Iki kaynakli uninstall/recover baglantisi ve gercek Windows 10/11
   kabul kapilari acik. Yeni silme yetkisi, merge veya release yok.
+
+### Kanonik uninstall iki kaynakli read-only preflight
+
+- 104. asama #49146026793 Windows SUCCESS; Linux rustfmt import
+  diagnostic FAIL. Exact diagnostic uygulandi.
+- Uninstall mevcut komutuna --preview-scoped YES ve iki bundle,
+  iki trust store, receipt folder secenekleri eklendi. Eksik grup
+  legacy uninstall'a dusmez. Windows disinda preview reddedilir.
+- Her kaynak CMS, package ID ve artifact ile bagimsiz dogrulanir;
+  current/previous sirasi ve channel kontrol edilir. Kaynak digest'leri
+  journal/receipt'ten degil dogrulanan byte'lardan elde edilir.
+- Existing scoped preflight service canli publication ve bound receipt'i
+  dogrular. Bu giris noktasi reservation veya silme yetkisi vermez.
+  Unit option test ve gercek imzali ters surum smoke senaryosu eklendi.
+- Yeni CI, pozitif imzali shortcut CLI fixture, scoped execution ve
+  recover entegrasyonu acik. Production release yok.
 
 ## Henuz acik kabul kapilari
 

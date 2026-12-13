@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/verified_bundle.rs
 // Amac: Offline imzali surum kaynagini tek dogrulama akisinda edinmek
 // Modul - Rust Application
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: Bounded manifest, CMS trust snapshot, package kimligi ve artifact dogrulamasi
 // Bagimli Oldugu Katman: Application | Security | Package Engine
 
@@ -36,12 +36,27 @@ pub(super) struct VerifiedBundle {
     pub(super) release: PackageRelease,
     pub(super) artifact: VerifiedArtifact,
     pub(super) trust_policy_sha256: String,
+    #[cfg(windows)]
+    manifest_sha256: String,
     extraction: ExtractionGuard,
 }
 
 impl VerifiedBundle {
     pub(super) fn extraction_root(&self) -> &Path {
         &self.extraction.0
+    }
+
+    #[cfg(windows)]
+    pub(super) fn shortcut_source(
+        &self,
+    ) -> Result<turkuaz_installer_install_workflow::VerifiedShortcutSource, Box<dyn Error>> {
+        use turkuaz_installer_domain::artifact_digest::ArtifactDigest;
+        use turkuaz_installer_install_workflow::VerifiedShortcutSource;
+
+        Ok(VerifiedShortcutSource {
+            manifest_sha256: ArtifactDigest::parse_sha256(&self.manifest_sha256)?,
+            trust_policy_sha256: ArtifactDigest::parse_sha256(&self.trust_policy_sha256)?,
+        })
     }
 }
 
@@ -90,6 +105,8 @@ pub(super) async fn load(
         release,
         artifact,
         trust_policy_sha256: format!("{:x}", Sha256::digest(&policy_bytes)),
+        #[cfg(windows)]
+        manifest_sha256: format!("{:x}", Sha256::digest(&manifest)),
         extraction,
     })
 }
