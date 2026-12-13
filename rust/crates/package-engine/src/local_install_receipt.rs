@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.17
+// Version: 0.1.18
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -595,6 +595,81 @@ fn open_verified_windows_file_with_share(
     Ok(Some(handle))
 }
 
+/// A single independently verified file, with its ancestor directories pinned.
+/// No path-based deletion or recursive cleanup is exposed.
+#[cfg(windows)]
+pub struct PreparedWindowsPayloadFile {
+    path: PathBuf,
+    handle: Option<fs::File>,
+    _directories: std::collections::HashMap<PathBuf, fs::File>,
+}
+
+#[cfg(windows)]
+impl PreparedWindowsPayloadFile {
+    pub fn is_present(&self) -> bool {
+        self.handle.is_some()
+    }
+
+    /// Caller must durably persist the exact file intent first.
+    pub fn remove(self) -> Result<(), PackageEngineError> {
+        let handle = self.handle.ok_or(invalid("verified payload file is absent"))?;
+        remove_verified_windows_handle(handle)?;
+        match fs::symlink_metadata(&self.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(PackageEngineError::Io(error)),
+            Ok(_) => Err(invalid("verified payload file removal is not confirmed")),
+        }
+    }
+}
+
+/// @dev-id TI-WIN-SCOPED-PAYLOAD-010
+/// Verify the root and exact file object, including content and hard-link
+/// count, under live directory handles. An absent file is only an observation;
+/// the caller must require a matching durable pending intent before replay.
+#[cfg(windows)]
+pub fn prepare_verified_windows_payload_file(
+    root: &Path,
+    root_identity: &str,
+    path: &str,
+    size_bytes: u64,
+    sha256: &str,
+    file_identity: &str,
+) -> Result<PreparedWindowsPayloadFile, PackageEngineError> {
+    if !root.is_absolute() || root.parent().is_none() || root_identity == file_identity {
+        return Err(invalid("invalid scoped payload root or identity"));
+    }
+    let mut directories = std::collections::HashMap::new();
+    pin_retention_ancestors(root, &mut directories)?;
+    let root_handle = directories
+        .get(root)
+        .ok_or(invalid("scoped payload root handle is missing"))?;
+    if windows_file_identity(root_handle)? != root_identity {
+        return Err(invalid("scoped payload root identity changed"));
+    }
+    let item = OwnedFile {
+        path: path.to_owned(),
+        size_bytes,
+        sha256: sha256.to_owned(),
+    };
+    let full = checked_file_path(root, &item)?;
+    let parent = full
+        .parent()
+        .ok_or(invalid("scoped payload file has no parent"))?;
+    pin_retention_ancestors(parent, &mut directories)?;
+    let handle = open_verified_windows_file_with_share(&full, &item, WINDOWS_FILE_SHARE_READ)?;
+    if let Some(file) = &handle {
+        require_single_windows_link(file)?;
+        if windows_file_identity(file)? != file_identity {
+            return Err(invalid("scoped payload file identity changed"));
+        }
+    }
+    Ok(PreparedWindowsPayloadFile {
+        path: full,
+        handle,
+        _directories: directories,
+    })
+}
+
 /// @dev-id TI-WIN-RETENTION-PREFLIGHT-001
 /// @purpose Pin and verify all selected files with DELETE access, without deleting.
 /// @contract Input must originate from an independently verified package inventory.
@@ -1009,6 +1084,61 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::rename(&original, &path).unwrap();
         assert_eq!(capture(), first);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scoped_payload_removes_only_exact_verified_handle() {
+        let (base, target) = fixture();
+        let path = target.join("bin/hello.txt");
+        let original = base.join("original.txt");
+        let foreign = target.join("user-notes.txt");
+        fs::write(&foreign, b"preserve").unwrap();
+        let digest = format!("{:x}", Sha256::digest(b"trusted contents"));
+        let guard =
+            pin_verified_windows_retention(&target, [("bin/hello.txt", 16, digest.as_str())])
+                .unwrap();
+        let root_id = guard.root_identity().to_owned();
+        let file_id = guard.file_identities()[0].clone();
+        drop(guard);
+        let prepare = || {
+            prepare_verified_windows_payload_file(
+                &target,
+                &root_id,
+                "bin/hello.txt",
+                16,
+                &digest,
+                &file_id,
+            )
+        };
+        fs::rename(&path, &original).unwrap();
+        fs::copy(&original, &path).unwrap();
+        assert!(prepare().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"trusted contents");
+        fs::remove_file(&path).unwrap();
+        fs::rename(&original, &path).unwrap();
+        assert!(
+            prepare_verified_windows_payload_file(
+                &target,
+                &file_id,
+                "bin/hello.txt",
+                16,
+                &digest,
+                &root_id,
+            )
+            .is_err()
+        );
+        let prepared = prepare().unwrap();
+        assert!(prepared.is_present());
+        assert!(fs::write(&path, b"changed").is_err());
+        assert!(fs::rename(&target, base.join("moved")).is_err());
+        prepared.remove().unwrap();
+        let absent = prepare().unwrap();
+        assert!(!absent.is_present());
+        assert!(absent.remove().is_err());
+        assert_eq!(fs::read(&foreign).unwrap(), b"preserve");
+        assert!(target.join("bin").is_dir());
         fs::remove_dir_all(base).unwrap();
     }
 

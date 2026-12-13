@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.13
+// Version: 0.4.14
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -1363,6 +1363,91 @@ mod tests {
             assert!(
                 repository
                     .cancel_unstarted_scoped_removal_checkpoint(&stored)
+                    .await
+                    .is_err()
+            );
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scoped_payload_checkpoint_survives_reload_and_rejects_skipped_intent() {
+        let root = temporary_directory();
+        let repository = JsonOperationJournalRepository::new(
+            JsonOperationJournalRepositoryOptions::new(&root).unwrap(),
+        );
+        block_on(async {
+            let mut entry = sample_entry("ci.scoped-payload");
+            entry.operation = InstallerOperationType::Uninstall;
+            entry.phase = InstallerOperationPhase::ApplyingIntegrations;
+            let mut plan = shortcut_removal::tests::scoped_fixture();
+            entry.shortcut_removal_plan = Some(plan.clone());
+            repository
+                .save_shortcut_removal_checkpoint(&entry)
+                .await
+                .unwrap();
+            for advance in [
+                ShortcutRemovalPlan::begin_scoped_link,
+                ShortcutRemovalPlan::confirm_scoped_link,
+                ShortcutRemovalPlan::begin_scoped_quarantine,
+                ShortcutRemovalPlan::confirm_scoped_quarantine,
+                ShortcutRemovalPlan::begin_scoped_state_removal,
+                ShortcutRemovalPlan::confirm_scoped_state_removal,
+            ] {
+                advance(&mut plan).unwrap();
+                entry.shortcut_removal_plan = Some(plan.clone());
+                repository
+                    .save_shortcut_removal_checkpoint(&entry)
+                    .await
+                    .unwrap();
+            }
+            let initial = entry.clone();
+            plan.begin_scoped_payload_file().unwrap();
+            let mut skipped = entry.clone();
+            let mut confirmed = plan.clone();
+            confirmed.confirm_scoped_payload_file().unwrap();
+            skipped.shortcut_removal_plan = Some(confirmed.clone());
+            assert!(
+                repository
+                    .save_shortcut_removal_checkpoint(&skipped)
+                    .await
+                    .is_err()
+            );
+            entry.shortcut_removal_plan = Some(plan);
+            repository
+                .save_shortcut_removal_checkpoint(&entry)
+                .await
+                .unwrap();
+            let stored = repository.get(&entry.package_id).await.unwrap().unwrap();
+            assert!(
+                stored
+                    .shortcut_removal_plan
+                    .as_ref()
+                    .unwrap()
+                    .scoped_payload_pending()
+            );
+            repository
+                .save_shortcut_removal_checkpoint(&skipped)
+                .await
+                .unwrap();
+            assert!(
+                repository
+                    .save_shortcut_removal_checkpoint(&initial)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                repository
+                    .get(&entry.package_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .shortcut_removal_plan,
+                Some(confirmed)
+            );
+            assert!(
+                repository
+                    .finish_shortcut_removal_checkpoint(&skipped)
                     .await
                     .is_err()
             );

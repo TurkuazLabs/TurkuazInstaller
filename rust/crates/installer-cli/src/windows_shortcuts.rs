@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.46
+// Version: 0.1.47
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1920,15 +1920,15 @@ mod tests {
                     .unwrap()
                     .begin_scoped_state_removal()
                     .unwrap();
-                let removal_anchor =
-                    turkuaz_installer_install_state_store::ShortcutRemovalAnchor {
-                        state: state.get(&package).await.unwrap().unwrap(),
-                        operation_id: reserved.operation_id,
-                        plan_sha256: turkuaz_installer_domain::artifact_digest::ArtifactDigest::parse_sha256(
+                let removal_anchor = turkuaz_installer_install_state_store::ShortcutRemovalAnchor {
+                    state: state.get(&package).await.unwrap().unwrap(),
+                    operation_id: reserved.operation_id,
+                    plan_sha256:
+                        turkuaz_installer_domain::artifact_digest::ArtifactDigest::parse_sha256(
                             quarantine_plan.plan_sha256(),
                         )
                         .unwrap(),
-                    };
+                };
                 {
                     let lock = FileOperationLockOptions::new(root.join("locks")).unwrap();
                     let _lease =

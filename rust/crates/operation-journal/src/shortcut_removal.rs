@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
 // Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
 // Modul - Rust Repository Contract
-// Version: 0.1.7
+// Version: 0.1.8
 // Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -132,6 +132,14 @@ pub enum ShortcutRemovalStep {
     RemoveReceipt,
 }
 
+/// Mutable prefix over the immutable current-then-previous file list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+struct ScopedPayloadProgress {
+    confirmed: usize,
+    pending: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub struct ShortcutRemovalPlan {
@@ -141,6 +149,8 @@ pub struct ShortcutRemovalPlan {
     items: Vec<ShortcutRemovalItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     publication_scope: Option<TwoPublicationRemovalScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scoped_payload_progress: Option<ScopedPayloadProgress>,
     plan_sha256: String,
     confirmed_steps: usize,
     pending: bool,
@@ -163,6 +173,7 @@ impl ShortcutRemovalPlan {
             receipt_folder_id,
             items,
             publication_scope: None,
+            scoped_payload_progress: None,
             plan_sha256: String::new(),
             confirmed_steps: 0,
             pending: false,
@@ -221,6 +232,7 @@ impl ShortcutRemovalPlan {
         initial.validate()?;
         if initial.confirmed_steps != 0
             || initial.pending
+            || initial.scoped_payload_progress.is_some()
             || self.identity != initial.identity
             || self.receipt_sha256 != initial.receipt_sha256
             || self.receipt_folder_id != initial.receipt_folder_id
@@ -256,6 +268,65 @@ impl ShortcutRemovalPlan {
 
     pub fn confirmed_steps(&self) -> usize {
         self.confirmed_steps
+    }
+
+    pub fn scoped_payload_confirmed(&self) -> usize {
+        self.scoped_payload_progress
+            .map_or(0, |progress| progress.confirmed)
+    }
+
+    pub fn scoped_payload_pending(&self) -> bool {
+        self.scoped_payload_progress
+            .is_some_and(|progress| progress.pending)
+    }
+
+    /// File order is the immutable plan order: current, then previous.
+    /// No filesystem path is accepted from the mutable progress record.
+    pub fn next_scoped_payload_file(
+        &self,
+    ) -> Option<(&PublicationRemovalEvidence, &RetentionFile)> {
+        if self.pending || self.next_step() != Some(ShortcutRemovalStep::RemovePayload) {
+            return None;
+        }
+        let scope = self.publication_scope.as_ref()?;
+        let index = self.scoped_payload_confirmed();
+        if index < scope.current.files.len() {
+            Some((&scope.current, &scope.current.files[index]))
+        } else {
+            scope
+                .previous
+                .files
+                .get(index - scope.current.files.len())
+                .map(|file| (&scope.previous, file))
+        }
+    }
+
+    /// Persist this intent before marking the selected verified handle.
+    /// The workflow must independently prove the remaining quarantine scope.
+    pub fn begin_scoped_payload_file(&mut self) -> Result<(), JournalError> {
+        self.validate()?;
+        if self.scoped_payload_pending() || self.next_scoped_payload_file().is_none() {
+            return Err(invalid("scoped payload file intent is not available"));
+        }
+        self.scoped_payload_progress = Some(ScopedPayloadProgress {
+            confirmed: self.scoped_payload_confirmed(),
+            pending: true,
+        });
+        Ok(())
+    }
+
+    /// Caller proves absence of the exact pending file and validates all
+    /// remaining evidence. Finishing this prefix never authorizes root deletion.
+    pub fn confirm_scoped_payload_file(&mut self) -> Result<(), JournalError> {
+        self.validate()?;
+        if !self.scoped_payload_pending() || self.next_scoped_payload_file().is_none() {
+            return Err(invalid("scoped payload file confirmation is not available"));
+        }
+        self.scoped_payload_progress = Some(ScopedPayloadProgress {
+            confirmed: self.scoped_payload_confirmed() + 1,
+            pending: false,
+        });
+        Ok(())
     }
 
     pub fn pending(&self) -> bool {
@@ -368,7 +439,9 @@ impl ShortcutRemovalPlan {
             || !self.pending
             || self.next_step() != Some(ShortcutRemovalStep::RemoveInstalledState)
         {
-            return Err(invalid("scoped state removal confirmation is not available"));
+            return Err(invalid(
+                "scoped state removal confirmation is not available",
+            ));
         }
         self.confirmed_steps += 1;
         self.pending = false;
@@ -409,6 +482,20 @@ impl ShortcutRemovalPlan {
                 return Err(invalid("scoped removal cannot progress beyond state"));
             }
         }
+        if let Some(progress) = self.scoped_payload_progress {
+            let scope = self.publication_scope.as_ref().ok_or(invalid(
+                "payload progress requires a scoped removal",
+            ))?;
+            let total = scope.current.files.len() + scope.previous.files.len();
+            if self.pending
+                || self.next_step() != Some(ShortcutRemovalStep::RemovePayload)
+                || progress.confirmed > total
+                || (progress.pending && progress.confirmed == total)
+                || (!progress.pending && progress.confirmed == 0)
+            {
+                return Err(invalid("invalid scoped payload progress"));
+            }
+        }
         // Reuse creation evidence validation, without claiming that these
         // reconstructed records are the original creation journal.
         let mut evidence = ShortcutCreationPlan::new(
@@ -436,6 +523,18 @@ impl ShortcutRemovalPlan {
             || self.plan_sha256 != previous.plan_sha256
         {
             return false;
+        }
+        if self.scoped_payload_progress != previous.scoped_payload_progress {
+            let mut expected = previous.clone();
+            let result = if previous.scoped_payload_pending() {
+                expected.confirm_scoped_payload_file()
+            } else {
+                expected.begin_scoped_payload_file()
+            };
+            return result.is_ok() && expected == *self;
+        }
+        if self.scoped_payload_progress.is_some() {
+            return self == previous;
         }
         self == previous
             || (!previous.pending
@@ -575,6 +674,55 @@ pub(super) mod tests {
         assert!(plan.begin_scoped_state_removal().is_err());
         assert!(plan.begin_next().is_err());
         assert!(!plan.is_complete());
+    }
+
+    #[test]
+    fn scoped_payload_prefix_is_monotonic_and_keeps_root_removal_disabled() {
+        let mut plan = scoped_fixture();
+        let initial = plan.clone();
+        assert!(plan.begin_scoped_payload_file().is_err());
+        plan.begin_scoped_link().unwrap();
+        plan.confirm_scoped_link().unwrap();
+        plan.begin_scoped_quarantine().unwrap();
+        plan.confirm_scoped_quarantine().unwrap();
+        plan.begin_scoped_state_removal().unwrap();
+        plan.confirm_scoped_state_removal().unwrap();
+        let before_files = plan.clone();
+        for (index, version) in ["1.0.0", "0.9.0"].into_iter().enumerate() {
+            assert_eq!(
+                plan.next_scoped_payload_file().unwrap().0.release.version,
+                version
+            );
+            assert!(plan.confirm_scoped_payload_file().is_err());
+            let before = plan.clone();
+            plan.begin_scoped_payload_file().unwrap();
+            assert!(plan.follows(&before));
+            assert!(plan.begin_scoped_payload_file().is_err());
+            let pending = plan.clone();
+            plan.confirm_scoped_payload_file().unwrap();
+            assert!(plan.follows(&pending));
+            assert!(!plan.follows(&before));
+            assert!(!pending.follows(&plan));
+            assert_eq!(plan.scoped_payload_confirmed(), index + 1);
+            assert_eq!(plan.plan_sha256(), initial.plan_sha256());
+        }
+        assert!(plan.next_scoped_payload_file().is_none());
+        assert!(plan.begin_scoped_payload_file().is_err());
+        assert!(plan.begin_next().is_err());
+        assert!(!plan.is_complete());
+        assert!(plan.verify_initial_evidence(&initial).is_ok());
+        assert!(!plan.follows(&before_files));
+        let restored: ShortcutRemovalPlan =
+            serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+        assert_eq!(restored, plan);
+        assert!(restored.validate().is_ok());
+        let mut invalid_progress = restored;
+        invalid_progress
+            .scoped_payload_progress
+            .as_mut()
+            .unwrap()
+            .confirmed += 1;
+        assert!(invalid_progress.validate().is_err());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/shortcut_uninstall_preflight.rs
 // Amac: Guncellenmis kurulum icin bagimsiz ve salt okunur kaldirma plani hazirlamak
 // Modul - Rust Windows Service
-// Version: 0.1.4
+// Version: 0.1.5
 // Aciklama: Iki verified artifact, live publication ve bound receipt kanitlarini birlestirir
 // Bagimli Oldugu Katman: Service | Security | Repo
 
@@ -634,8 +634,7 @@ impl InstallWorkflow {
                         }
                         Some(entry.clone())
                     } else {
-                        if current_user_sid_sha256().map_err(InstallWorkflowError::Package)?
-                            != user
+                        if current_user_sid_sha256().map_err(InstallWorkflowError::Package)? != user
                         {
                             return Err(invalid("state removal user changed"));
                         }

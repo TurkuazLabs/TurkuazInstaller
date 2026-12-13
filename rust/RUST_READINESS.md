@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.11
+Version: 1.2.12
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -219,6 +219,23 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   kapsar. Exact-head CI gereklidir.
 - Payload disposition ve receipt cleanup kapali; tam guc kesintisi
   dayanikliligi veya production kabul iddiasi yoktur.
+
+### Scoped payload file prefix ve Windows handle disposition
+
+- 90. asama #49006448956 Windows SUCCESS, Linux rustfmt FAIL;
+  gozlenen format diagnostic duzeltmeleri uygulandi.
+- Scoped journal immutable current/previous dosya listesi uzerinde
+  ayri monoton intent/confirm prefix tutar; eski plan digest ve JSON
+  korunur. Skipped intent, stale checkpoint ve root finish reddedilir.
+- Windows adapter tek dosyayi root ID, file ID, boyut, SHA-256 ve
+  hard-link kontrolu ile pinler; disposition sadece o handle'a uygulanir.
+  Missing file gozlemi tek basina replay yetkisi degildir.
+- Regression: exact handle removal, byte-identical replacement refusal,
+  foreign file preservation, journal reload ve monoton prefix.
+  Yeni exact-head CI gerekli.
+- Runtime scoped payload disposition henuz baglanmadi: once kismi
+  quarantine remaining-set ve metadata dogrulamasi tamamlanmali.
+  Recursive root deletion veya receipt cleanup etkinlestirilmedi.
 
 ## Henuz acik kabul kapilari
 
