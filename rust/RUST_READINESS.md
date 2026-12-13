@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.24
+Version: 1.2.25
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -410,6 +410,20 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   negatif fixture eklendi; gercek test sonucu henuz yok.
 - Iki imzali surumun ortak edinimi ve kanonik uninstall/recover
   dispatch entegrasyonu acik. Yeni silme yetkisi veya release yok.
+
+### Ortak imzali offline kaynak adapteri
+
+- 102. asama #49141398327 Linux/Windows SUCCESS.
+- 103. asama #49141723159 Windows SUCCESS; Linux rustfmt tek
+  diagnostic FAIL. Exact diagnostic uygulandi.
+- Offline install ve signed retention audit tek bounded bundle
+  source adapterini kullanir; CMS, package ID, optional exact version,
+  artifact digest ve policy snapshot ayni akista dogrulanir.
+- Extraction guard kaynak kullanimi bitene kadar yasamaya devam eder.
+  Yanlis imzali surum icin state korunumu ve extraction cleanup
+  negatif smoke senaryosu eklendi. Yeni aday CI gerekli.
+- Iki kaynakli uninstall/recover baglantisi ve gercek Windows 10/11
+  kabul kapilari acik. Yeni silme yetkisi, merge veya release yok.
 
 ## Henuz acik kabul kapilari
 

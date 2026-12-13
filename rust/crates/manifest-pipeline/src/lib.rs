@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/manifest-pipeline/src/lib.rs
 // Amac: Bounded input, package trust policy ve detached CMS verification'i sirasiyla calistirmak
 // Modul - Rust Library
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: Imza dogrulanmadan UTF-8 decode veya YAML parse icin icerik dondurmez
 // Bagimli Oldugu Katman: Application
 
@@ -38,9 +38,8 @@ impl fmt::Display for VerifiedManifestError {
                 .write_str("No manifest signer trust policy is configured for this package."),
             Self::Verification(error) => write!(formatter, "{error}"),
             Self::ManifestParse(error) => write!(formatter, "{error}"),
-            Self::PackageIdentityMismatch => {
-                formatter.write_str("Signed manifest package ID does not match the requested package.")
-            }
+            Self::PackageIdentityMismatch => formatter
+                .write_str("Signed manifest package ID does not match the requested package."),
         }
     }
 }

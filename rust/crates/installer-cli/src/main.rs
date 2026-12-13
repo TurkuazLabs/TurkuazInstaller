@@ -6,7 +6,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/main.rs
 // Amac: Imzali Turkuaz release metadata alarak dogrulanmis full paketi kurmak veya ileri surume guncellemek
 // Modul - Rust Binary
-// Version: 0.2.51
+// Version: 0.2.52
 // Aciklama: HTTPS release intake, package build, install/update/repair/rollback, dogrulama ve kurulu uygulamayi baslatma CLI'sidir; setup acilisinda etkileşimli kurulum akisi sunar
 // Bagimli Oldugu Katman: Application | Tool
 
@@ -45,7 +45,7 @@ use turkuaz_installer_operation_lock::FileOperationLockOptions;
 use turkuaz_installer_package_engine::{
     MAXIMUM_SETUP_THEME_BYTES, PackageExtractionLimits, SetupThemeConfig, SetupThemePreset,
     build_full_package_with_entry_point, create_self_extracting_setup, create_unsigned_local_setup,
-    extract_embedded_setup_bundle, extract_setup_bundle, install_unsigned_local_setup,
+    extract_embedded_setup_bundle, install_unsigned_local_setup,
     uninstall_local_install, write_setup_bundle_with_theme,
 };
 use url::Url;
@@ -53,6 +53,7 @@ use url::Url;
 #[cfg(all(windows, feature = "setup-gui"))]
 mod setup_gui;
 
+mod verified_bundle;
 mod web_setup;
 
 #[cfg(all(windows, feature = "setup-authoring-gui"))]
@@ -895,35 +896,10 @@ async fn install_bundle_with_options(
     let target_directory = absolute_path(Path::new(required(&values, "target")?))?;
     let data_root = absolute_path(Path::new(required(&values, "data-root")?))?;
     std::fs::create_dir_all(&data_root)?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let extraction_directory = data_root.join(format!(".setup-bundle-{}-{nonce}", process::id()));
-    let extraction_path = extraction_directory.clone();
-    let bundle_path_for_worker = bundle_path.clone();
-    let files = tokio::task::spawn_blocking(move || {
-        extract_setup_bundle(bundle_path_for_worker, extraction_path)
-    })
-    .await??;
-    let _extraction_guard = SetupBundleExtractionGuard(files.root().to_path_buf());
-
-    let manifest = std::fs::read(files.manifest_path())?;
-    let signature = std::fs::read(files.signature_path())?;
-    let (policy_bytes, _) = read_bounded_local_file(&trust_path, 1024 * 1024)?;
-    let trust_store = YamlManifestTrustPolicyRepository::from_snapshot(&policy_bytes)?;
-    let mut manifest_source = std::io::Cursor::new(manifest.as_slice());
-    let mut signature_source = std::io::Cursor::new(signature.as_slice());
-    let release = read_verified_release(
-        &mut manifest_source,
-        &mut signature_source,
-        Some(manifest.len() as u64),
-        Some(signature.len() as u64),
-        &package_id,
-        &trust_store,
-    )
-    .await?;
-    let verified_artifact =
-        verify_staged_artifact(files.artifact_path(), release.artifact()).await?;
+    let bundle =
+        verified_bundle::load(bundle_path, &trust_path, &data_root, &package_id, None).await?;
+    let release = bundle.release;
+    let verified_artifact = bundle.artifact;
 
     recover_pending_journal(&package_id, &target_directory, &data_root).await?;
 
@@ -1074,14 +1050,6 @@ fn quote_recovery_argument(value: &str) -> String {
         format!("'{}'", value.replace('\'', "''"))
     } else {
         format!("'{}'", value.replace('\'', "'\\''"))
-    }
-}
-
-struct SetupBundleExtractionGuard(PathBuf);
-
-impl Drop for SetupBundleExtractionGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -2175,44 +2143,20 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
             let count = if let Some((bundle, trust)) = signed_audit {
                 let bundle_path = absolute_path(Path::new(bundle))?;
                 let trust_path = absolute_path(Path::new(trust))?;
-                let nonce = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)?
-                    .as_nanos();
-                let extraction =
-                    data_root.join(format!(".retention-audit-{}-{nonce}", process::id()));
-                let files = tokio::task::spawn_blocking(move || {
-                    extract_setup_bundle(bundle_path, extraction)
-                })
-                .await??;
-                let _guard = SetupBundleExtractionGuard(files.root().to_path_buf());
-                let manifest = std::fs::read(files.manifest_path())?;
-                let signature = std::fs::read(files.signature_path())?;
-                // Hash exactly the trust bytes used by this audit, not a second
-                // independent read of the operator-supplied policy file.
-                let (policy_bytes, _) = read_bounded_local_file(&trust_path, 1024 * 1024)?;
-                let trust_store = YamlManifestTrustPolicyRepository::from_snapshot(&policy_bytes)?;
-                let release = read_verified_release(
-                    &mut std::io::Cursor::new(manifest.as_slice()),
-                    &mut std::io::Cursor::new(signature.as_slice()),
-                    Some(manifest.len() as u64),
-                    Some(signature.len() as u64),
+                let bundle = verified_bundle::load(
+                    bundle_path,
+                    &trust_path,
+                    &data_root,
                     &package_id,
-                    &trust_store,
+                    Some(&version),
                 )
                 .await?;
-                if release.version() != &version {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "Signed audit bundle version does not match the requested version.",
-                    )
-                    .into());
-                }
-                let artifact =
-                    verify_staged_artifact(files.artifact_path(), release.artifact()).await?;
+                let stage_path = bundle.extraction_root().join("audit-payload");
+                let release = bundle.release;
                 let stage = turkuaz_installer_package_engine::stage_full_package(
-                    artifact,
+                    bundle.artifact,
                     &release,
-                    files.root().join("audit-payload"),
+                    stage_path,
                     PackageExtractionLimits::default(),
                 )
                 .await?;
@@ -2273,7 +2217,7 @@ async fn verify_command(retention_only: bool) -> Result<(), Box<dyn Error>> {
                             rollback_key,
                             windows_rollback_identity,
                             artifact_sha256: release.artifact().digest().to_string(),
-                            trust_policy_sha256: format!("{:x}", Sha256::digest(&policy_bytes)),
+                            trust_policy_sha256: bundle.trust_policy_sha256,
                             inventory_sha256,
                         },
                         files,

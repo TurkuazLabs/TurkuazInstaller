@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/scripts/windows-signed-bundle-smoke.ps1
 # Amac: Windows CI'da detached CMS imzali offline bundle lifecycle'ini calistirmak
 # Modul - PowerShell Acceptance Script
-# Version: 0.3.16
+# Version: 0.3.17
 # Aciklama: Imzali lifecycle ve tek Rust TurkuazSetup EXE'yi test eder, opsiyonel QA ornegi
 # Bagimli Oldugu Katman: QA | Tool
 param(
@@ -600,6 +600,15 @@ fn main() {
     if (!$signedAudit.Contains('Inactive publication matches verified signed package') -or
         $beforeAudit -cne (Get-ManagedStateFingerprint)) {
         throw 'Signed inactive audit did not preserve existing files.'
+    }
+    $wrongVersionArgs = $auditArgs + @(
+        '--audit-bundle', $versionOne.Bundle, '--audit-trust-store', $script:TrustStorePath
+    )
+    $wrongVersionAudit = Invoke-InstallerExpectFailure -Step 'signed audit rejects wrong release source' -Arguments $wrongVersionArgs
+    if (!$wrongVersionAudit.Contains('Signed audit bundle version does not match the requested version') -or
+        $beforeAudit -cne (Get-ManagedStateFingerprint) -or
+        @(Get-ChildItem -LiteralPath $script:DataRoot -Directory -Force -Filter '.setup-bundle-*').Count -ne 0) {
+        throw 'Wrong signed release source changed managed state or left an extraction directory.'
     }
     $previewArgs = $signedAuditArgs + @('--preview-cleanup', 'YES')
     $previewOne = Invoke-Installer -Step 'preview signed cleanup plan' -Arguments $previewArgs
