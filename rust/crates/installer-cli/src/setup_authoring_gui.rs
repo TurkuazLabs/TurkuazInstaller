@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.17
+// Version: 0.8.18
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -356,7 +356,52 @@ impl eframe::App for BuilderApp {
     }
 }
 
+/// @dev-id TI-STUDIO-KEYBOARD-001
+/// @contract Keyboard and toolbar use the same guarded project commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectCommand {
+    Open,
+    Save,
+    SaveAs,
+}
+
+impl ProjectCommand {
+    fn allowed(self, blocked: bool, workspace_open: bool) -> bool {
+        !blocked && (self == Self::Open || workspace_open)
+    }
+
+    fn shortcut(self) -> egui::KeyboardShortcut {
+        let modifiers = match self {
+            Self::SaveAs => egui::Modifiers {
+                shift: true,
+                ..egui::Modifiers::COMMAND
+            },
+            _ => egui::Modifiers::COMMAND,
+        };
+        let key = match self {
+            Self::Open => egui::Key::O,
+            Self::Save | Self::SaveAs => egui::Key::S,
+        };
+        egui::KeyboardShortcut::new(modifiers, key)
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Open => "Ctrl+O",
+            Self::Save => "Ctrl+S",
+            Self::SaveAs => "Ctrl+Shift+S",
+        }
+    }
+}
+
 impl BuilderApp {
+    fn project_commands_blocked(&self) -> bool {
+        self.build_receiver.is_some()
+            || self.pending_new_kind.is_some()
+            || self.pending_open_requested
+            || self.marketing_dialog.is_some()
+    }
+
     fn show(&mut self, context: &egui::Context) {
         self.poll_build();
         self.poll_source_check();
@@ -367,9 +412,8 @@ impl BuilderApp {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
 
-        let mut open_requested = false;
-        let mut save_requested = false;
-        let mut save_as_requested = false;
+        let mut project_command = None;
+        let commands_blocked = self.project_commands_blocked();
         let mut web_build_requested = false;
 
         egui::TopBottomPanel::top("setup-builder-header").show(context, |ui| {
@@ -395,35 +439,27 @@ impl BuilderApp {
             // Keep existing command handlers and wrap at narrow widths.
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .add_enabled(!is_building, egui::Button::new("Başlangıç"))
+                    .add_enabled(!commands_blocked, egui::Button::new("Başlangıç"))
                     .clicked()
                 {
                     self.workspace_open = false;
                     self.dialog_open = false;
                 }
-                if ui
-                    .add_enabled(!is_building, egui::Button::new("Proje aç"))
-                    .clicked()
-                {
-                    open_requested = true;
-                }
-                if ui
-                    .add_enabled(
-                        !is_building && self.workspace_open,
-                        egui::Button::new("Projeyi kaydet"),
-                    )
-                    .clicked()
-                {
-                    save_requested = true;
-                }
-                if ui
-                    .add_enabled(
-                        !is_building && self.workspace_open,
-                        egui::Button::new("Farklı kaydet…"),
-                    )
-                    .clicked()
-                {
-                    save_as_requested = true;
+                for (command, label) in [
+                    (ProjectCommand::Open, "Proje aç"),
+                    (ProjectCommand::Save, "Projeyi kaydet"),
+                    (ProjectCommand::SaveAs, "Farklı kaydet…"),
+                ] {
+                    if ui
+                        .add_enabled(
+                            command.allowed(commands_blocked, self.workspace_open),
+                            egui::Button::new(label),
+                        )
+                        .on_hover_text(command.hint())
+                        .clicked()
+                    {
+                        project_command = Some(command);
+                    }
                 }
                 ui.separator();
                 if ui.button("Pro özellikler").clicked() {
@@ -692,6 +728,24 @@ impl BuilderApp {
             });
         }
 
+        // Resolve shortcuts before showing dialogs so a key event cannot
+        // dismiss a modal and then execute a second project command.
+        if !self.project_commands_blocked() && project_command.is_none() {
+            project_command = context.input_mut(|input| {
+                [
+                    ProjectCommand::SaveAs,
+                    ProjectCommand::Save,
+                    ProjectCommand::Open,
+                ]
+                    .into_iter()
+                    .find(|command| {
+                        command.allowed(false, self.workspace_open)
+                            && input.consume_shortcut(&command.shortcut())
+                    })
+            });
+        }
+        let command_allowed = !self.project_commands_blocked();
+
         if self.pending_new_kind.is_some() {
             self.confirm_new_project(context);
         }
@@ -702,14 +756,16 @@ impl BuilderApp {
             self.show_marketing_dialog(context, dialog);
         }
 
-        if open_requested {
-            self.request_open_project();
-        }
-        if save_requested {
-            self.save_project();
-        }
-        if save_as_requested {
-            self.save_project_as();
+        if let Some(command) = project_command {
+            if command_allowed
+                && command.allowed(self.project_commands_blocked(), self.workspace_open)
+            {
+                match command {
+                    ProjectCommand::Open => self.request_open_project(),
+                    ProjectCommand::Save => self.save_project(),
+                    ProjectCommand::SaveAs => self.save_project_as(),
+                }
+            }
         }
         if web_build_requested {
             self.start_web_build();
@@ -1109,18 +1165,16 @@ impl BuilderApp {
                         package_state.label(),
                     );
                     if package_state == StudioPackageState::Stale {
-                        ui.small("Proje kaydı farklı veya okunamıyor; önce güncel paket oluşturun.");
+                        ui.small(
+                            "Proje kaydı farklı veya okunamıyor; önce güncel paket oluşturun.",
+                        );
                     }
                     ui.add_space(GAP_SM);
                     ui.separator();
                     ui.strong("2 · Kurulum çıktıları");
                     match self.project.installer_kind {
                         InstallerKind::Offline => {
-                            studio_output_file(
-                                ui,
-                                package_directory,
-                                "standard/TurkuazSetup.exe",
-                            );
+                            studio_output_file(ui, package_directory, "standard/TurkuazSetup.exe");
                             ui.small("İmzasız standart kurulum; yayıncı doğrulaması içermez.");
                             studio_output_file(
                                 ui,
@@ -1135,7 +1189,9 @@ impl BuilderApp {
                     ui.add_space(GAP_SM);
                     ui.separator();
                     ui.strong("3 · Yayın ve kurulum kabulü");
-                    ui.small("Dosya varlığı imza, içerik bütünlüğü veya kurulum testi kanıtı değildir.");
+                    ui.small(
+                        "Dosya varlığı imza, içerik bütünlüğü veya kurulum testi kanıtı değildir.",
+                    );
                     ui.colored_label(
                         setup_appearance::warning(ui),
                         "Bu ekranda Authenticode ve gerçek Windows kurulumu doğrulanmadı.",
@@ -1237,10 +1293,7 @@ impl BuilderApp {
             ui.add(egui::Label::new(summary).wrap());
             ui.add_space(GAP_SM);
             edit = ui
-                .add_enabled(
-                    self.build_receiver.is_none(),
-                    egui::Button::new("Düzenle"),
-                )
+                .add_enabled(self.build_receiver.is_none(), egui::Button::new("Düzenle"))
                 .clicked();
         });
         if edit {
@@ -2922,24 +2975,39 @@ fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
     ui.add_space(12.0);
 }
 
-fn folder_row(ui: &mut egui::Ui, label: &str, value: &mut String, picker_title: &str) {
-    field_label(ui, label);
-    ui.horizontal(|ui| {
-        let button_width = 112.0;
-        let width = (ui.available_width() - button_width - ui.spacing().item_spacing.x).max(160.0);
+/// Keep the picker within the available form width at narrow DPI layouts.
+fn path_picker_width(available: f32, spacing: f32) -> f32 {
+    const BUTTON_WIDTH: f32 = 112.0;
+    const MIN_INPUT_WIDTH: f32 = 160.0;
+    let inline = available - BUTTON_WIDTH - spacing;
+    if inline >= MIN_INPUT_WIDTH {
+        inline
+    } else {
+        available.max(1.0)
+    }
+}
+
+fn path_picker_row(ui: &mut egui::Ui, value: &mut String) -> bool {
+    let width = path_picker_width(ui.available_width(), ui.spacing().item_spacing.x);
+    let button_width = ui.available_width().min(112.0).max(1.0);
+    ui.horizontal_wrapped(|ui| {
         ui.add_sized(
             [width, ACTION_HEIGHT],
             egui::TextEdit::singleline(value).desired_width(width),
         );
-        if ui
-            .add_sized([button_width, ACTION_HEIGHT], egui::Button::new("Gözat…"))
+        ui.add_sized([button_width, ACTION_HEIGHT], egui::Button::new("Gözat…"))
             .clicked()
-        {
-            if let Some(path) = FileDialog::new().set_title(picker_title).pick_folder() {
-                *value = path.to_string_lossy().into_owned();
-            }
+    })
+    .inner
+}
+
+fn folder_row(ui: &mut egui::Ui, label: &str, value: &mut String, picker_title: &str) {
+    field_label(ui, label);
+    if path_picker_row(ui, value) {
+        if let Some(path) = FileDialog::new().set_title(picker_title).pick_folder() {
+            *value = path.to_string_lossy().into_owned();
         }
-    });
+    }
     ui.add_space(12.0);
 }
 
@@ -2952,29 +3020,18 @@ fn file_row(
     extensions: &[&str],
 ) {
     field_label(ui, label);
-    ui.horizontal(|ui| {
-        let button_width = 112.0;
-        let width = (ui.available_width() - button_width - ui.spacing().item_spacing.x).max(160.0);
-        ui.add_sized(
-            [width, ACTION_HEIGHT],
-            egui::TextEdit::singleline(value).desired_width(width),
-        );
-        if ui
-            .add_sized([button_width, ACTION_HEIGHT], egui::Button::new("Gözat…"))
-            .clicked()
-        {
-            let picker = FileDialog::new().set_title(picker_title);
-            // Executables on Linux/macOS usually have no .exe extension.
-            let picker = if extensions.is_empty() {
-                picker
-            } else {
-                picker.add_filter(filter_name, extensions)
-            };
-            if let Some(path) = picker.pick_file() {
-                *value = path.to_string_lossy().into_owned();
-            }
+    if path_picker_row(ui, value) {
+        let picker = FileDialog::new().set_title(picker_title);
+        // Executables on Linux/macOS usually have no .exe extension.
+        let picker = if extensions.is_empty() {
+            picker
+        } else {
+            picker.add_filter(filter_name, extensions)
+        };
+        if let Some(path) = picker.pick_file() {
+            *value = path.to_string_lossy().into_owned();
         }
-    });
+    }
     ui.add_space(12.0);
 }
 
@@ -4757,6 +4814,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn studio_project_command_guards_and_picker_geometry() {
+        for command in [
+            ProjectCommand::Open,
+            ProjectCommand::Save,
+            ProjectCommand::SaveAs,
+        ] {
+            assert!(!command.allowed(true, true));
+            assert!(!command.allowed(true, false));
+            assert!(command.allowed(false, true));
+            assert_eq!(
+                command.allowed(false, false),
+                command == ProjectCommand::Open
+            );
+        }
+        assert_ne!(
+            ProjectCommand::Save.shortcut(),
+            ProjectCommand::SaveAs.shortcut()
+        );
+        assert_eq!(path_picker_width(400.0, 8.0), 280.0);
+        assert_eq!(path_picker_width(250.0, 8.0), 250.0);
+        assert_eq!(path_picker_width(110.0, 8.0), 110.0);
     }
 
     #[test]

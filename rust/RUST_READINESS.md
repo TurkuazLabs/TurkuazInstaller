@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.54
+Version: 1.2.55
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -873,6 +873,21 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - New focused output-state regression wired into Windows CI.
   New candidate NOT RUN; native screenshots and clean-machine
   publisher/installation acceptance still open. No release.
+
+### Studio keyboard commands and responsive path forms
+
+- 135 exact SHA run #49326918915 Windows SUCCESS, Known Folders
+  10/10, output-state and compact shell tests PASS. Linux failed
+  on four formatting diagnostics, applied to exact source here.
+- Ctrl+O, Ctrl+S and Ctrl+Shift+S share the existing toolbar
+  project command dispatch; building, modal and workspace guards
+  apply before execution. No build shortcut or alternate save path.
+- Folder/file picker rows share responsive geometry and wrap at
+  narrow widths. Existing picker filters and user-confirmed paths
+  are retained.
+- Focused command policy and width tests added to Windows CI.
+  New candidate NOT RUN; actual keyboard, native DPI, focus and
+  screenshots remain manual acceptance gates. No production release.
 
 ## Henuz acik kabul kapilari
 
