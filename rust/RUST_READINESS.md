@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.51
+Version: 1.2.52
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -823,6 +823,23 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   reader manual acceptance still open.
 - Test-only example setup artifact #16743716940 was produced by
   the verified 131 Windows job; it is not a production release.
+
+### Studio compact chrome adoption
+
+- DevStandards v3.6.0 at 95f9ea8361a83fe71d93b470db725437115c9476:
+  BURAK-DESIGN-001, BURAK-THEME-001, architecture and Rust profile.
+- 132 exact SHA run #49285080877 Linux and Windows SUCCESS.
+- Studio reuses shared spacing, radii and semantic theme adapter.
+  Default 1440x820, minimum 1100x700; version remains build metadata.
+  Wrapped toolbar, scrollable navigation, compact cards and input
+  controls preserve existing project commands and editor hierarchy.
+  Running work takes precedence over stale status messages.
+- Production shell is exercised by a six-case headless render
+  regression (three themes, two sizes), verifying project and
+  active section preservation without triggering build or saving.
+  New CI pending. Real native DPI, keyboard/screen reader and
+  visual acceptance remain NOT RUN. No project schema or engine
+  change, new dependency or alternative build path.
 
 ## Henuz acik kabul kapilari
 
