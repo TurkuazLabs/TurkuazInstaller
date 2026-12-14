@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.49
+Version: 1.2.50
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -788,6 +788,23 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - New compile, layout and actual Windows visual evidence pending.
   128 Linux PASS remains the last verified green workspace result;
   previous Windows 9/10 remains open until the new run passes.
+
+### Shared package glyph and primary action colors
+
+- 130 exact SHA run #49268837622 Windows job SUCCESS, including
+  actual Known Folders 10/10, signed prefix and maintenance fixtures,
+  local destination layout and Studio inspector regressions.
+  Linux formatting failed on two wrapped review labels; exact
+  rustfmt diagnostics applied.
+- Shared vector package mark in local/signed headers and local
+  review card, with semantic primary/on-primary colors and native
+  DPI. Local header retains current page title and package identity.
+- Primary buttons in both setup paths and Studio use the active
+  semantic foreground/background pair rather than assuming white
+  or black. Existing native focus, click and enable logic retained.
+- Existing installer engine, project data, EULA, UAC and destructive
+  operation consent unchanged. New candidate CI and actual native
+  screenshots remain pending; conceptual reference is not evidence.
 
 ## Henuz acik kabul kapilari
 

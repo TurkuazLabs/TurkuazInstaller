@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/unsigned_local_gui.rs
 // Amac: Rust yerel standart kurulumunu cok asamali Windows sihirbazi ile sunmak
 // Modul - Rust GUI
-// Version: 0.5.17
+// Version: 0.5.18
 // Aciklama: Windows kaydini recycle sinirinda yeniden dogrulayan guvenli kurulum akisi
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -24,7 +24,8 @@ use turkuaz_installer_package_engine::{
 use crate::{
     setup_appearance::{self, Appearance},
     setup_window_layout::{
-        ACTION_HEIGHT, GAP_SM, GAP_XS, configure_compact_style, primary_action, step_track,
+        ACTION_HEIGHT, GAP_SM, GAP_XS, configure_compact_style, package_mark, primary_action,
+        step_track,
     },
     windows_elevation::{parse_resumed_arguments, request_elevated_setup},
     windows_install_scope::{
@@ -835,7 +836,10 @@ impl LocalInstaller {
                             .spacing([12.0, GAP_SM])
                             .show(ui, |ui| {
                                 ui.strong(language.text("Uygulama", "Application"));
-                                ui.label(&self.package_label);
+                                ui.horizontal_wrapped(|ui| {
+                                    package_mark(ui);
+                                    ui.strong(&self.package_label);
+                                });
                                 ui.end_row();
 
                                 ui.strong(language.text("Kurulum kapsamı", "Installation scope"));
@@ -848,7 +852,8 @@ impl LocalInstaller {
 
                                 ui.strong(language.text("Başlat menüsü", "Start menu"));
                                 ui.label(if self.entry_point.is_some() {
-                                    language.text("Kısayol oluşturulacak", "Shortcut will be created")
+                                    language
+                                        .text("Kısayol oluşturulacak", "Shortcut will be created")
                                 } else {
                                     language.text("Oluşturulmayacak", "No shortcut")
                                 });
@@ -856,7 +861,8 @@ impl LocalInstaller {
 
                                 ui.strong(language.text("Masaüstü", "Desktop"));
                                 ui.label(if self.entry_point.is_some() && self.desktop_shortcut {
-                                    language.text("Kısayol oluşturulacak", "Shortcut will be created")
+                                    language
+                                        .text("Kısayol oluşturulacak", "Shortcut will be created")
                                 } else {
                                     language.text("Oluşturulmayacak", "No shortcut")
                                 });
@@ -990,11 +996,16 @@ impl LocalInstaller {
                 .map(|settings| settings.title(self.language == WizardLanguage::English))
                 .unwrap_or(self.step.heading(self.language));
             ui.horizontal_wrapped(|ui| {
-                ui.strong(&self.package_label);
-                ui.separator();
-                ui.small(language.text("Kurulum sihirbazı", "Setup wizard"));
+                package_mark(ui);
+                ui.vertical(|ui| {
+                    ui.heading(title);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(&self.package_label);
+                        ui.separator();
+                        ui.small(language.text("Kurulum sihirbazı", "Setup wizard"));
+                    });
+                });
             });
-            ui.heading(title);
             let before = self.language;
             ui.horizontal_wrapped(|ui| {
                 ui.label("Dil / Language");
@@ -1064,8 +1075,8 @@ impl LocalInstaller {
                                 .add_enabled(
                                     self.step != WizardStep::License || self.license_accepted,
                                     primary_action(
+                                        ui,
                                         language.text("İleri  ›", "Next  ›"),
-                                        setup_appearance::primary(ui),
                                         110.0,
                                     ),
                                 )
@@ -1098,8 +1109,8 @@ impl LocalInstaller {
                                 .add_sized(
                                     [175.0, ACTION_HEIGHT],
                                     primary_action(
+                                        ui,
                                         language.text("Kurulumu başlat", "Install"),
-                                        setup_appearance::primary(ui),
                                         175.0,
                                     ),
                                 )

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_window_layout.rs
 // Amac: Standart kurulum penceresini gorev cubugu disinda ortalamak
 // Modul - Rust Windows Adapter
-// Version: 0.1.5
+// Version: 0.1.6
 // Aciklama: Ortak compact wizard olculeri, stil ve monitor calisma alani
 // Bagimli Oldugu Katman: Presentation | Tool
 
@@ -51,33 +51,53 @@ pub fn configure_compact_style(context: &eframe::egui::Context) {
     });
 }
 
-/// Use the configured palette, choosing a contrasting foreground.
+/// Shared theme-aware package glyph, drawn with vector strokes at native DPI.
+/// Decorative only: package identity is always provided as adjacent text.
 #[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
-pub fn primary_action(
-    label: &str,
-    fill: eframe::egui::Color32,
-    width: f32,
-) -> eframe::egui::Button<'_> {
+pub fn package_mark(ui: &mut eframe::egui::Ui) {
     use eframe::egui;
 
-    let linear = |channel: u8| {
-        let value = f32::from(channel) / 255.0;
-        if value <= 0.04045 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let luminance =
-        0.2126 * linear(fill.r()) + 0.7152 * linear(fill.g()) + 0.0722 * linear(fill.b());
-    let foreground = if luminance > 0.179 {
-        egui::Color32::BLACK
-    } else {
-        egui::Color32::WHITE
-    };
-    egui::Button::new(egui::RichText::new(label).strong().color(foreground))
-        .fill(fill)
-        .min_size(egui::vec2(width, ACTION_HEIGHT))
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
+    let fill = ui.visuals().selection.bg_fill;
+    let ink = ui.visuals().selection.stroke.color;
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(8), fill);
+    let center = rect.center();
+    let point = |x, y| center + egui::vec2(x, y);
+    let stroke = egui::Stroke::new(1.8, ink);
+    ui.painter().add(egui::Shape::closed_line(
+        vec![
+            point(0.0, -9.0),
+            point(11.0, -3.0),
+            point(0.0, 3.0),
+            point(-11.0, -3.0),
+        ],
+        stroke,
+    ));
+    ui.painter().add(egui::Shape::line(
+        vec![point(-11.0, 3.0), point(0.0, 9.0), point(11.0, 3.0)],
+        stroke,
+    ));
+}
+
+/// Use the active semantic primary/on-primary pair, including native
+/// Windows high contrast. Keep the native button's focus and click semantics.
+#[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
+pub fn primary_action<'a>(
+    ui: &eframe::egui::Ui,
+    label: &'a str,
+    width: f32,
+) -> eframe::egui::Button<'a> {
+    use eframe::egui;
+
+    let selection = &ui.visuals().selection;
+    egui::Button::new(
+        egui::RichText::new(label)
+            .strong()
+            .color(selection.stroke.color),
+    )
+    .fill(selection.bg_fill)
+    .min_size(egui::vec2(width, ACTION_HEIGHT))
 }
 
 /// Display actual wizard navigation, never an estimated installation percent.

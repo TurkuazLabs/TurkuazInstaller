@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Koyu renkli Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.12
+// Version: 0.8.13
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -25,7 +25,10 @@ use turkuaz_installer_package_engine::{
 };
 use url::Url;
 
-use crate::setup_appearance::{self, Appearance};
+use crate::{
+    setup_appearance::{self, Appearance},
+    setup_window_layout::primary_action,
+};
 
 #[cfg(windows)]
 #[path = "windows_documents.rs"]
@@ -512,8 +515,7 @@ impl eframe::App for BuilderApp {
                         let build_clicked = ui
                             .add_enabled(
                                 !is_building,
-                                egui::Button::new("1  Uygulama paketini hazırla")
-                                    .fill(setup_appearance::primary(ui)),
+                                primary_action(ui, "1  Uygulama paketini hazırla", 180.0),
                             )
                             .clicked();
                         if build_clicked {
@@ -1356,7 +1358,7 @@ impl BuilderApp {
                         if ui
                             .add_enabled(
                                 !is_building,
-                                egui::Button::new("Sonraki bölüm →").fill(palette.accent),
+                                primary_action(ui, "Sonraki bölüm →", 140.0),
                             )
                             .clicked()
                         {
@@ -1366,7 +1368,7 @@ impl BuilderApp {
                         if ui
                             .add_enabled(
                                 !is_building,
-                                egui::Button::new("Kurulum EXE'sini oluştur").fill(palette.accent),
+                                primary_action(ui, "Kurulum EXE'sini oluştur", 180.0),
                             )
                             .clicked()
                         {
@@ -1519,7 +1521,7 @@ impl BuilderApp {
             if ui
                 .add_sized(
                     [ui.available_width(), 40.0],
-                    egui::Button::new("03  Kurulum tasarımını aç").fill(palette.accent),
+                    primary_action(ui, "03  Kurulum tasarımını aç", 180.0),
                 )
                 .clicked()
             {
