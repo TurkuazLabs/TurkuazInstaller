@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_gui.rs
 // Amac: Self-extracting Turkuaz setup icin Windows masaustu kurulum sihirbazini sunmak
 // Modul - Rust GUI Module
-// Version: 0.3.8
+// Version: 0.3.9
 // Aciklama: GUI'den install, update, repair, rollback ve onayli uninstall islemlerini yonetir
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -400,7 +400,7 @@ impl eframe::App for SetupApp {
                         "○"
                     };
                     let color = if index <= self.step {
-                        setup_appearance::primary(ui)
+                        setup_appearance::primary_text(ui)
                     } else {
                         ui.visuals().weak_text_color()
                     };
@@ -696,7 +696,7 @@ impl eframe::App for SetupApp {
                                 } else {
                                     ui.group(|ui| {
                                         ui.colored_label(
-                                            setup_appearance::primary(ui),
+                                            setup_appearance::primary_text(ui),
                                             egui::RichText::new("Güvenlik denetimi").strong(),
                                         );
                                         ui.label(

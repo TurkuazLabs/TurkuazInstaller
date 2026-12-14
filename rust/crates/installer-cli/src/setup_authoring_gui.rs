@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.19
+// Version: 0.8.20
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -286,7 +286,7 @@ struct StudioPalette {
 
 fn studio_palette(ui: &egui::Ui) -> StudioPalette {
     StudioPalette {
-        accent: setup_appearance::primary(ui),
+        accent: setup_appearance::primary_text(ui),
         surface: ui.visuals().window_fill,
         border: ui.visuals().window_stroke.color,
         hover: ui.visuals().widgets.hovered.bg_fill,
@@ -739,7 +739,11 @@ impl BuilderApp {
                 egui::SidePanel::right("setup-builder-preview")
                     .resizable(false)
                     .default_width(310.0)
-                    .show(context, |ui| self.draw_preview(ui));
+                    .show(context, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("studio-overview-preview-scroll")
+                            .show(ui, |ui| self.draw_preview(ui));
+                    });
 
                 egui::CentralPanel::default().show(context, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| self.draw_workspace(ui));
@@ -1289,7 +1293,7 @@ impl BuilderApp {
         studio_card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
-                    setup_appearance::primary(ui),
+                    setup_appearance::primary_text(ui),
                     egui::RichText::new(format!("{:02}", index + 1)).strong(),
                 );
                 ui.strong(title);
@@ -1386,7 +1390,7 @@ impl BuilderApp {
             ui.add(
                 egui::ProgressBar::new((self.active_step + 1) as f32 / 4.0)
                     .desired_height(7.0)
-                    .fill(palette.accent),
+                    .fill(setup_appearance::primary(ui)),
             );
             ui.label(
                 egui::RichText::new(
@@ -2153,7 +2157,7 @@ impl BuilderApp {
                 .weak(),
         );
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("Önizleme:").size(13.0));
             self.preview_theme.choose(ui);
         });
@@ -2165,7 +2169,6 @@ impl BuilderApp {
                 let background = visuals.panel_fill;
                 let surface = visuals.window_fill;
                 let text = visuals.text_color();
-                let accent = visuals.selection.bg_fill;
                 egui::Frame::group(ui.style())
                     .inner_margin(egui::Margin::symmetric(16, 14))
                     .fill(background)
@@ -2174,7 +2177,7 @@ impl BuilderApp {
                         *ui.visuals_mut() = visuals;
                         ui.set_min_width(240.0);
                         ui.colored_label(
-                            accent,
+                            setup_appearance::primary_text(ui),
                             egui::RichText::new("TURKUAZ SETUP").size(12.0).strong(),
                         );
                         ui.add_space(10.0);
@@ -4793,7 +4796,7 @@ mod tests {
                     let palette = studio_palette(ui);
                     assert_eq!(palette.surface, ui.visuals().window_fill);
                     assert_eq!(palette.border, ui.visuals().window_stroke.color);
-                    assert_eq!(palette.accent, ui.visuals().selection.bg_fill);
+                    assert_eq!(palette.accent, setup_appearance::primary_text(ui));
                 });
             });
         }

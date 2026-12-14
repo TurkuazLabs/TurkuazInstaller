@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_appearance.rs
 // Amac: Kurulum arayuzunde merkezi semantik renk ve tema cozumlemesi
 // Modul - Rust Presentation
-// Version: 0.1.7
+// Version: 0.1.8
 // Aciklama: DevStandards v3.6.0 95f9ea8361a83fe71d93b470db725437115c9476
 // Bagimli Oldugu Katman: View | Config
 
@@ -227,6 +227,23 @@ fn luminance(color: Rgb) -> f64 {
 fn contrast(a: Rgb, b: Rgb) -> f64 {
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Keep the brand fill separate from readable text on ordinary surfaces.
+/// Preserve the configured foreground if the accent fails AA contrast.
+#[cfg(any(
+    test,
+    all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui"))
+))]
+fn readable_text(candidate: Rgb, fallback: Rgb, surfaces: [Rgb; 3]) -> Rgb {
+    if surfaces
+        .iter()
+        .all(|surface| contrast(candidate, *surface) >= 4.5)
+    {
+        candidate
+    } else {
+        fallback
+    }
 }
 
 #[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
@@ -685,6 +702,16 @@ mod gui {
         ui.visuals().selection.bg_fill
     }
 
+    pub fn primary_text(ui: &egui::Ui) -> egui::Color32 {
+        let v = ui.visuals();
+        let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
+        color(readable_text(
+            rgb(v.selection.bg_fill),
+            rgb(v.text_color()),
+            [rgb(v.panel_fill), rgb(v.window_fill), rgb(v.faint_bg_color)],
+        ))
+    }
+
     pub fn warning(ui: &egui::Ui) -> egui::Color32 {
         ui.visuals().warn_fg_color
     }
@@ -714,7 +741,7 @@ mod gui {
 }
 
 #[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
-pub use gui::{apply, choose, error, load, primary, success, warning};
+pub use gui::{apply, choose, error, load, primary, primary_text, success, warning};
 
 #[cfg(all(windows, feature = "setup-authoring-gui"))]
 pub use gui::PreviewTheme;
@@ -815,6 +842,24 @@ mod tests {
         assert_eq!(p.primary, [0, 255, 255]);
         assert_eq!(p.on_primary, [0, 0, 0]);
         assert_eq!(Appearance::default().selection, Selection::Auto);
+    }
+
+    #[test]
+    fn primary_text_is_readable_on_standard_surfaces_and_respects_native_fallback() {
+        for theme in [Resolved::Light, Resolved::Dark, Resolved::Turkuaz] {
+            let p = palette(theme);
+            let surfaces = [p.background, p.surface, p.surface_muted];
+            let text = readable_text(p.primary, p.text, surfaces);
+            for surface in surfaces {
+                assert!(contrast(text, surface) >= 4.5);
+            }
+        }
+        let p = accessibility_palette([0, 0, 0], [255, 255, 0], [0, 0, 100], [255, 255, 255]);
+        assert_eq!(
+            readable_text(p.primary, p.text, [p.background, p.surface, p.surface_muted]),
+            p.text
+        );
+        assert_eq!(p.primary, [0, 0, 100]);
     }
 
     #[test]
