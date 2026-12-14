@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_local_uninstall_gui.rs
 // Amac: Windows yuklu uygulamalar kaydindan cagirilabilen guvenli kaldirma sihirbazi
 // Modul - Rust Windows Uninstall Presentation
-// Version: 0.1.6
+// Version: 0.1.7
 // Aciklama: Acik uygulama uyarisi, kapatip yeniden dene ve korumali kaldirma
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -19,6 +19,8 @@ use turkuaz_installer_package_engine::{
 use windows::Win32::UI::Shell::FOLDERID_ProgramFiles;
 
 use crate::{
+    setup_appearance::{self, Appearance},
+    setup_window_layout::{ACTION_HEIGHT, GAP_SM, GAP_XS, configure_compact_style},
     windows_elevation::request_elevated_uninstall,
     windows_install_scope::{
         InstallScope, current_process_is_elevated, known_folder, validate_install_scope,
@@ -47,6 +49,7 @@ struct UninstallApp {
     manifest: PathBuf,
     phase: UninstallPhase,
     confirmed: bool,
+    appearance: Appearance,
     worker: Option<Receiver<Result<UninstallResult, String>>>,
     result: Option<Result<UninstallResult, String>>,
 }
@@ -68,6 +71,7 @@ impl UninstallApp {
             manifest,
             phase: UninstallPhase::Confirm,
             confirmed: false,
+            appearance: setup_appearance::load(),
             worker: None,
             result: None,
         })
@@ -191,29 +195,32 @@ impl UninstallApp {
 impl eframe::App for UninstallApp {
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(context);
+        setup_appearance::apply(context, self.appearance, None);
         if self.worker.is_some() && context.input(|input| input.viewport().close_requested()) {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
 
         egui::TopBottomPanel::top("uninstall_header").show(context, |ui| {
-            ui.add_space(12.0);
-            ui.heading(
-                egui::RichText::new(uninstall_display_label(self.record.display_name())).size(24.0),
-            );
-            ui.label(format!(
-                "{} · {}",
-                self.record.package_id(),
-                self.record.display_version()
-            ));
-            ui.add_space(8.0);
+            ui.add_space(GAP_SM);
+            ui.heading(uninstall_display_label(self.record.display_name()));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "{} · {}",
+                    self.record.package_id(),
+                    self.record.display_version()
+                ));
+                ui.separator();
+                setup_appearance::choose(ui, &mut self.appearance, false);
+            });
+            ui.add_space(GAP_XS);
             ui.separator();
         });
         egui::TopBottomPanel::bottom("uninstall_actions").show(context, |ui| {
             ui.separator();
-            ui.add_space(9.0);
+            ui.add_space(GAP_XS);
             // Limit the footer to a button row; the body needs the remaining height.
             ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width(), 40.0),
+                egui::vec2(ui.available_width(), ACTION_HEIGHT),
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| match self.phase {
                     UninstallPhase::Confirm => {
@@ -221,14 +228,14 @@ impl eframe::App for UninstallApp {
                             .add_enabled(
                                 self.confirmed,
                                 egui::Button::new("Uygulamayı kaldır")
-                                    .min_size(egui::vec2(175.0, 40.0)),
+                                    .min_size(egui::vec2(175.0, ACTION_HEIGHT)),
                             )
                             .clicked()
                         {
                             self.begin(context);
                         }
                         if ui
-                            .add_sized([95.0, 40.0], egui::Button::new("Vazgeç"))
+                            .add_sized([95.0, ACTION_HEIGHT], egui::Button::new("Vazgeç"))
                             .clicked()
                         {
                             context.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -239,7 +246,7 @@ impl eframe::App for UninstallApp {
                     }
                     UninstallPhase::Result => {
                         if ui
-                            .add_sized([110.0, 40.0], egui::Button::new("Kapat"))
+                            .add_sized([110.0, ACTION_HEIGHT], egui::Button::new("Kapat"))
                             .clicked()
                         {
                             context.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -248,7 +255,7 @@ impl eframe::App for UninstallApp {
                             &self.result,
                             Some(Err(error)) if error == RUNNING_APPLICATION_WARNING
                         ) && ui
-                            .add_sized([150.0, 40.0], egui::Button::new("Tekrar dene"))
+                            .add_sized([150.0, ACTION_HEIGHT], egui::Button::new("Tekrar dene"))
                             .clicked()
                         {
                             self.result = None;
@@ -264,28 +271,32 @@ impl eframe::App for UninstallApp {
                 .id_salt("uninstall_page")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-            ui.add_space(16.0);
+            ui.add_space(GAP_SM);
             match self.phase {
                 UninstallPhase::Confirm => {
-                    ui.strong("Kaldırılacak uygulama:");
-                    ui.label(self.record.display_name());
-                    ui.add_space(12.0);
-                    ui.strong("Kurulum konumu:");
-                    ui.label(self.record.target().display().to_string());
-                    ui.add_space(12.0);
+                    egui::Frame::group(ui.style())
+                        .inner_margin(egui::Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.strong("Kaldırılacak uygulama");
+                            ui.label(self.record.display_name());
+                            ui.add_space(GAP_XS);
+                            ui.strong("Kurulum konumu");
+                            ui.label(self.record.target().display().to_string());
+                        });
+                    ui.add_space(GAP_SM);
                     ui.label("Yalnızca kurulum envanterinde kayıtlı ve değiştirilmemiş uygulama dosyaları kaldırılır.");
                     ui.label("Kullanıcı dosyaları, değiştirilmiş dosyalar ve yabancı kısayollar korunur.");
                     ui.label("Uygulama açıkken kaldırma başlatılmaz; uygulamayı kapatıp yeniden deneyebilirsiniz.");
                     if self.record.scope() == InstallScope::AllUsers {
                         ui.colored_label(
-                            egui::Color32::from_rgb(180, 105, 30),
+                            setup_appearance::warning(ui),
                             "Tüm kullanıcılar kurulumu Windows yönetici onayı gerektirir.",
                         );
                     }
-                    ui.add_space(16.0);
+                    ui.add_space(GAP_SM);
                     ui.checkbox(&mut self.confirmed, "Bu uygulamayı kaldırmayı onaylıyorum.");
                     if let Some(Err(error)) = &self.result {
-                        ui.colored_label(egui::Color32::RED, error);
+                        ui.colored_label(setup_appearance::error(ui), error);
                     }
                 }
                 UninstallPhase::Running => {
@@ -298,13 +309,13 @@ impl eframe::App for UninstallApp {
                     match &self.result {
                         Some(Ok(result)) => {
                             ui.heading("Kaldırma tamamlandı");
-                            ui.add_space(12.0);
+                            ui.add_space(GAP_SM);
                             ui.label(&result.message);
                         }
                         Some(Err(message)) => {
                             ui.heading("Kaldırma tamamlanamadı");
-                            ui.add_space(12.0);
-                            ui.colored_label(egui::Color32::RED, message);
+                            ui.add_space(GAP_SM);
+                            ui.colored_label(setup_appearance::error(ui), message);
                             if message == RUNNING_APPLICATION_WARNING {
                                 ui.label("Uygulama kapandıktan sonra 'Tekrar dene' seçeneğini kullanabilirsiniz.");
                             } else {
@@ -335,11 +346,18 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         &window_title,
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([760.0, 490.0])
-                .with_min_inner_size([680.0, 430.0]),
+                .with_inner_size([640.0, 460.0])
+                .with_min_inner_size([560.0, 420.0]),
             ..Default::default()
         },
-        Box::new(move |_| Ok(Box::new(app))),
+        Box::new(move |creation| {
+            configure_compact_style(&creation.egui_ctx);
+            setup_appearance::apply(&creation.egui_ctx, app.appearance, None);
+            if let Err(error) = crate::setup_window_layout::center_on_work_area(creation) {
+                eprintln!("TI-GUI-001: uninstall window placement failed: {error}");
+            }
+            Ok(Box::new(app))
+        }),
     )?;
     Ok(())
 }

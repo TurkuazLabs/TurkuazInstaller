@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.46
+Version: 1.2.47
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -740,6 +740,22 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   Windows recovery failures not claimed resolved.
 - Native high contrast and complete Studio/uninstall adoption remain
   open. No production release.
+
+### Compact uninstall appearance and CI diagnostics
+
+- Local uninstall uses the shared three-theme preferences, semantic
+  status colors, compact controls and 640x460 logical default.
+  Existing confirmation, UAC, protected files and retry behavior
+  unchanged. No new uninstall engine or alternate entry point.
+- 127 exact SHA CI #49170501789 Windows compiled; Known Folders
+  9 PASS / 1 FAIL: test certificate enrollment Access Denied
+  (0x80070005). Serialize existing shared user-profile fixture
+  set without skipping any case; concurrency is a hypothesis,
+  not a proven root cause. Exact new run required.
+- All 17 rustfmt diagnostic hunks from 127 applied against
+  verified source. New candidate formatting and render acceptance
+  NOT RUN. Native high contrast and Studio theme adoption remain
+  open. No release.
 
 ## Henuz acik kabul kapilari
 

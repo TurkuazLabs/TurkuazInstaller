@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_gui.rs
 // Amac: Self-extracting Turkuaz setup icin Windows masaustu kurulum sihirbazini sunmak
 // Modul - Rust GUI Module
-// Version: 0.3.6
+// Version: 0.3.7
 // Aciklama: GUI'den install, update, repair, rollback ve onayli uninstall islemlerini yonetir
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -18,9 +18,7 @@ use std::{
 
 use eframe::egui;
 use turkuaz_installer_domain::package_id::PackageId;
-use turkuaz_installer_package_engine::{
-    SetupThemeConfig, read_embedded_setup_theme,
-};
+use turkuaz_installer_package_engine::{SetupThemeConfig, read_embedded_setup_theme};
 use url::Url;
 
 use crate::{

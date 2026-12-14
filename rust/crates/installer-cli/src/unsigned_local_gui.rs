@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/unsigned_local_gui.rs
 // Amac: Rust yerel standart kurulumunu cok asamali Windows sihirbazi ile sunmak
 // Modul - Rust GUI
-// Version: 0.5.15
+// Version: 0.5.16
 // Aciklama: Windows kaydini recycle sinirinda yeniden dogrulayan guvenli kurulum akisi
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -997,7 +997,11 @@ impl LocalInstaller {
                         );
                     });
                 ui.label(language.text("Görünüm", "Appearance"));
-                setup_appearance::choose(ui, &mut self.appearance, language == WizardLanguage::English);
+                setup_appearance::choose(
+                    ui,
+                    &mut self.appearance,
+                    language == WizardLanguage::English,
+                );
                 if let Some((index, total)) = self.step_counter() {
                     ui.small(format!(
                         "{} {index}/{total}",
@@ -1178,7 +1182,6 @@ fn configure_local_style(context: &egui::Context) {
         }
     }
     configure_compact_style(context);
-
 }
 
 /// @dev-id BRK-UAC-002

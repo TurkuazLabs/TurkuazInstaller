@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_appearance.rs
 // Amac: Kurulum arayuzunde merkezi semantik renk ve tema cozumlemesi
 // Modul - Rust Presentation
-// Version: 0.1.1
+// Version: 0.1.2
 // Aciklama: DevStandards v3.6.0 95f9ea8361a83fe71d93b470db725437115c9476
 // Bagimli Oldugu Katman: View | Config
 
@@ -67,7 +67,11 @@ impl Appearance {
     #[cfg(all(test, windows, feature = "setup-authoring-gui"))]
     pub fn fixed_dark(dark: bool) -> Self {
         Self {
-            selection: if dark { Selection::Dark } else { Selection::Light },
+            selection: if dark {
+                Selection::Dark
+            } else {
+                Selection::Light
+            },
             ..Self::default()
         }
     }
@@ -78,7 +82,11 @@ impl Appearance {
         } else {
             minute >= self.light_start || minute < self.dark_start
         };
-        let time = if light { Resolved::Light } else { Resolved::Dark };
+        let time = if light {
+            Resolved::Light
+        } else {
+            Resolved::Dark
+        };
         match (self.selection, self.method) {
             (Selection::Auto, Method::System) => match system_dark {
                 Some(true) => Resolved::Dark,
@@ -304,13 +312,7 @@ mod gui {
             }
             let key = Key(handle);
             let status = unsafe {
-                RegSetValueExW(
-                    key.0,
-                    PCWSTR(name.as_ptr()),
-                    None,
-                    REG_BINARY,
-                    Some(&bytes),
-                )
+                RegSetValueExW(key.0, PCWSTR(name.as_ptr()), None, REG_BINARY, Some(&bytes))
             };
             status == ERROR_SUCCESS
         }
@@ -335,52 +337,101 @@ mod gui {
         egui::ComboBox::from_id_salt("installer-appearance")
             .selected_text(label(next.selection))
             .show_ui(ui, |ui| {
-                for item in [Selection::Auto, Selection::Light, Selection::Dark, Selection::Turkuaz] {
+                for item in [
+                    Selection::Auto,
+                    Selection::Light,
+                    Selection::Dark,
+                    Selection::Turkuaz,
+                ] {
                     ui.selectable_value(&mut next.selection, item, label(item));
                 }
             });
-        ui.menu_button(if english { "Theme settings" } else { "Tema ayarları" }, |ui| {
-            ui.label(if english { "Automatic method" } else { "Otomatik yöntem" });
-            ui.selectable_value(&mut next.method, Method::Time, if english { "Time" } else { "Saat" });
-            if ui.ctx().system_theme().is_some() || next.method == Method::System {
-                ui.selectable_value(&mut next.method, Method::System, if english { "System" } else { "Sistem" });
-            }
-            for (title, minute) in [
-                (if english { "Light starts" } else { "Açık tema başlangıcı" }, &mut next.light_start),
-                (if english { "Dark starts" } else { "Koyu tema başlangıcı" }, &mut next.dark_start),
-            ] {
-                ui.horizontal(|ui| {
-                    ui.label(title);
-                    ui.add(
-                        egui::DragValue::new(minute)
-                            .range(0..=1439)
-                            .custom_formatter(|value, _| {
-                                let value = value as u16;
-                                format!("{:02}:{:02}", value / 60, value % 60)
-                            })
-                            .custom_parser(|text| {
-                                let (hour, minute) = text.split_once(':')?;
-                                if hour.len() != 2 || minute.len() != 2 {
-                                    return None;
-                                }
-                                let hour = hour.parse::<u16>().ok()?;
-                                let minute = minute.parse::<u16>().ok()?;
-                                (hour < 24 && minute < 60).then(|| f64::from(hour * 60 + minute))
-                            }),
-                    );
-                });
-            }
-            if !next.valid() {
-                ui.colored_label(ui.visuals().error_fg_color, if english {
-                    "Transition times must differ."
+        ui.menu_button(
+            if english {
+                "Theme settings"
+            } else {
+                "Tema ayarları"
+            },
+            |ui| {
+                ui.label(if english {
+                    "Automatic method"
                 } else {
-                    "Geçiş saatleri farklı olmalıdır."
+                    "Otomatik yöntem"
                 });
-            }
-            if ui.button(if english { "Reset appearance" } else { "Görünümü sıfırla" }).clicked() {
-                next = Appearance::default();
-            }
-        });
+                ui.selectable_value(
+                    &mut next.method,
+                    Method::Time,
+                    if english { "Time" } else { "Saat" },
+                );
+                if ui.ctx().system_theme().is_some() || next.method == Method::System {
+                    ui.selectable_value(
+                        &mut next.method,
+                        Method::System,
+                        if english { "System" } else { "Sistem" },
+                    );
+                }
+                for (title, minute) in [
+                    (
+                        if english {
+                            "Light starts"
+                        } else {
+                            "Açık tema başlangıcı"
+                        },
+                        &mut next.light_start,
+                    ),
+                    (
+                        if english {
+                            "Dark starts"
+                        } else {
+                            "Koyu tema başlangıcı"
+                        },
+                        &mut next.dark_start,
+                    ),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(title);
+                        ui.add(
+                            egui::DragValue::new(minute)
+                                .range(0..=1439)
+                                .custom_formatter(|value, _| {
+                                    let value = value as u16;
+                                    format!("{:02}:{:02}", value / 60, value % 60)
+                                })
+                                .custom_parser(|text| {
+                                    let (hour, minute) = text.split_once(':')?;
+                                    if hour.len() != 2 || minute.len() != 2 {
+                                        return None;
+                                    }
+                                    let hour = hour.parse::<u16>().ok()?;
+                                    let minute = minute.parse::<u16>().ok()?;
+                                    (hour < 24 && minute < 60)
+                                        .then(|| f64::from(hour * 60 + minute))
+                                }),
+                        );
+                    });
+                }
+                if !next.valid() {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        if english {
+                            "Transition times must differ."
+                        } else {
+                            "Geçiş saatleri farklı olmalıdır."
+                        },
+                    );
+                }
+                if ui
+                    .button(if english {
+                        "Reset appearance"
+                    } else {
+                        "Görünümü sıfırla"
+                    })
+                    .clicked()
+                {
+                    next = Appearance::default();
+                }
+            },
+        );
         let failure_id = ui.id().with("appearance-save-failed");
         if next != *appearance && next.valid() {
             if preference_store::save(next) {
@@ -391,7 +442,10 @@ mod gui {
                 ui.data_mut(|data| data.insert_temp(failure_id, true));
             }
         }
-        if ui.data_mut(|data| data.get_temp::<bool>(failure_id)).unwrap_or(false) {
+        if ui
+            .data_mut(|data| data.get_temp::<bool>(failure_id))
+            .unwrap_or(false)
+        {
             ui.small(if english {
                 "Appearance could not be saved; previous settings retained."
             } else {
@@ -417,10 +471,16 @@ mod gui {
     ) {
         let resolved = appearance.resolve(
             local_minute(),
-            context.system_theme().map(|theme| theme == egui::Theme::Dark),
+            context
+                .system_theme()
+                .map(|theme| theme == egui::Theme::Dark),
         );
         let dark = resolved == Resolved::Dark;
-        let native = if dark { egui::Theme::Dark } else { egui::Theme::Light };
+        let native = if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
         if context.theme() != native {
             context.set_theme(native);
         }
@@ -432,8 +492,7 @@ mod gui {
         // modes. Turkuaz is the explicit standard corporate theme.
         if let Some(theme) = authored {
             let custom = theme.palette(dark);
-            if resolved != Resolved::Turkuaz
-                && custom != SetupThemeConfig::default().palette(dark)
+            if resolved != Resolved::Turkuaz && custom != SetupThemeConfig::default().palette(dark)
             {
                 p.background = custom.background;
                 p.surface = custom.surface;
@@ -516,9 +575,7 @@ mod gui {
         let background = ui.visuals().panel_fill;
         let surface = ui.visuals().window_fill;
         let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
-        if contrast(p.success, rgb(background)) >= 4.5
-            && contrast(p.success, rgb(surface)) >= 4.5
-        {
+        if contrast(p.success, rgb(background)) >= 4.5 && contrast(p.success, rgb(surface)) >= 4.5 {
             candidate
         } else {
             ui.visuals().text_color()
@@ -536,7 +593,10 @@ mod tests {
     #[test]
     fn automatic_boundaries_and_manual_choices() {
         let time = Appearance::default();
-        let system = Appearance { method: Method::System, ..time };
+        let system = Appearance {
+            method: Method::System,
+            ..time
+        };
         for (minute, expected) in [
             (0, Resolved::Dark),
             (419, Resolved::Dark),
@@ -552,7 +612,10 @@ mod tests {
                 (Selection::Dark, Resolved::Dark),
                 (Selection::Turkuaz, Resolved::Turkuaz),
             ] {
-                let manual = Appearance { selection, ..system };
+                let manual = Appearance {
+                    selection,
+                    ..system
+                };
                 assert_eq!(manual.resolve(minute, Some(true)), theme);
                 assert_eq!(manual.resolve(minute, Some(false)), theme);
             }
@@ -563,11 +626,19 @@ mod tests {
 
     #[test]
     fn custom_schedule_and_midnight_wrap() {
-        let custom = Appearance { light_start: 495, dark_start: 1245, ..Appearance::default() };
+        let custom = Appearance {
+            light_start: 495,
+            dark_start: 1245,
+            ..Appearance::default()
+        };
         assert_eq!(custom.resolve(494, None), Resolved::Dark);
         assert_eq!(custom.resolve(495, None), Resolved::Light);
         assert_eq!(custom.resolve(1245, None), Resolved::Dark);
-        let wrap = Appearance { light_start: 1200, dark_start: 360, ..custom };
+        let wrap = Appearance {
+            light_start: 1200,
+            dark_start: 360,
+            ..custom
+        };
         for (minute, expected) in [
             (1199, Resolved::Dark),
             (1200, Resolved::Light),
@@ -586,7 +657,10 @@ mod tests {
             light_start: 495,
             dark_start: 1245,
         };
-        assert_eq!(Appearance::decode(&serde_json::to_vec(&custom).unwrap()), custom);
+        assert_eq!(
+            Appearance::decode(&serde_json::to_vec(&custom).unwrap()),
+            custom
+        );
         for bytes in [
             b"broken".as_slice(),
             br#"{"selection":"auto","method":"time","light_start":420,"dark_start":420}"#,
