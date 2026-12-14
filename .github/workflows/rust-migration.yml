@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/rust-migration.yml
 # Amac: Asamali Rust gecisindeki kodu release olusturmadan derleme seviyesinde dogrulamak
 # Modul - GitHub Actions YAML
-# Version: 0.3.32
+# Version: 0.3.33
 # Aciklama: RC artifact icindeki scriptlerin kaynak/hash ve bozulma reddi testleri
 # Bagimli Oldugu Katman: Tool | Repo
 
@@ -248,6 +248,37 @@ jobs:
 
       - name: Test Studio narrow path controls without side effects
         run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --release --bin turkuaz-installer --features setup-authoring-gui studio_path_controls_preserve_value_in_narrow_forms
+
+      - name: Require and execute Studio regression tests by exact name
+        shell: pwsh
+        run: |
+          $cargoArgs = @(
+            'test', '--locked', '--manifest-path', 'rust/Cargo.toml',
+            '-p', 'turkuaz-installer-cli', '--release', '--bin', 'turkuaz-installer',
+            '--features', 'setup-authoring-gui'
+          )
+          $required = @(
+            'setup_authoring_gui::tests::accent_picker_hex_parsing_is_strict_and_roundtrips',
+            'setup_authoring_gui::tests::studio_compact_navigation_preserves_section_identity',
+            'setup_authoring_gui::tests::studio_inspector_limits_preserve_workspace_at_narrow_sizes',
+            'setup_authoring_gui::tests::studio_background_operations_preserve_the_active_receiver_and_project',
+            'setup_authoring_gui::tests::studio_package_completion_guidance_matches_project_kind',
+            'setup_authoring_gui::tests::studio_footer_reports_only_the_selected_project_output',
+            'setup_appearance::tests::clock_input_round_trips_every_minute_and_rejects_noncanonical_values',
+            'setup_appearance::tests::auto_theme_covers_each_minute_with_exactly_two_daily_transitions',
+            'setup_appearance::tests::authored_primary_foreground_selects_maximum_contrast',
+            'setup_appearance::tests::cached_status_colors_are_checked_against_local_surfaces',
+            'setup_window_layout::tests::studio_sized_outer_frame_is_clamped_on_small_and_secondary_monitors'
+          )
+          $listed = @(cargo @cargoArgs -- --list)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list Studio regression tests.' }
+          foreach ($test in $required) {
+            if ($listed -cnotcontains ("${test}: test")) {
+              throw "Required Studio regression test not found: $test"
+            }
+            cargo @cargoArgs $test -- --exact
+            if ($LASTEXITCODE -ne 0) { throw "Studio regression failed: $test" }
+          }
 
       - name: Test Studio keyboard event routing
         run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --release --bin turkuaz-installer --features setup-authoring-gui studio_shortcuts_route_actual_key_events_without_side_effects
