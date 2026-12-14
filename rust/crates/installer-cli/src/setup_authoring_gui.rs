@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.26
+// Version: 0.8.27
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -3020,12 +3020,13 @@ fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
     ui.add_space(12.0);
 }
 
+const STUDIO_PATH_BUTTON_WIDTH: f32 = 112.0;
+const STUDIO_PATH_MIN_INPUT_WIDTH: f32 = 160.0;
+
 /// Keep the picker within the available form width at narrow DPI layouts.
 fn path_picker_width(available: f32, spacing: f32) -> f32 {
-    const BUTTON_WIDTH: f32 = 112.0;
-    const MIN_INPUT_WIDTH: f32 = 160.0;
-    let inline = available - BUTTON_WIDTH - spacing;
-    if inline >= MIN_INPUT_WIDTH {
+    let inline = available - STUDIO_PATH_BUTTON_WIDTH - spacing;
+    if inline >= STUDIO_PATH_MIN_INPUT_WIDTH {
         inline
     } else {
         available.max(1.0)
@@ -3042,9 +3043,12 @@ fn path_picker_row_with_action(
     action: &str,
     enabled: bool,
 ) -> bool {
-    let width = path_picker_width(ui.available_width(), ui.spacing().item_spacing.x);
-    let button_width = ui.available_width().min(112.0).max(1.0);
-    ui.horizontal_wrapped(|ui| {
+    let available = ui.available_width().max(1.0);
+    let width = path_picker_width(available, ui.spacing().item_spacing.x);
+    let button_width = available.min(STUDIO_PATH_BUTTON_WIDTH);
+    // Use an explicit stacked layout instead of relying on text wrapping
+    // to move the browse button below a full-width text field.
+    let controls = |ui: &mut egui::Ui| {
         ui.add_sized(
             [width, ACTION_HEIGHT],
             egui::TextEdit::singleline(value).desired_width(width),
@@ -3054,8 +3058,12 @@ fn path_picker_row_with_action(
             egui::Button::new(action).min_size(egui::vec2(button_width, ACTION_HEIGHT)),
         )
         .clicked()
-    })
-    .inner
+    };
+    if width < available {
+        ui.horizontal(controls).inner
+    } else {
+        ui.vertical(controls).inner
+    }
 }
 
 fn folder_row(ui: &mut egui::Ui, label: &str, value: &mut String, picker_title: &str) {
@@ -4913,6 +4921,8 @@ mod tests {
             ProjectCommand::SaveAs.shortcut()
         );
         assert_eq!(path_picker_width(400.0, 8.0), 280.0);
+        assert_eq!(path_picker_width(280.0, 8.0), 160.0);
+        assert_eq!(path_picker_width(279.0, 8.0), 279.0);
         assert_eq!(path_picker_width(250.0, 8.0), 250.0);
         assert_eq!(path_picker_width(110.0, 8.0), 110.0);
     }
@@ -4958,7 +4968,7 @@ mod tests {
 
     #[test]
     fn studio_path_controls_preserve_value_in_narrow_forms() {
-        for width in [180.0, 250.0, 400.0] {
+        for width in [110.0, 180.0, 250.0, 279.0, 280.0, 400.0] {
             let context = egui::Context::default();
             configure_studio_style(&context);
             let mut path = "bin/fixture.exe".to_owned();
