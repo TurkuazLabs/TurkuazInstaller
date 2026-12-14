@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.24
+// Version: 0.8.25
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -2456,9 +2456,7 @@ impl BuilderApp {
     }
 
     fn start_source_check(&mut self) {
-        if self.project.installer_kind != InstallerKind::Web
-            || self.background_task_active()
-        {
+        if self.project.installer_kind != InstallerKind::Web || self.background_task_active() {
             return;
         }
         let request = match source_check_request(&self.project) {
