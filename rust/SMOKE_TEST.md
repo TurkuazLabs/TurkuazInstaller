@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/SMOKE_TEST.md
 Amac: Community Rust gelistirme ciktisi icin Windows kabul adimlarini ve basari kanitlarini tanimlamak
 Modul - Markdown
-Version: 0.3.24
+Version: 0.3.25
 Aciklama: Windows DELETE preflight, envanter handle ve acik uygulama kabul matrisi
 Bagimli Oldugu Katman: QA | Documentation
 -->
@@ -22,7 +22,7 @@ Bu rehber, Community Rust gelistirme ciktisini kontrollu bir Windows makinesinde
 
 ## Standart sihirbaz gorunurlugu (2026-11-13)
 
-Standart kurulum penceresi varsayilan olarak 900x700 mantiksal boyutta
+Standart kurulum penceresi varsayilan olarak 740x560 mantiksal boyutta
 acilir. Baslik cubugu ve kenarlik dahil fiziksel pencere, bulundugu
 monitorun Windows calisma alanina ortalanir; gorev cubugu ve monitor
 koordinat baslangici hesaba katilir. Kucuk ekranlarda dis pencere
@@ -42,10 +42,10 @@ konumu ayridir. Paket motoru, lisans/UAC onayi ve veri koruma kurallari
 degismez. Takip: [Windows kabul #41](https://github.com/TurkuazLabs/TurkuazInstaller/issues/41).
 
 - Otomatik regresyon: `unsigned_local_gui::tests::destination_controls_remain_visible_beside_header_and_footer`
-  gercek egui sayfasini 900x700, 860x550 ve 760x490 boyutta, acik/koyu
+  gercek egui sayfasini 740x560, 640x480 ve 560x420 boyutta, acik/koyu/Turkuaz
   temada, Turkce/English ve ard arda uc karede cizer. Kurulum kapsami,
   kullanici secimi, Gozat ve Ileri metinlerinin kirpma alaninda
-  tamamen gorunur oldugunu denetler. 900x700 acilista hedef yolu,
+  tamamen gorunur oldugunu denetler. 740x560 acilista hedef yolu,
   Gozat ve klasor koruma aciklamasi kaydirmadan gorunmelidir.
   Mevcut Windows CI wizard test adimina dahildir. `setup_window_layout`
   geometri testleri kucuk ekran, %100/%125/%150/%200 olcekli pencere,
@@ -64,6 +64,39 @@ degismez. Takip: [Windows kabul #41](https://github.com/TurkuazLabs/TurkuazInsta
   kabul tamamlanmadan GUI sorunu production icin kapanmis sayilmaz.
 - Studio'nun yeni derlemesini kullanarak standart EXE'yi yeniden
   olusturun. Eski gomulu EXE, Studio dosyasi degistirilince guncellenmez.
+
+## Studio tasarim ve klavye kabul matrisi (NOT RUN)
+
+BURAK-DESIGN-001 / BURAK-THEME-001 v3.6.0. Izole Windows 10 ve 11
+test kullanicisi veya snapshot alinmis VM kullanin; gercek musteri
+projesi, private key veya production yayin verisi kullanmayin.
+
+- Aday SHA, CI artifact kimligi, Windows build, ekran cozunurlugu,
+  DPI olcegi ve tema secimini kaydedin. 1440x820 varsayilan ve
+  1100x700 minimum mantiksal Studio boyutlarini %100/%125/%150
+  olcekte deneyin. Pencere ve ana eylemler erisilebilir kalmali.
+- Acik, koyu, Turkuaz ve otomatik gorunumu deneyin. Windows yuksek
+  kontrast acildiginda OS renkleri korunmali; acik proje alanlari
+  ve aktif bolum degismemeli. Otomatik saat ve sistem secimi,
+  yeniden acilis ve gorunum-only reset ayri kaydedilmeli.
+- Ctrl+O ile proje acma, Ctrl+S ile mevcut projeyi kaydetme,
+  Ctrl+Shift+S ile farkli kaydetme davranisini test edin. Dosya
+  seciciyi iptal edin; proje ve kayit korunmali. Derleme veya
+  onay penceresi sirasinda ikinci proje komutu calismamali.
+- Tab/Shift+Tab ile arac cubugu, sol menu, alanlar ve dugmeleri
+  dolasin. Enter/Space ile uygun kontrolu kullanin. Gorunur odak,
+  uzun yollar, hata metni ve Narrator erisilebilir adlarini
+  kontrol edin.
+- Studio koyu iken kurulum onizlemesini acik/koyu/Turkuaz
+  yapin. TR/EN, kapali EULA sayfasi, panel gizle/goster,
+  geri/ileri ve iptal; proje dosyasi ve Studio temasi korunmali.
+  Onizleme dosya kurmamali veya gercek kurulum onayi sayilmamali.
+- Paket/test merkezindeki eksik/eski/eslesen paket, EXE varligi
+  ve yayin kabul bilgilerini ayri kontrol edin. Gercek dosya
+  imzasi veya Windows kurulum testi olmadan PASS kaydetmeyin.
+- Her senaryo icin ekran goruntusu ve PASS/FAIL/NOT RUN kaydi
+  alin. CI egui render ve synthetic key event testleri gercek
+  Windows masaustu, DPI, klavye ve Narrator kabulunun yerine gecmez.
 
 ## Baslat menusu ve masaustu kisayolu kabul matrisi (NOT RUN)
 

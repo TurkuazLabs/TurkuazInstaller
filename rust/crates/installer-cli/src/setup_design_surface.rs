@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_design_surface.rs
 // Amac: Studio'da gercek Windows kurulumuna benzeyen canli sayfa onizlemesi ve adim inspector'u
 // Modul - Rust Presentation
-// Version: 0.1.13
+// Version: 0.1.14
 // Aciklama: Studio temasi, varsayilan masaustu kisayol tercihi onizlemesi ve EULA kontrolleri
 // Bagimli Oldugu Katman: View | Application
 
@@ -842,43 +842,55 @@ mod tests {
         let before = serde_json::to_value(&project).expect("serialize project");
         let context = egui::Context::default();
 
-        // BRK-STUDIO-PREVIEW-MATRIX-001: Cover both languages, optional
-        // pages and the visible/hidden inspector without modifying .tzproj.
-        for show_inspector in [true, false] {
-            for english in [false, true] {
-                for page in [
-                    WizardPageId::Welcome,
-                    WizardPageId::License,
-                    WizardPageId::Destination,
-                    WizardPageId::Finished,
-                ] {
-                    let mut selected = page;
-                    let mut selected_english = english;
-                    let mut accepted = false;
-                    let mut panel_visible = show_inspector;
-                    let mut preview_theme = PreviewTheme::Turkuaz;
-                    let output = context.run(egui::RawInput::default(), |context| {
-                        egui::CentralPanel::default().show(context, |ui| {
-                            draw_install_preview(
-                                ui,
-                                &project,
-                                &mut selected,
-                                &mut selected_english,
-                                &mut accepted,
-                                &mut panel_visible,
-                                &mut preview_theme,
-                            );
+        // BRK-STUDIO-PREVIEW-MATRIX-001: exercise all preview themes,
+        // both languages and panel states without changing the project or
+        // leaking simulated installer colors into the surrounding Studio.
+        for theme in [
+            PreviewTheme::Light,
+            PreviewTheme::Dark,
+            PreviewTheme::Turkuaz,
+        ] {
+            for show_inspector in [true, false] {
+                for english in [false, true] {
+                    for page in [
+                        WizardPageId::Welcome,
+                        WizardPageId::License,
+                        WizardPageId::Destination,
+                        WizardPageId::Finished,
+                    ] {
+                        let mut selected = page;
+                        let mut selected_english = english;
+                        let mut accepted = false;
+                        let mut panel_visible = show_inspector;
+                        let mut preview_theme = theme;
+                        let output = context.run(egui::RawInput::default(), |context| {
+                            egui::CentralPanel::default().show(context, |ui| {
+                                let surface = ui.visuals().window_fill;
+                                let primary = ui.visuals().selection.bg_fill;
+                                draw_install_preview(
+                                    ui,
+                                    &project,
+                                    &mut selected,
+                                    &mut selected_english,
+                                    &mut accepted,
+                                    &mut panel_visible,
+                                    &mut preview_theme,
+                                );
+                                assert_eq!(ui.visuals().window_fill, surface);
+                                assert_eq!(ui.visuals().selection.bg_fill, primary);
+                            });
                         });
-                    });
-                    assert!(!output.shapes.is_empty());
-                    assert_eq!(show_inspector, panel_visible);
-                    assert_eq!(selected_english, english);
-                    assert_eq!(selected, page);
-                    assert_eq!(preview_theme, PreviewTheme::Turkuaz);
-                    assert_eq!(
-                        serde_json::to_value(&project).expect("serialize after render"),
-                        before
-                    );
+                        assert!(!output.shapes.is_empty());
+                        assert_eq!(show_inspector, panel_visible);
+                        assert_eq!(selected_english, english);
+                        assert_eq!(selected, page);
+                        assert_eq!(preview_theme, theme);
+                        assert!(!accepted);
+                        assert_eq!(
+                            serde_json::to_value(&project).expect("serialize after render"),
+                            before
+                        );
+                    }
                 }
             }
         }

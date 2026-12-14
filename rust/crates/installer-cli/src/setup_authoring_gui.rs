@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.18
+// Version: 0.8.19
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -394,6 +394,29 @@ impl ProjectCommand {
     }
 }
 
+/// @dev-id TI-STUDIO-SHORTCUT-INPUT-001
+/// @contract Resolve at most one project command without opening a dialog or writing a file.
+fn take_project_shortcut(
+    context: &egui::Context,
+    blocked: bool,
+    workspace_open: bool,
+) -> Option<ProjectCommand> {
+    if blocked {
+        return None;
+    }
+    context.input_mut(|input| {
+        [
+            ProjectCommand::SaveAs,
+            ProjectCommand::Save,
+            ProjectCommand::Open,
+        ]
+        .into_iter()
+        .find(|command| {
+            command.allowed(false, workspace_open) && input.consume_shortcut(&command.shortcut())
+        })
+    })
+}
+
 impl BuilderApp {
     fn project_commands_blocked(&self) -> bool {
         self.build_receiver.is_some()
@@ -730,19 +753,12 @@ impl BuilderApp {
 
         // Resolve shortcuts before showing dialogs so a key event cannot
         // dismiss a modal and then execute a second project command.
-        if !self.project_commands_blocked() && project_command.is_none() {
-            project_command = context.input_mut(|input| {
-                [
-                    ProjectCommand::SaveAs,
-                    ProjectCommand::Save,
-                    ProjectCommand::Open,
-                ]
-                    .into_iter()
-                    .find(|command| {
-                        command.allowed(false, self.workspace_open)
-                            && input.consume_shortcut(&command.shortcut())
-                    })
-            });
+        if project_command.is_none() {
+            project_command = take_project_shortcut(
+                context,
+                self.project_commands_blocked(),
+                self.workspace_open,
+            );
         }
         let command_allowed = !self.project_commands_blocked();
 
@@ -4838,6 +4854,45 @@ mod tests {
         assert_eq!(path_picker_width(400.0, 8.0), 280.0);
         assert_eq!(path_picker_width(250.0, 8.0), 250.0);
         assert_eq!(path_picker_width(110.0, 8.0), 110.0);
+    }
+
+    #[test]
+    fn studio_shortcuts_route_actual_key_events_without_side_effects() {
+        for command in [
+            ProjectCommand::Open,
+            ProjectCommand::Save,
+            ProjectCommand::SaveAs,
+        ] {
+            for blocked in [false, true] {
+                for workspace_open in [false, true] {
+                    let context = egui::Context::default();
+                    let shortcut = command.shortcut();
+                    let modifiers = egui::Modifiers {
+                        ctrl: true,
+                        ..shortcut.modifiers
+                    };
+                    let input = egui::RawInput {
+                        modifiers,
+                        events: vec![egui::Event::Key {
+                            key: shortcut.logical_key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        }],
+                        ..Default::default()
+                    };
+                    let _ = context.run(input, |ctx| {
+                        let expected = command.allowed(blocked, workspace_open).then_some(command);
+                        assert_eq!(
+                            take_project_shortcut(ctx, blocked, workspace_open),
+                            expected
+                        );
+                        assert_eq!(take_project_shortcut(ctx, blocked, workspace_open), None);
+                    });
+                }
+            }
+        }
     }
 
     #[test]

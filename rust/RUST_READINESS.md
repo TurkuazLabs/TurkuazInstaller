@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.55
+Version: 1.2.56
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -888,6 +888,23 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Focused command policy and width tests added to Windows CI.
   New candidate NOT RUN; actual keyboard, native DPI, focus and
   screenshots remain manual acceptance gates. No production release.
+
+### Studio input and preview acceptance evidence
+
+- 136 exact SHA run #49337830054 Linux formatting FAIL, Windows
+  still running at inspection. Replace the inline formatting-failing
+  shortcut resolver with a shared, guarded input-only helper.
+- Add 12 synthetic key-event cases for Open/Save/SaveAs, blocked
+  and workspace states, plus consumption-once assertions; no
+  dialog or filesystem side effects in the helper.
+- Expand designer preview from 16 to 48 cases, covering all
+  three preview themes, TR/EN, four pages and inspector visibility.
+  Assert surrounding Studio surface/primary colors, project
+  serialization and simulated consent remain unchanged.
+- Correct outdated wizard dimensions in SMOKE_TEST.md and document
+  actual Windows Studio keyboard, DPI, Narrator, theme and
+  evidence acceptance. New candidate CI and manual smoke NOT RUN.
+  No alternate install/build path and no release.
 
 ## Henuz acik kabul kapilari
 
