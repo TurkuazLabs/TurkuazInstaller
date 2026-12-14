@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.30
+// Version: 0.8.31
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -28,7 +28,8 @@ use url::Url;
 use crate::{
     setup_appearance::{self, Appearance, PreviewTheme},
     setup_window_layout::{
-        ACTION_HEIGHT, GAP_SM, GAP_XS, configure_compact_style, package_mark, primary_action,
+        ACTION_HEIGHT, GAP_SM, GAP_XS, center_on_work_area, configure_compact_style, package_mark,
+        primary_action,
     },
 };
 
@@ -371,8 +372,17 @@ pub fn run() -> eframe::Result {
         Box::new(|creation_context| {
             let context = &creation_context.egui_ctx;
             configure_studio_style(context);
+            // Reuse the native work-area adapter once at startup; never
+            // recenter after a user moves or resizes the Studio window.
+            let placement_status = center_on_work_area(creation_context).err().map(|_| {
+                (
+                    false,
+                    "Pencere otomatik konumlandırılamadı; elle taşıyabilirsiniz.".to_owned(),
+                )
+            });
             let app = BuilderApp {
                 appearance: setup_appearance::load(),
+                status: placement_status,
                 ..BuilderApp::default()
             };
             setup_appearance::apply(context, app.appearance, None);
@@ -624,7 +634,7 @@ impl BuilderApp {
                                 ui.heading("Proje");
                                 ui.small("Bölümler");
                                 ui.add_space(GAP_SM);
-    
+
                                 if navigation_item(ui, !self.dialog_open, "Genel bakış").clicked() {
                                     self.dialog_open = false;
                                     self.status = None;
@@ -635,7 +645,7 @@ impl BuilderApp {
                                         .strong()
                                         .color(studio_palette(ui).accent),
                                 );
-    
+
                                 ui.add_space(GAP_SM);
                                 ui.separator();
                                 ui.label(
@@ -644,7 +654,7 @@ impl BuilderApp {
                                         .strong()
                                         .weak(),
                                 );
-    
+
                                 let sections = studio_section_labels(self.project.installer_kind);
                                 // Navigation shows input presence, never package validation.
                                 for (index, label) in sections.iter().enumerate() {
@@ -669,7 +679,7 @@ impl BuilderApp {
                                     );
                                     ui.add_space(4.0);
                                 }
-    
+
                                 ui.add_space(GAP_SM);
                                 ui.separator();
                                 ui.label(
