@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_appearance.rs
 // Amac: Kurulum arayuzunde merkezi semantik renk ve tema cozumlemesi
 // Modul - Rust Presentation
-// Version: 0.1.10
+// Version: 0.1.11
 // Aciklama: DevStandards v3.6.0 95f9ea8361a83fe71d93b470db725437115c9476
 // Bagimli Oldugu Katman: View | Config
 
@@ -111,6 +111,26 @@ impl Appearance {
             (Selection::Turkuaz, _) => Resolved::Turkuaz,
         }
     }
+}
+
+/// @dev-id TI-APPEARANCE-CLOCK-001
+/// @contract Accept only HH:MM in the local 24-hour clock.
+#[cfg(any(
+    test,
+    all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui"))
+))]
+fn parse_clock_minutes(text: &str) -> Option<u16> {
+    let (hour, minute) = text.split_once(':')?;
+    if hour.len() != 2
+        || minute.len() != 2
+        || !hour.bytes().all(|byte| byte.is_ascii_digit())
+        || !minute.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let hour = hour.parse::<u16>().ok()?;
+    let minute = minute.parse::<u16>().ok()?;
+    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
 }
 
 type Rgb = [u8; 3];
@@ -461,16 +481,7 @@ mod gui {
                                     let value = value as u16;
                                     format!("{:02}:{:02}", value / 60, value % 60)
                                 })
-                                .custom_parser(|text| {
-                                    let (hour, minute) = text.split_once(':')?;
-                                    if hour.len() != 2 || minute.len() != 2 {
-                                        return None;
-                                    }
-                                    let hour = hour.parse::<u16>().ok()?;
-                                    let minute = minute.parse::<u16>().ok()?;
-                                    (hour < 24 && minute < 60)
-                                        .then(|| f64::from(hour * 60 + minute))
-                                }),
+                                .custom_parser(|text| parse_clock_minutes(text).map(f64::from)),
                         );
                     });
                 }
@@ -816,6 +827,49 @@ mod tests {
             (360, Resolved::Dark),
         ] {
             assert_eq!(wrap.resolve(minute, None), expected);
+        }
+    }
+
+    #[test]
+    fn clock_input_round_trips_every_minute_and_rejects_noncanonical_values() {
+        for minute in 0..1440 {
+            let text = format!("{:02}:{:02}", minute / 60, minute % 60);
+            assert_eq!(parse_clock_minutes(&text), Some(minute));
+        }
+        for invalid in [
+            "", "7:00", "07:0", "24:00", "23:60", "07:00:00", "+7:00", "07:+1", " 07:00",
+            "07:00 ", "０７:００", "é:00", "07.00",
+        ] {
+            assert_eq!(parse_clock_minutes(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn auto_theme_covers_each_minute_with_exactly_two_daily_transitions() {
+        for (light_start, dark_start) in [(420, 1140), (1200, 360), (0, 1), (1439, 0)] {
+            let appearance = Appearance {
+                light_start,
+                dark_start,
+                ..Appearance::default()
+            };
+            let system = Appearance {
+                method: Method::System,
+                ..appearance
+            };
+            let mut transitions = Vec::new();
+            for minute in 0..1440 {
+                let resolved = appearance.resolve(minute, None);
+                let previous = appearance.resolve((minute + 1439) % 1440, None);
+                if resolved != previous {
+                    transitions.push(minute);
+                }
+                assert_eq!(system.resolve(minute, None), resolved);
+                assert_eq!(system.resolve(minute, Some(false)), Resolved::Light);
+                assert_eq!(system.resolve(minute, Some(true)), Resolved::Dark);
+            }
+            let mut expected = [light_start, dark_start];
+            expected.sort_unstable();
+            assert_eq!(transitions.as_slice(), &expected);
         }
     }
 
