@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.22
+// Version: 0.8.23
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -496,7 +496,8 @@ impl BuilderApp {
 
         if self.workspace_open {
             let package_ready = prepared_package_is_current(&self.project);
-            let local_test_ready = package_ready
+            let local_test_ready = self.project.installer_kind == InstallerKind::Offline
+                && package_ready
                 && package_output_directory(&self.project).is_ok_and(|directory| {
                     regular_file_exists(&directory.join("standard/TurkuazSetup.exe"))
                 });
@@ -524,14 +525,11 @@ impl BuilderApp {
                                 .next()
                                 .unwrap_or("İşlem sonucu ana ekranda."),
                         );
-                    } else if !package_ready {
-                        ui.label("Paket hazırlanmadı veya proje ayarları değişti.");
-                    } else if local_test_ready {
-                        ui.label("Standart Kurulum EXE'si hazır.");
                     } else {
-                        ui.label(format!(
-                            "{} projesi · Paket hazır; kurulum EXE dosyasını oluşturabilirsiniz.",
-                            self.project.installer_kind.label(),
+                        ui.label(studio_footer_output_hint(
+                            self.project.installer_kind,
+                            package_ready,
+                            local_test_ready,
                         ));
                     }
                 });
@@ -2708,6 +2706,25 @@ impl StudioPackageState {
             Self::Stale => "Proje kaydı eşleşmiyor",
             Self::Matched => "Paket dosyası mevcut; proje kaydı eşleşiyor",
         }
+    }
+}
+
+/// @dev-id TI-STUDIO-FOOTER-STATE-001
+/// @contract Existing output is not evidence of signature or installation acceptance.
+fn studio_footer_output_hint(
+    kind: InstallerKind,
+    package_matches: bool,
+    standard_present: bool,
+) -> &'static str {
+    if !package_matches {
+        return "Paket hazırlanmadı veya proje ayarları değişti.";
+    }
+    match kind {
+        InstallerKind::Offline if standard_present => {
+            "Standart Kurulum EXE dosyası mevcut; kurulum testi doğrulanmadı."
+        }
+        InstallerKind::Offline => "Paket kaydı eşleşiyor; Standart Kurulum oluşturabilirsiniz.",
+        InstallerKind::Web => "Paket kaydı eşleşiyor; Çevrimiçi Kurulum oluşturabilirsiniz.",
     }
 }
 
@@ -4919,6 +4936,32 @@ mod tests {
             });
             assert!(!output.shapes.is_empty());
             assert_eq!(path, "bin/fixture.exe");
+        }
+    }
+
+    #[test]
+    fn studio_footer_reports_only_the_selected_project_output() {
+        for kind in [InstallerKind::Offline, InstallerKind::Web] {
+            for standard_present in [false, true] {
+                assert_eq!(
+                    studio_footer_output_hint(kind, false, standard_present),
+                    "Paket hazırlanmadı veya proje ayarları değişti."
+                );
+            }
+        }
+        assert_eq!(
+            studio_footer_output_hint(InstallerKind::Offline, true, false),
+            "Paket kaydı eşleşiyor; Standart Kurulum oluşturabilirsiniz."
+        );
+        assert_eq!(
+            studio_footer_output_hint(InstallerKind::Offline, true, true),
+            "Standart Kurulum EXE dosyası mevcut; kurulum testi doğrulanmadı."
+        );
+        for standard_present in [false, true] {
+            assert_eq!(
+                studio_footer_output_hint(InstallerKind::Web, true, standard_present),
+                "Paket kaydı eşleşiyor; Çevrimiçi Kurulum oluşturabilirsiniz."
+            );
         }
     }
 
