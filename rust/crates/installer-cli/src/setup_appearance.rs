@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_appearance.rs
 // Amac: Kurulum arayuzunde merkezi semantik renk ve tema cozumlemesi
 // Modul - Rust Presentation
-// Version: 0.1.8
+// Version: 0.1.9
 // Aciklama: DevStandards v3.6.0 95f9ea8361a83fe71d93b470db725437115c9476
 // Bagimli Oldugu Katman: View | Config
 
@@ -856,7 +856,11 @@ mod tests {
         }
         let p = accessibility_palette([0, 0, 0], [255, 255, 0], [0, 0, 100], [255, 255, 255]);
         assert_eq!(
-            readable_text(p.primary, p.text, [p.background, p.surface, p.surface_muted]),
+            readable_text(
+                p.primary,
+                p.text,
+                [p.background, p.surface, p.surface_muted]
+            ),
             p.text
         );
         assert_eq!(p.primary, [0, 0, 100]);

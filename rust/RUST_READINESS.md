@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.57
+Version: 1.2.58
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -921,6 +921,24 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   regression. Custom palette, disabled-state, keyboard, native
   DPI and screenshot acceptance still open. No engine change,
   new dependency, alternate build path or release.
+
+### Studio responsive form finishing and test artifacts
+
+- 137 exact SHA #49339483467 Linux and Windows SUCCESS.
+  138 exact SHA #49340659834 Windows SUCCESS, Known Folders
+  10/10, preview matrix, compact shell and key events PASS.
+  Linux failed one rustfmt diagnostic, applied here.
+- EXE picker uses the existing responsive path component,
+  preserving its build guard and source-relative validation.
+  Color picker wraps, editor navigation wraps and preview
+  actions use shared 32 logical-point heights.
+- Add narrow path render regression at 180/250/400 logical
+  points, without file picker interaction or data changes.
+- Verified artifact records from 138 Windows job:
+  Studio #16787747002 and example setup #16788141578.
+  These are test artifacts, not publisher-signed releases.
+- New candidate CI and actual Windows native UI acceptance
+  NOT RUN; no production release or engine change.
 
 ## Henuz acik kabul kapilari
 

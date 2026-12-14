@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.20
+// Version: 0.8.21
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -1416,35 +1416,33 @@ impl BuilderApp {
         let mut close_requested = false;
         let mut build_setup_requested = false;
         studio_card(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("← Genel bakış").clicked() {
                     close_requested = true;
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.active_step < 3 {
-                        if ui
-                            .add_enabled(!is_building, primary_action(ui, "Sonraki bölüm →", 140.0))
-                            .clicked()
-                        {
-                            next_requested = true;
-                        }
-                    } else if self.project.installer_kind == InstallerKind::Offline {
-                        if ui
-                            .add_enabled(
-                                !is_building,
-                                primary_action(ui, "Kurulum EXE'sini oluştur", 180.0),
-                            )
-                            .clicked()
-                        {
-                            build_setup_requested = true;
-                        }
-                    } else if ui.button("Tamam").clicked() {
-                        close_requested = true;
+                if self.active_step > 0 && ui.button("← Önceki bölüm").clicked() {
+                    previous_requested = true;
+                }
+                if self.active_step < 3 {
+                    if ui
+                        .add_enabled(!is_building, primary_action(ui, "Sonraki bölüm →", 140.0))
+                        .clicked()
+                    {
+                        next_requested = true;
                     }
-                    if self.active_step > 0 && ui.button("← Önceki bölüm").clicked() {
-                        previous_requested = true;
+                } else if self.project.installer_kind == InstallerKind::Offline {
+                    if ui
+                        .add_enabled(
+                            !is_building,
+                            primary_action(ui, "Kurulum EXE'sini oluştur", 180.0),
+                        )
+                        .clicked()
+                    {
+                        build_setup_requested = true;
                     }
-                });
+                } else if ui.button("Tamam").clicked() {
+                    close_requested = true;
+                }
             });
         });
         ui.add_space(12.0);
@@ -1584,7 +1582,7 @@ impl BuilderApp {
             ui.add_space(8.0);
             if ui
                 .add_sized(
-                    [ui.available_width(), 40.0],
+                    [ui.available_width(), ACTION_HEIGHT],
                     primary_action(ui, "03  Kurulum tasarımını aç", 180.0),
                 )
                 .clicked()
@@ -1660,25 +1658,12 @@ impl BuilderApp {
                     );
                     ui.add_space(10.0);
                     field_label(ui, "Başlangıç dosyası");
-                    let mut exe_requested = false;
-                    ui.horizontal(|ui| {
-                        let button_width = 112.0;
-                        let width =
-                            (ui.available_width() - button_width - ui.spacing().item_spacing.x)
-                                .max(160.0);
-                        ui.add_sized(
-                            [width, 40.0],
-                            egui::TextEdit::singleline(&mut self.project.entry_point)
-                                .desired_width(width),
-                        );
-                        exe_requested = ui
-                            .add_enabled_ui(!is_building, |ui| {
-                                ui.add_sized([button_width, 40.0], egui::Button::new("EXE seç…"))
-                                    .clicked()
-                            })
-                            .inner;
-                    });
-                    if exe_requested {
+                    if path_picker_row_with_action(
+                        ui,
+                        &mut self.project.entry_point,
+                        "EXE seç…",
+                        !is_building,
+                    ) {
                         self.pick_entry_point();
                     }
                 });
@@ -1863,13 +1848,11 @@ impl BuilderApp {
                     field_label(ui, "Vurgu rengi");
                     let fallback = default_theme_accent(&self.project);
                     let mut rgb = parse_rgb_hex(&self.project.accent_color).unwrap_or(fallback);
-                    ui.horizontal(|ui| {
-                        let picker_width = 112.0;
+                    ui.horizontal_wrapped(|ui| {
                         let field_width =
-                            (ui.available_width() - picker_width - ui.spacing().item_spacing.x)
-                                .max(160.0);
+                            path_picker_width(ui.available_width(), ui.spacing().item_spacing.x);
                         ui.add_sized(
-                            [field_width, 40.0],
+                            [field_width, ACTION_HEIGHT],
                             egui::TextEdit::singleline(&mut self.project.accent_color)
                                 .hint_text("#127984")
                                 .desired_width(field_width),
@@ -2255,7 +2238,7 @@ impl BuilderApp {
                                 let button_width = ui.available_width();
                                 ui.add_enabled_ui(false, |ui| {
                                     ui.add_sized(
-                                        [button_width, 40.0],
+                                        [button_width, ACTION_HEIGHT],
                                         primary_action(ui, "Kuruluma devam et", button_width),
                                     );
                                 });
@@ -3007,6 +2990,15 @@ fn path_picker_width(available: f32, spacing: f32) -> f32 {
 }
 
 fn path_picker_row(ui: &mut egui::Ui, value: &mut String) -> bool {
+    path_picker_row_with_action(ui, value, "Gözat…", true)
+}
+
+fn path_picker_row_with_action(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    action: &str,
+    enabled: bool,
+) -> bool {
     let width = path_picker_width(ui.available_width(), ui.spacing().item_spacing.x);
     let button_width = ui.available_width().min(112.0).max(1.0);
     ui.horizontal_wrapped(|ui| {
@@ -3014,8 +3006,11 @@ fn path_picker_row(ui: &mut egui::Ui, value: &mut String) -> bool {
             [width, ACTION_HEIGHT],
             egui::TextEdit::singleline(value).desired_width(width),
         );
-        ui.add_sized([button_width, ACTION_HEIGHT], egui::Button::new("Gözat…"))
-            .clicked()
+        ui.add_enabled(
+            enabled,
+            egui::Button::new(action).min_size(egui::vec2(button_width, ACTION_HEIGHT)),
+        )
+        .clicked()
     })
     .inner
 }
@@ -4895,6 +4890,32 @@ mod tests {
                     });
                 }
             }
+        }
+    }
+
+    #[test]
+    fn studio_path_controls_preserve_value_in_narrow_forms() {
+        for width in [180.0, 250.0, 400.0] {
+            let context = egui::Context::default();
+            configure_studio_style(&context);
+            let mut path = "bin/fixture.exe".to_owned();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 240.0),
+                )),
+                ..Default::default()
+            };
+            let output = context.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(!path_picker_row_with_action(
+                        ui, &mut path, "EXE seç…", false
+                    ));
+                    assert!(!path_picker_row(ui, &mut path));
+                });
+            });
+            assert!(!output.shapes.is_empty());
+            assert_eq!(path, "bin/fixture.exe");
         }
     }
 
