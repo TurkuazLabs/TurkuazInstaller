@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.27
+// Version: 0.8.28
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -298,13 +298,27 @@ fn studio_palette(ui: &egui::Ui) -> StudioPalette {
 /// @contract Inspector sizing changes presentation only and leaves user data intact.
 /// available_width is the UI width after the left navigation is laid out.
 fn studio_designer_inspector_widths(available_width: f32) -> (f32, f32) {
-    if available_width < 1040.0 {
+    let (preferred, ceiling) = if available_width < 1040.0 {
         (340.0, 370.0)
     } else if available_width < 1360.0 {
         (410.0, 490.0)
     } else {
         (474.0, 620.0)
-    }
+    };
+    studio_inspector_widths(available_width, preferred, ceiling, 300.0)
+}
+
+/// @dev-id TI-STUDIO-INSPECTOR-WIDTH-001
+/// @contract Reserve center workspace before allowing an inspector to expand.
+fn studio_inspector_widths(
+    available_width: f32,
+    preferred: f32,
+    ceiling: f32,
+    minimum: f32,
+) -> (f32, f32) {
+    const CENTER_WORKSPACE_RESERVE: f32 = 500.0;
+    let maximum = (available_width - CENTER_WORKSPACE_RESERVE).clamp(minimum, ceiling);
+    (preferred.min(maximum), maximum)
 }
 
 fn configure_studio_style(context: &egui::Context) {
@@ -724,11 +738,17 @@ impl BuilderApp {
                     });
                 } else {
                     if self.show_project_inspector {
+                        let (default_width, maximum_width) = studio_inspector_widths(
+                            context.available_rect().width(),
+                            350.0,
+                            450.0,
+                            290.0,
+                        );
                         egui::SidePanel::right("setup-studio-section-inspector")
                             .resizable(true)
-                            .default_width(350.0)
+                            .default_width(default_width)
                             .min_width(290.0)
-                            .max_width(450.0)
+                            .max_width(maximum_width)
                             .show(context, |ui| {
                                 egui::ScrollArea::vertical()
                                     .id_salt("studio-section-inspector-scroll")
@@ -4841,6 +4861,24 @@ mod tests {
         assert_eq!(spacious, (474.0, 620.0));
         assert!(880.0 - compact.1 >= 500.0);
         assert!(1290.0 - standard.1 >= 750.0);
+    }
+
+    #[test]
+    fn studio_inspector_limits_preserve_workspace_at_narrow_sizes() {
+        for available in [800.0, 820.0, 880.0, 1040.0, 1290.0, 1440.0] {
+            let (preferred, maximum) = studio_designer_inspector_widths(available);
+            assert!(preferred >= 300.0 && preferred <= maximum);
+            assert!(available - maximum >= 500.0);
+
+            let (preferred, maximum) = studio_inspector_widths(available, 350.0, 450.0, 290.0);
+            assert!(preferred >= 290.0 && preferred <= maximum);
+            assert!(available - maximum >= 500.0);
+        }
+        assert_eq!(studio_designer_inspector_widths(760.0), (300.0, 300.0));
+        assert_eq!(
+            studio_inspector_widths(760.0, 350.0, 450.0, 290.0),
+            (290.0, 290.0)
+        );
     }
 
     #[test]
