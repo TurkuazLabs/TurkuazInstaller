@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.23
+// Version: 0.8.24
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -418,8 +418,14 @@ fn take_project_shortcut(
 }
 
 impl BuilderApp {
+    /// @dev-id TI-STUDIO-BACKGROUND-001
+    /// @contract Keep the active receiver until its own result is consumed.
+    fn background_task_active(&self) -> bool {
+        self.build_receiver.is_some() || self.source_check_receiver.is_some()
+    }
+
     fn project_commands_blocked(&self) -> bool {
-        self.build_receiver.is_some()
+        self.background_task_active()
             || self.pending_new_kind.is_some()
             || self.pending_open_requested
             || self.marketing_dialog.is_some()
@@ -539,7 +545,7 @@ impl BuilderApp {
                         if self.project.installer_kind == InstallerKind::Web {
                             if ui
                                 .add_enabled(
-                                    !is_building && package_ready,
+                                    !self.background_task_active() && package_ready,
                                     egui::Button::new("2  Çevrimiçi yükleyici oluştur"),
                                 )
                                 .clicked()
@@ -548,7 +554,7 @@ impl BuilderApp {
                             }
                         } else if ui
                             .add_enabled(
-                                !is_building && !local_test_ready,
+                                !self.background_task_active() && !local_test_ready,
                                 egui::Button::new("2  Standart Kurulum EXE oluştur"),
                             )
                             .clicked()
@@ -558,7 +564,7 @@ impl BuilderApp {
 
                         let build_clicked = ui
                             .add_enabled(
-                                !is_building,
+                                !self.background_task_active(),
                                 primary_action(ui, "1  Uygulama paketini hazırla", 180.0),
                             )
                             .clicked();
@@ -569,6 +575,8 @@ impl BuilderApp {
                 });
             });
 
+            // The footer may have started a build during this very frame.
+            let is_building = self.build_receiver.is_some();
             egui::SidePanel::left("setup-builder-menu")
                 .resizable(false)
                 .default_width(STUDIO_NAV_WIDTH)
@@ -788,7 +796,7 @@ impl BuilderApp {
         if web_build_requested {
             self.start_web_build();
         }
-        if is_building || self.source_check_receiver.is_some() {
+        if self.background_task_active() {
             context.request_repaint_after(Duration::from_millis(120));
         }
     }
@@ -883,6 +891,9 @@ impl BuilderApp {
     }
 
     fn request_new_project(&mut self, kind: InstallerKind) {
+        if self.background_task_active() {
+            return;
+        }
         if self.has_project {
             self.pending_new_kind = Some(kind);
         } else {
@@ -1239,7 +1250,7 @@ impl BuilderApp {
                         }
                         if self.project.installer_kind == InstallerKind::Offline
                             && regular_directory_exists(package_directory)
-                            && ui.add_enabled(!is_building, egui::Button::new("Yeniden oluştur"))
+                            && ui.add_enabled(!self.background_task_active(), egui::Button::new("Yeniden oluştur"))
                                 .on_hover_text("Kaynak dosyalarını yeniden paketler ve kurulum EXE'sini oluşturur. Önceki çıktı silinmez, yedeklenir.")
                                 .clicked()
                         {
@@ -1249,7 +1260,10 @@ impl BuilderApp {
                 }
                 Err(error) => {
                     ui.colored_label(setup_appearance::error(ui), error);
-                    if ui.button("Çıktı konumunu düzenle").clicked() {
+                    if ui
+                        .add_enabled(!is_building, egui::Button::new("Çıktı konumunu düzenle"))
+                        .clicked()
+                    {
                         self.open_editor(3);
                     }
                 }
@@ -1431,7 +1445,7 @@ impl BuilderApp {
                 } else if self.project.installer_kind == InstallerKind::Offline {
                     if ui
                         .add_enabled(
-                            !is_building,
+                            !self.background_task_active(),
                             primary_action(ui, "Kurulum EXE'sini oluştur", 180.0),
                         )
                         .clicked()
@@ -1598,6 +1612,9 @@ impl BuilderApp {
     }
 
     fn open_editor(&mut self, step: usize) {
+        if self.build_receiver.is_some() {
+            return;
+        }
         self.active_step = step.min(3);
         self.dialog_open = true;
         if self.active_step == 2 {
@@ -1954,7 +1971,7 @@ impl BuilderApp {
                                 ui.small("Dağıtım klasöründeki manifest-trust.yaml güven dosyasını kurulum EXE dosyalarının yanında tutun.");
                                 signed_requested = ui
                                     .add_enabled(
-                                        !is_building && prepared_package_is_current(&self.project),
+                                        !self.background_task_active() && prepared_package_is_current(&self.project),
                                         egui::Button::new("İmzalı dağıtım oluştur"),
                                     )
                                     .clicked();
@@ -2299,6 +2316,9 @@ impl BuilderApp {
     // BRK-STUDIO-PROJECT-OPEN-001: Never replace an active project silently.
     // Canceling the file picker retains every current setting.
     fn request_open_project(&mut self) {
+        if self.background_task_active() {
+            return;
+        }
         if self.has_project {
             self.pending_open_requested = true;
         } else {
@@ -2413,6 +2433,9 @@ impl BuilderApp {
     }
 
     fn start_build(&mut self) {
+        if self.background_task_active() {
+            return;
+        }
         for step in 0..4 {
             if let Err(error) = validate_project_step(&self.project, step) {
                 self.active_step = step;
@@ -2434,8 +2457,7 @@ impl BuilderApp {
 
     fn start_source_check(&mut self) {
         if self.project.installer_kind != InstallerKind::Web
-            || self.source_check_receiver.is_some()
-            || self.build_receiver.is_some()
+            || self.background_task_active()
         {
             return;
         }
@@ -2494,6 +2516,9 @@ impl BuilderApp {
     }
 
     fn start_web_build(&mut self) {
+        if self.background_task_active() {
+            return;
+        }
         if self.project.installer_kind != InstallerKind::Web {
             self.status = Some((
                 false,
@@ -2530,7 +2555,7 @@ impl BuilderApp {
 
     // BRK-STUDIO-STANDARD-001: Native unsigned setup never bypasses signed releases.
     fn start_standard_build(&mut self, refresh_source: bool) {
-        if self.build_receiver.is_some() {
+        if self.background_task_active() {
             return;
         }
         if self.project.installer_kind != InstallerKind::Offline {
@@ -2563,6 +2588,9 @@ impl BuilderApp {
     }
 
     fn start_distribution(&mut self) {
+        if self.background_task_active() {
+            return;
+        }
         if self.project.installer_kind != InstallerKind::Offline {
             self.status = Some((
                 false,
@@ -4936,6 +4964,55 @@ mod tests {
             });
             assert!(!output.shapes.is_empty());
             assert_eq!(path, "bin/fixture.exe");
+        }
+    }
+
+    #[test]
+    fn studio_background_operations_preserve_the_active_receiver_and_project() {
+        for kind in [InstallerKind::Offline, InstallerKind::Web] {
+            for checking_source in [false, true] {
+                let mut app = BuilderApp::default();
+                app.create_new_project(kind);
+                let before = serde_json::to_value(&app.project).unwrap();
+                let (build_tx, build_rx) = mpsc::channel();
+                let (check_tx, check_rx) = mpsc::channel();
+                if checking_source {
+                    app.source_check_receiver = Some(check_rx);
+                } else {
+                    app.build_receiver = Some(build_rx);
+                }
+
+                assert!(app.project_commands_blocked());
+                app.start_build();
+                app.start_standard_build(false);
+                app.start_standard_build(true);
+                app.start_distribution();
+                app.start_web_build();
+                app.start_source_check();
+                app.request_new_project(InstallerKind::Offline);
+                app.request_open_project();
+
+                assert_eq!(serde_json::to_value(&app.project).unwrap(), before);
+                assert!(app.pending_new_kind.is_none());
+                assert!(!app.pending_open_requested);
+                assert!(app.status.is_none());
+                assert_eq!(app.build_receiver.is_some(), !checking_source);
+                assert_eq!(app.source_check_receiver.is_some(), checking_source);
+
+                if checking_source {
+                    drop(check_tx);
+                    app.poll_source_check();
+                } else {
+                    app.open_editor(3);
+                    assert_eq!(app.active_step, 0);
+                    assert!(app.dialog_open);
+                    build_tx.send(Ok("fixture".to_owned())).unwrap();
+                    app.poll_build();
+                    assert_eq!(app.status, Some((true, "fixture".to_owned())));
+                }
+                assert!(!app.background_task_active());
+                assert!(!app.project_commands_blocked());
+            }
         }
     }
 
