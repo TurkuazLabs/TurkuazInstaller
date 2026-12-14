@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.21
+// Version: 0.8.22
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -4909,7 +4909,10 @@ mod tests {
             let output = context.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     assert!(!path_picker_row_with_action(
-                        ui, &mut path, "EXE seç…", false
+                        ui,
+                        &mut path,
+                        "EXE seç…",
+                        false
                     ));
                     assert!(!path_picker_row(ui, &mut path));
                 });
