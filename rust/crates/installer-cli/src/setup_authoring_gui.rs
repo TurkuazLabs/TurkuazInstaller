@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.29
+// Version: 0.8.30
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -47,7 +47,24 @@ const MAXIMUM_PROJECT_FILE_BYTES: u64 = 1024 * 1024;
 const PROJECT_SCHEMA_VERSION: u32 = 1;
 const STUDIO_NAV_WIDTH: f32 = 220.0;
 const STUDIO_DEFAULT_SIZE: [f32; 2] = [1440.0, 820.0];
-const STUDIO_MIN_SIZE: [f32; 2] = [1100.0, 700.0];
+const STUDIO_MIN_SIZE: [f32; 2] = [800.0, 440.0];
+const STUDIO_COMPACT_NAV_THRESHOLD: f32 = 1100.0;
+
+fn studio_uses_compact_navigation(width: f32) -> bool {
+    width < STUDIO_COMPACT_NAV_THRESHOLD
+}
+
+fn studio_section_labels(kind: InstallerKind) -> [&'static str; 4] {
+    [
+        "01   Ürün bilgileri",
+        "02   Uygulama dosyaları",
+        "03   Kurulum tasarımı",
+        match kind {
+            InstallerKind::Offline => "04   Çevrimdışı dağıtım",
+            InstallerKind::Web => "04   Çevrimiçi yayın",
+        },
+    ]
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProjectBuildOutput {
@@ -455,6 +472,8 @@ impl BuilderApp {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
 
+        let compact_navigation =
+            studio_uses_compact_navigation(context.available_rect().width());
         let mut project_command = None;
         let commands_blocked = self.project_commands_blocked();
         let mut web_build_requested = false;
@@ -512,6 +531,9 @@ impl BuilderApp {
                     self.marketing_dialog = Some(MarketingDialog::About);
                 }
             });
+            if self.workspace_open && compact_navigation {
+                self.draw_compact_navigation(ui, is_building);
+            }
         });
 
         if self.workspace_open {
@@ -591,90 +613,84 @@ impl BuilderApp {
 
             // The footer may have started a build during this very frame.
             let is_building = self.build_receiver.is_some();
-            egui::SidePanel::left("setup-builder-menu")
-                .resizable(false)
-                .default_width(STUDIO_NAV_WIDTH)
-                .show(context, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("studio-navigation-scroll")
-                        .show(ui, |ui| {
-                            ui.heading("Proje");
-                            ui.small("Bölümler");
-                            ui.add_space(GAP_SM);
-
-                            if navigation_item(ui, !self.dialog_open, "Genel bakış").clicked() {
-                                self.dialog_open = false;
-                                self.status = None;
-                            }
-                            ui.label(
-                                egui::RichText::new(self.project.installer_kind.label())
-                                    .size(13.0)
-                                    .strong()
-                                    .color(studio_palette(ui).accent),
-                            );
-
-                            ui.add_space(GAP_SM);
-                            ui.separator();
-                            ui.label(
-                                egui::RichText::new("PROJE BÖLÜMLERİ")
-                                    .size(12.0)
-                                    .strong()
-                                    .weak(),
-                            );
-
-                            let sections: [&str; 4] = [
-                                "01   Ürün bilgileri",
-                                "02   Uygulama dosyaları",
-                                "03   Kurulum tasarımı",
-                                match self.project.installer_kind {
-                                    InstallerKind::Offline => "04   Çevrimdışı dağıtım",
-                                    InstallerKind::Web => "04   Çevrimiçi yayın",
-                                },
-                            ];
-                            // Navigation shows input presence, never package validation.
-                            for (index, label) in sections.iter().enumerate() {
-                                if navigation_item(
-                                    ui,
-                                    self.dialog_open && self.active_step == index,
-                                    label,
-                                )
-                                .clicked()
-                                    && !is_building
-                                {
-                                    self.open_editor(index);
+            if !compact_navigation {
+                egui::SidePanel::left("setup-builder-menu")
+                    .resizable(false)
+                    .default_width(STUDIO_NAV_WIDTH)
+                    .show(context, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("studio-navigation-scroll")
+                            .show(ui, |ui| {
+                                ui.heading("Proje");
+                                ui.small("Bölümler");
+                                ui.add_space(GAP_SM);
+    
+                                if navigation_item(ui, !self.dialog_open, "Genel bakış").clicked() {
+                                    self.dialog_open = false;
+                                    self.status = None;
                                 }
-                                let (hint, filled) = studio_section_hint(&self.project, index);
-                                ui.colored_label(
-                                    if filled {
-                                        studio_palette(ui).accent
-                                    } else {
-                                        ui.visuals().weak_text_color()
-                                    },
-                                    egui::RichText::new(format!("      {hint}")).size(11.0),
+                                ui.label(
+                                    egui::RichText::new(self.project.installer_kind.label())
+                                        .size(13.0)
+                                        .strong()
+                                        .color(studio_palette(ui).accent),
                                 );
-                                ui.add_space(4.0);
-                            }
-
-                            ui.add_space(GAP_SM);
-                            ui.separator();
-                            ui.label(
-                                egui::RichText::new(&self.project.product_name)
-                                    .size(18.0)
-                                    .strong(),
-                            );
-                            ui.label(
-                                egui::RichText::new(&self.project.package_id)
-                                    .size(13.0)
-                                    .monospace()
-                                    .weak(),
-                            );
-                            ui.label(
-                                egui::RichText::new(format!("v{}", self.project.version))
-                                    .size(13.0)
-                                    .weak(),
-                            );
-                        });
-                });
+    
+                                ui.add_space(GAP_SM);
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new("PROJE BÖLÜMLERİ")
+                                        .size(12.0)
+                                        .strong()
+                                        .weak(),
+                                );
+    
+                                let sections = studio_section_labels(self.project.installer_kind);
+                                // Navigation shows input presence, never package validation.
+                                for (index, label) in sections.iter().enumerate() {
+                                    if navigation_item(
+                                        ui,
+                                        self.dialog_open && self.active_step == index,
+                                        label,
+                                    )
+                                    .clicked()
+                                        && !is_building
+                                    {
+                                        self.open_editor(index);
+                                    }
+                                    let (hint, filled) = studio_section_hint(&self.project, index);
+                                    ui.colored_label(
+                                        if filled {
+                                            studio_palette(ui).accent
+                                        } else {
+                                            ui.visuals().weak_text_color()
+                                        },
+                                        egui::RichText::new(format!("      {hint}")).size(11.0),
+                                    );
+                                    ui.add_space(4.0);
+                                }
+    
+                                ui.add_space(GAP_SM);
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new(&self.project.product_name)
+                                        .size(18.0)
+                                        .strong(),
+                                );
+                                ui.label(
+                                    egui::RichText::new(&self.project.package_id)
+                                        .size(13.0)
+                                        .monospace()
+                                        .weak(),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!("v{}", self.project.version))
+                                        .size(13.0)
+                                        .weak(),
+                                );
+                            });
+                    });
+            }
 
             // BRK-STUDIO-DESIGN-LAYOUT-002: all editors use the same
             // full-height workspace. Keep the Windows wizard preview exclusive
@@ -823,6 +839,40 @@ impl BuilderApp {
 }
 
 impl BuilderApp {
+    /// @dev-id TI-STUDIO-COMPACT-NAV-001
+    /// @contract Compact navigation reuses the same section state and commands.
+    fn draw_compact_navigation(&mut self, ui: &mut egui::Ui, is_building: bool) {
+        let sections = studio_section_labels(self.project.installer_kind);
+        let current = self.dialog_open.then_some(self.active_step);
+        let mut selected = current;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Proje bölümü");
+            ui.add_enabled_ui(!is_building, |ui| {
+                egui::ComboBox::from_id_salt("studio-compact-navigation")
+                    .selected_text(
+                        current
+                            .and_then(|index| sections.get(index).copied())
+                            .unwrap_or("Genel bakış"),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut selected, None, "Genel bakış");
+                        for (index, label) in sections.into_iter().enumerate() {
+                            ui.selectable_value(&mut selected, Some(index), label);
+                        }
+                    });
+            });
+            ui.small(self.project.installer_kind.label());
+        });
+        if selected != current && !is_building {
+            if let Some(section) = selected {
+                self.open_editor(section);
+            } else {
+                self.dialog_open = false;
+                self.status = None;
+            }
+        }
+    }
+
     fn show_marketing_dialog(&mut self, context: &egui::Context, dialog: MarketingDialog) {
         let mut open = true;
         egui::Window::new(match dialog {
@@ -4864,6 +4914,18 @@ mod tests {
     }
 
     #[test]
+    fn studio_compact_navigation_preserves_section_identity() {
+        assert!(studio_uses_compact_navigation(STUDIO_MIN_SIZE[0]));
+        assert!(studio_uses_compact_navigation(1099.0));
+        assert!(!studio_uses_compact_navigation(1100.0));
+        assert!(!studio_uses_compact_navigation(STUDIO_DEFAULT_SIZE[0]));
+        let offline = studio_section_labels(InstallerKind::Offline);
+        let web = studio_section_labels(InstallerKind::Web);
+        assert_eq!(&offline[..3], &web[..3]);
+        assert_ne!(offline[3], web[3]);
+    }
+
+    #[test]
     fn studio_inspector_limits_preserve_workspace_at_narrow_sizes() {
         for available in [800.0, 820.0, 880.0, 1040.0, 1290.0, 1440.0] {
             let (preferred, maximum) = studio_designer_inspector_widths(available);
@@ -4908,7 +4970,7 @@ mod tests {
     #[test]
     fn studio_compact_shell_preserves_project_in_three_themes() {
         for appearance in Appearance::fixed_themes() {
-            for size in [STUDIO_MIN_SIZE, STUDIO_DEFAULT_SIZE] {
+            for size in [STUDIO_MIN_SIZE, [1100.0, 700.0], STUDIO_DEFAULT_SIZE] {
                 let context = egui::Context::default();
                 configure_studio_style(&context);
                 let mut app = BuilderApp {
