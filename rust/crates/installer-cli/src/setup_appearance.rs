@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_appearance.rs
 // Amac: Kurulum arayuzunde merkezi semantik renk ve tema cozumlemesi
 // Modul - Rust Presentation
-// Version: 0.1.6
+// Version: 0.1.7
 // Aciklama: DevStandards v3.6.0 95f9ea8361a83fe71d93b470db725437115c9476
 // Bagimli Oldugu Katman: View | Config
 
@@ -666,18 +666,14 @@ mod gui {
             ui.selectable_value(self, Self::Turkuaz, "Turkuaz");
         }
 
-        pub fn visuals(
-            self,
-            ui: &egui::Ui,
-            authored: Option<&SetupThemeConfig>,
-        ) -> egui::Visuals {
+        pub fn visuals(self, ui: &egui::Ui, authored: Option<&SetupThemeConfig>) -> egui::Visuals {
             let resolved = match self {
                 Self::Light => Resolved::Light,
                 Self::Dark => Resolved::Dark,
                 Self::Turkuaz => Resolved::Turkuaz,
             };
-            let p = native_contrast_palette()
-                .unwrap_or_else(|| resolved_palette(resolved, authored));
+            let p =
+                native_contrast_palette().unwrap_or_else(|| resolved_palette(resolved, authored));
             let mut visuals = ui.visuals().clone();
             visuals.dark_mode = luminance(p.background) < luminance(p.text);
             paint_visuals(&mut visuals, p);

@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_design_surface.rs
 // Amac: Studio'da gercek Windows kurulumuna benzeyen canli sayfa onizlemesi ve adim inspector'u
 // Modul - Rust Presentation
-// Version: 0.1.12
+// Version: 0.1.13
 // Aciklama: Studio temasi, varsayilan masaustu kisayol tercihi onizlemesi ve EULA kontrolleri
 // Bagimli Oldugu Katman: View | Application
 
@@ -237,10 +237,7 @@ pub(super) fn draw_step_inspector(
     });
     if let Err(error) = config.validate() {
         ui.add_space(10.0);
-        ui.colored_label(
-            setup_appearance::warning(ui),
-            format!("Doğrulama: {error}"),
-        );
+        ui.colored_label(setup_appearance::warning(ui), format!("Doğrulama: {error}"));
     }
     license_text_changed || license_enabled_before != config.is_enabled(WizardPageId::License)
 }
@@ -658,8 +655,14 @@ pub(super) fn draw_install_preview(
                             .inner_margin(egui::Margin::symmetric(24, 20))
                             .show(ui, |ui| {
                                 let pages = project.wizard.visible_pages(true);
-                                if let Some(index) = pages.iter().position(|page| page == selected) {
-                                    step_track(ui, index + 1, pages.len(), setup_appearance::primary(ui));
+                                if let Some(index) = pages.iter().position(|page| page == selected)
+                                {
+                                    step_track(
+                                        ui,
+                                        index + 1,
+                                        pages.len(),
+                                        setup_appearance::primary(ui),
+                                    );
                                     ui.add_space(GAP_SM);
                                 }
                                 ui.set_min_height(250.0);
@@ -720,9 +723,7 @@ pub(super) fn draw_install_preview(
         });
     ui.add_space(13.0);
     if !project.wizard.is_enabled(*selected) {
-        ui.label(
-            egui::RichText::new(copy.disabled_page).color(setup_appearance::warning(ui)),
-        );
+        ui.label(egui::RichText::new(copy.disabled_page).color(setup_appearance::warning(ui)));
     }
 }
 

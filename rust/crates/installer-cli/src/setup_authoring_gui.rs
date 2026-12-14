@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.16
+// Version: 0.8.17
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -940,13 +940,15 @@ impl BuilderApp {
             egui::RichText::new("KURULUM PROJESİ").size(12.0).strong(),
         );
         ui.label(
-            egui::RichText::new("Uygulamanız için setup hazırlayın")
+            egui::RichText::new(&self.project.product_name)
                 .text_style(egui::TextStyle::Name("PageTitle".into()))
                 .strong(),
         );
         ui.label(format!(
-            "{} projesi · Dört adımda kurulum projenizi hazırlayın.",
-            self.project.installer_kind.label()
+            "{} · v{} · {}",
+            self.project.installer_kind.label(),
+            self.project.version,
+            self.project.channel
         ));
         ui.add_space(14.0);
         self.draw_output_status(ui);
@@ -1063,11 +1065,10 @@ impl BuilderApp {
         let mut rebuild_requested = false;
 
         studio_card(ui, |ui| {
-            ui.label(
-                egui::RichText::new("Oluşturulan dosyalar")
-                    .size(20.0)
-                    .strong(),
-            );
+            ui.horizontal_wrapped(|ui| {
+                package_mark(ui);
+                ui.heading("Paket ve test merkezi");
+            });
             ui.label(
                 egui::RichText::new(
                     "Uygulama dosyalarınızın bulunduğu kaynak klasörü ile çıktı klasörü farklıdır.",
@@ -1088,58 +1089,60 @@ impl BuilderApp {
                     let package_present =
                         regular_file_exists(&package_directory.join("application.tzpkg"));
                     let package_ready = prepared_package_is_current(&self.project);
-                    let distribution_directory = package_directory.join("distribution");
-                    let web_ready = regular_file_exists(
-                        &package_directory.join("web").join("TurkuazWebSetup.exe"),
-                    );
-                    let setup_ready =
-                        regular_file_exists(&distribution_directory.join("TurkuazSetup.exe"));
-                    let local_test_ready =
-                        regular_file_exists(&package_directory.join("standard/TurkuazSetup.exe"));
-                    let installer_ready = match self.project.installer_kind {
-                        InstallerKind::Offline => setup_ready || local_test_ready,
-                        InstallerKind::Web => web_ready,
-                    };
-                    if installer_ready && package_ready {
-                        ui.label("Uygulama paketi hazır: application.tzpkg");
-                        if local_test_ready && self.project.installer_kind == InstallerKind::Offline
-                        {
-                            ui.label("Standart Kurulum hazır: standard/TurkuazSetup.exe");
-                            ui.small("İmzasız kurulum; güvenli güncelleme/rollback ve yayıncı doğrulaması içermez.");
-                        }
-                        if setup_ready && self.project.installer_kind == InstallerKind::Offline {
-                            ui.label("İmzalı dağıtım bulundu: distribution/TurkuazSetup.exe");
-                            ui.small(
-                                "Gerçek yayından önce Authenticode ve Windows kabulü gerekir.",
-                            );
-                        }
-                        if web_ready && self.project.installer_kind == InstallerKind::Web {
-                            ui.label("Çevrimiçi Kurulum bulundu: web/TurkuazWebSetup.exe");
-                            ui.small(
-                                "Gerçek yayından önce Authenticode ve Windows kabulü gerekir.",
-                            );
-                        }
-                    } else if package_ready {
-                        ui.label("Uygulama paketi hazır: application.tzpkg");
-                        ui.label(match self.project.installer_kind {
-                            InstallerKind::Offline => "Standart EXE henüz yok. 2 Standart Kurulum oluştur ile oluşturabilirsiniz.",
-                            InstallerKind::Web => "Çevrimiçi EXE henüz yok. 04. adımda yayın ayarlarını tamamlayın.",
-                        });
-                    } else if is_building {
+                    let package_state =
+                        StudioPackageState::from_presence(package_present, package_ready);
+                    if is_building {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label("Paket/kurulum çıktısı hazırlanıyor…");
                         });
-                    } else if package_present {
-                        ui.colored_label(
-                            setup_appearance::warning(ui),
-                            "Mevcut paket farklı proje ayarlarına ait veya proje kaydı okunamıyor.",
-                        );
-                        ui.label("Tam Kurulum için Yeniden oluştur: eski çıktıyı yedekleyip güncel kaynak dosyalarıyla paket ve EXE üretir.");
-                        ui.small("Eski paket tanınmıyorsa güvenlik nedeniyle korunur; farklı çıktı klasörü veya yeni sürüm seçin.");
-                    } else {
-                        ui.label("Bu konumda henüz bir uygulama paketi bulunamadı.");
-                        ui.label("Alttaki 1. düğme ile uygulama paketini oluşturun.");
+                    }
+                    ui.separator();
+                    ui.strong("1 · Uygulama paketi");
+                    ui.label("application.tzpkg");
+                    ui.colored_label(
+                        match package_state {
+                            StudioPackageState::Matched => setup_appearance::success(ui),
+                            StudioPackageState::Stale => setup_appearance::warning(ui),
+                            StudioPackageState::Missing => ui.visuals().weak_text_color(),
+                        },
+                        package_state.label(),
+                    );
+                    if package_state == StudioPackageState::Stale {
+                        ui.small("Proje kaydı farklı veya okunamıyor; önce güncel paket oluşturun.");
+                    }
+                    ui.add_space(GAP_SM);
+                    ui.separator();
+                    ui.strong("2 · Kurulum çıktıları");
+                    match self.project.installer_kind {
+                        InstallerKind::Offline => {
+                            studio_output_file(
+                                ui,
+                                package_directory,
+                                "standard/TurkuazSetup.exe",
+                            );
+                            ui.small("İmzasız standart kurulum; yayıncı doğrulaması içermez.");
+                            studio_output_file(
+                                ui,
+                                package_directory,
+                                "distribution/TurkuazSetup.exe",
+                            );
+                        }
+                        InstallerKind::Web => {
+                            studio_output_file(ui, package_directory, "web/TurkuazWebSetup.exe");
+                        }
+                    }
+                    ui.add_space(GAP_SM);
+                    ui.separator();
+                    ui.strong("3 · Yayın ve kurulum kabulü");
+                    ui.small("Dosya varlığı imza, içerik bütünlüğü veya kurulum testi kanıtı değildir.");
+                    ui.colored_label(
+                        setup_appearance::warning(ui),
+                        "Bu ekranda Authenticode ve gerçek Windows kurulumu doğrulanmadı.",
+                    );
+                    ui.small("Denemeden önce çıktı dosyasını izole Windows ortamında doğrulayın.");
+                    if package_state == StudioPackageState::Stale {
+                        ui.small("Tanınmayan eski çıktı korunur; gerekirse yeni sürüm veya farklı çıktı klasörü seçin.");
                     }
 
                     ui.add_space(8.0);
@@ -1178,12 +1181,12 @@ impl BuilderApp {
                 }
             }
 
-            if let Some((succeeded, message)) = recent_status {
+            if let Some((succeeded, message)) = recent_status.filter(|_| !is_building) {
                 ui.add_space(10.0);
                 ui.separator();
                 ui.colored_label(
                     if succeeded {
-                        studio_palette(ui).accent
+                        setup_appearance::success(ui)
                     } else {
                         setup_appearance::error(ui)
                     },
@@ -1212,22 +1215,14 @@ impl BuilderApp {
     ) {
         let mut edit = false;
         studio_card(ui, |ui| {
-            ui.horizontal(|ui| {
-                let palette = studio_palette(ui);
+            ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
-                    palette.accent,
-                    egui::RichText::new(format!("{:02}", index + 1))
-                        .size(22.0)
-                        .strong(),
+                    setup_appearance::primary(ui),
+                    egui::RichText::new(format!("{:02}", index + 1)).strong(),
                 );
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(title).size(18.0).strong());
-                    ui.label(egui::RichText::new(description).size(13.0).weak());
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    edit = ui.button("Düzenle").clicked();
-                });
+                ui.strong(title);
             });
+            ui.small(description);
             ui.add_space(6.0);
             let (hint, filled) = studio_section_hint(&self.project, index);
             ui.colored_label(
@@ -1238,8 +1233,15 @@ impl BuilderApp {
                 },
                 egui::RichText::new(hint).size(12.0).strong(),
             );
-            ui.add_space(5.0);
-            ui.label(egui::RichText::new(summary).size(14.0));
+            ui.add_space(GAP_XS);
+            ui.add(egui::Label::new(summary).wrap());
+            ui.add_space(GAP_SM);
+            edit = ui
+                .add_enabled(
+                    self.build_receiver.is_none(),
+                    egui::Button::new("Düzenle"),
+                )
+                .clicked();
         });
         if edit {
             self.open_editor(index);
@@ -2625,6 +2627,52 @@ fn ensure_prepared_package_is_current(project: &SavedProject) -> Result<PathBuf,
         return Err("Paket, güncel proje ayarlarıyla eşleşmiyor. Yeni sürümle uygulama paketini yeniden hazırlayın.".to_owned());
     }
     Ok(directory)
+}
+
+/// @dev-id TI-STUDIO-OUTPUT-STATE-001
+/// @contract Matching project metadata is not a cryptographic verification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StudioPackageState {
+    Missing,
+    Stale,
+    Matched,
+}
+
+impl StudioPackageState {
+    fn from_presence(present: bool, matched: bool) -> Self {
+        match (present, matched) {
+            (false, _) => Self::Missing,
+            (true, false) => Self::Stale,
+            (true, true) => Self::Matched,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Missing => "Paket dosyası bulunamadı",
+            Self::Stale => "Proje kaydı eşleşmiyor",
+            Self::Matched => "Paket dosyası mevcut; proje kaydı eşleşiyor",
+        }
+    }
+}
+
+fn studio_output_file(ui: &mut egui::Ui, directory: &Path, relative: &str) {
+    let present = regular_file_exists(&directory.join(relative));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(relative);
+        ui.colored_label(
+            if present {
+                ui.visuals().text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            },
+            if present {
+                "Dosya mevcut"
+            } else {
+                "Dosya bulunamadı"
+            },
+        );
+    });
 }
 
 fn prepared_package_is_current(project: &SavedProject) -> bool {
@@ -4708,6 +4756,20 @@ mod tests {
                     assert!(app.build_receiver.is_none());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn studio_output_status_never_equates_presence_with_verification() {
+        for (present, matched, expected) in [
+            (false, false, StudioPackageState::Missing),
+            (false, true, StudioPackageState::Missing),
+            (true, false, StudioPackageState::Stale),
+            (true, true, StudioPackageState::Matched),
+        ] {
+            let state = StudioPackageState::from_presence(present, matched);
+            assert_eq!(state, expected);
+            assert!(!state.label().contains("doğrulandı"));
         }
     }
 
