@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.68
+// Version: 0.1.69
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -1094,7 +1094,7 @@ mod tests {
         first_install_acceptance_fixture(RemovalBoundary::MaintenanceSignedPrefix).await;
     }
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum RemovalBoundary {
         Normal,
         Maintenance,
@@ -3415,15 +3415,31 @@ mod tests {
                         .await
                         .unwrap();
                     let folder = pin_current_user_shortcut_folder(action.location()).unwrap();
-                    prepare_recorded_shortcut_removal(
+                    // Keep a failing acceptance gate actionable without logging
+                    // actual Known Folder paths or relaxing handle verification.
+                    let prepared = prepare_recorded_shortcut_removal(
                         &folder,
                         action,
                         receipt.entry(action.id()).unwrap(),
                     )
-                    .unwrap()
-                    .unwrap()
-                    .remove()
-                    .unwrap();
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "boundary {boundary:?}, action {} ({index}): preflight failed: {error:?}",
+                            action.id()
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "boundary {boundary:?}, action {} ({index}): recorded link absent",
+                            action.id()
+                        )
+                    });
+                    prepared.remove().unwrap_or_else(|error| {
+                        panic!(
+                            "boundary {boundary:?}, action {} ({index}): verified handle disposition failed: {error:?}",
+                            action.id()
+                        )
+                    });
                     if quarantined {
                         plan.confirm_next().unwrap();
                         context
