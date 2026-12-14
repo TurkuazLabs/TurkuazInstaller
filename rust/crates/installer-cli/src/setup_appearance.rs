@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_appearance.rs
 // Amac: Kurulum arayuzunde merkezi semantik renk ve tema cozumlemesi
 // Modul - Rust Presentation
-// Version: 0.1.9
+// Version: 0.1.10
 // Aciklama: DevStandards v3.6.0 95f9ea8361a83fe71d93b470db725437115c9476
 // Bagimli Oldugu Katman: View | Config
 
@@ -243,6 +243,22 @@ fn readable_text(candidate: Rgb, fallback: Rgb, surfaces: [Rgb; 3]) -> Rgb {
         candidate
     } else {
         fallback
+    }
+}
+
+/// @dev-id TI-APPEARANCE-ON-PRIMARY-001
+/// @contract Choose the higher-contrast opaque foreground without changing the brand.
+#[cfg(any(
+    test,
+    all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui"))
+))]
+fn on_primary_text(fill: Rgb) -> Rgb {
+    let black = [0, 0, 0];
+    let white = [255, 255, 255];
+    if contrast(black, fill) >= contrast(white, fill) {
+        black
+    } else {
+        white
     }
 }
 
@@ -608,11 +624,7 @@ mod gui {
                 p.text = custom.text;
                 p.primary = custom.accent;
                 p.accent = custom.accent;
-                p.on_primary = if luminance(p.primary) > 0.179 {
-                    [0, 0, 0]
-                } else {
-                    [255, 255, 255]
-                };
+                p.on_primary = on_primary_text(p.primary);
                 for role in [
                     &mut p.text_muted,
                     &mut p.success,
@@ -721,22 +733,20 @@ mod gui {
     }
 
     pub fn success(ui: &egui::Ui) -> egui::Color32 {
-        if let Some(saved) = ui
+        let v = ui.visuals();
+        let p = if v.dark_mode { DARK } else { LIGHT };
+        let candidate = ui
             .ctx()
             .data_mut(|data| data.get_temp::<egui::Color32>(egui::Id::new("setup-success-color")))
-        {
-            return saved;
-        }
-        let p = if ui.visuals().dark_mode { DARK } else { LIGHT };
-        let candidate = color(p.success);
-        let background = ui.visuals().panel_fill;
-        let surface = ui.visuals().window_fill;
+            .unwrap_or_else(|| color(p.success));
         let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
-        if contrast(p.success, rgb(background)) >= 4.5 && contrast(p.success, rgb(surface)) >= 4.5 {
-            candidate
-        } else {
-            ui.visuals().text_color()
-        }
+        // A cached Studio color may be used inside an independently themed
+        // preview. Validate it against the actual local surfaces.
+        color(readable_text(
+            rgb(candidate),
+            rgb(v.text_color()),
+            [rgb(v.panel_fill), rgb(v.window_fill), rgb(v.faint_bg_color)],
+        ))
     }
 }
 
@@ -864,6 +874,35 @@ mod tests {
             p.text
         );
         assert_eq!(p.primary, [0, 0, 100]);
+    }
+
+    #[test]
+    fn authored_primary_foreground_selects_maximum_contrast() {
+        for r in [0, 32, 64, 96, 128, 160, 192, 224, 255] {
+            for g in [0, 32, 64, 96, 128, 160, 192, 224, 255] {
+                for b in [0, 32, 64, 96, 128, 160, 192, 224, 255] {
+                    let fill = [r, g, b];
+                    let foreground = on_primary_text(fill);
+                    assert!(contrast(foreground, fill) >= 4.5, "{fill:?}");
+                    assert!(contrast(foreground, fill) >= contrast([0, 0, 0], fill));
+                    assert!(contrast(foreground, fill) >= contrast([255, 255, 255], fill));
+                }
+            }
+        }
+        for gray in 0..=255 {
+            assert!(contrast(on_primary_text([gray; 3]), [gray; 3]) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn cached_status_colors_are_checked_against_local_surfaces() {
+        for (outer, inner) in [(LIGHT, DARK), (DARK, LIGHT), (DARK, TURKUAZ)] {
+            let surfaces = [inner.background, inner.surface, inner.surface_muted];
+            let chosen = readable_text(outer.success, inner.text, surfaces);
+            for surface in surfaces {
+                assert!(contrast(chosen, surface) >= 4.5);
+            }
+        }
     }
 
     #[test]
