@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.28
+// Version: 0.8.29
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -4915,7 +4915,7 @@ mod tests {
                     appearance,
                     ..BuilderApp::default()
                 };
-                let input = egui::RawInput {
+                let mut input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
                     ..Default::default()
                 };
@@ -4924,8 +4924,18 @@ mod tests {
                     let before = serde_json::to_value(&app.project).unwrap();
                     for section in 0..4 {
                         app.open_editor(section);
-                        for _ in 0..3 {
-                            let output = context.run(input.clone(), |ctx| app.show(ctx));
+                        // Model OS DPI changes on an existing window, then
+                        // return to its original scale. Sizes remain logical points.
+                        for scale in [1.0, 1.25, 1.5, 2.0, 1.0] {
+                            input
+                                .viewports
+                                .get_mut(&egui::ViewportId::ROOT)
+                                .expect("root viewport")
+                                .native_pixels_per_point = Some(scale);
+                            let output = context.run(input.clone(), |ctx| {
+                                assert_eq!(ctx.pixels_per_point(), scale);
+                                app.show(ctx);
+                            });
                             assert!(!output.shapes.is_empty(), "{kind:?}, section {section}");
                             assert_eq!(serde_json::to_value(&app.project).unwrap(), before);
                             assert_eq!(app.active_step, section);
