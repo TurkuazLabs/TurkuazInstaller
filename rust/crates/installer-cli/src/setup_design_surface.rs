@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_design_surface.rs
 // Amac: Studio'da gercek Windows kurulumuna benzeyen canli sayfa onizlemesi ve adim inspector'u
 // Modul - Rust Presentation
-// Version: 0.1.15
+// Version: 0.1.16
 // Aciklama: Studio temasi, varsayilan masaustu kisayol tercihi onizlemesi ve EULA kontrolleri
 // Bagimli Oldugu Katman: View | Application
 
@@ -617,22 +617,20 @@ pub(super) fn draw_install_preview(
                             .fill(ui.visuals().window_fill)
                             .inner_margin(egui::Margin::symmetric(16, 11))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     package_mark(ui);
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} Setup",
-                                            project.product_name
-                                        ))
-                                        .strong()
-                                        .size(15.0),
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "{} Setup",
+                                                project.product_name
+                                            ))
+                                            .strong()
+                                            .size(15.0),
+                                        )
+                                        .wrap(),
                                     );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label("─   □   ×");
-                                        },
-                                    );
+                                    ui.label("─   □   ×");
                                 });
                             });
                         ui.separator();
@@ -646,27 +644,26 @@ pub(super) fn draw_install_preview(
                                     .unwrap_or_else(|| selected.label());
                                 let description =
                                     page.map(|page| page.description(*english)).unwrap_or("");
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.label(
+                                ui.horizontal_wrapped(|ui| {
+                                    package_mark(ui);
+                                    ui.add(
+                                        egui::Label::new(
                                             egui::RichText::new(title)
                                                 .size(22.0)
                                                 .strong()
                                                 .color(ui.visuals().text_color()),
-                                        );
-                                        ui.label(
-                                            egui::RichText::new(description)
-                                                .size(14.0)
-                                                .color(ui.visuals().text_color()),
-                                        );
-                                    });
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            package_mark(ui);
-                                        },
+                                        )
+                                        .wrap(),
                                     );
                                 });
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(description)
+                                            .size(14.0)
+                                            .color(ui.visuals().text_color()),
+                                    )
+                                    .wrap(),
+                                );
                             });
                         ui.separator();
                         egui::Frame::new()
@@ -697,38 +694,37 @@ pub(super) fn draw_install_preview(
                                 let next_enabled = next.is_some()
                                     && (*selected != WizardPageId::License || *accepted);
                                 let mut selection = None;
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .add_sized([92.0, 34.0], egui::Button::new(copy.cancel))
-                                            .on_hover_text(copy.cancel_hint)
-                                            .clicked()
-                                        {
-                                            selection =
-                                                project.wizard.visible_pages(true).first().copied();
-                                        }
-                                        if ui
-                                            .add_enabled(
-                                                next_enabled,
-                                                primary_action(ui, copy.next, 108.0),
-                                            )
-                                            .clicked()
-                                        {
-                                            selection = next;
-                                        }
-                                        if ui
-                                            .add_enabled(
-                                                previous.is_some(),
-                                                egui::Button::new(copy.previous)
-                                                    .min_size(egui::vec2(108.0, 34.0)),
-                                            )
-                                            .clicked()
-                                        {
-                                            selection = previous;
-                                        }
-                                    },
-                                );
+                                // Keep the same navigation semantics while allowing
+                                // long localized button labels to wrap onto another row.
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            previous.is_some(),
+                                            egui::Button::new(copy.previous)
+                                                .min_size(egui::vec2(108.0, 34.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        selection = previous;
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            next_enabled,
+                                            primary_action(ui, copy.next, 108.0),
+                                        )
+                                        .clicked()
+                                    {
+                                        selection = next;
+                                    }
+                                    if ui
+                                        .add_sized([92.0, 34.0], egui::Button::new(copy.cancel))
+                                        .on_hover_text(copy.cancel_hint)
+                                        .clicked()
+                                    {
+                                        selection =
+                                            project.wizard.visible_pages(true).first().copied();
+                                    }
+                                });
                                 if let Some(next_page) = selection {
                                     if *selected != next_page {
                                         *accepted = false;
@@ -857,9 +853,11 @@ mod tests {
 
     #[test]
     fn preview_renders_with_inspector_visible_or_hidden_without_install_side_effects() {
-        let project = SavedProject::default();
+        let project = SavedProject {
+            product_name: "Türkçe uygulama adı ve uzun kurulum başlığı".to_owned(),
+            ..SavedProject::default()
+        };
         let before = serde_json::to_value(&project).expect("serialize project");
-        let context = egui::Context::default();
 
         // BRK-STUDIO-PREVIEW-MATRIX-001: exercise all preview themes,
         // both languages and panel states without changing the project or
@@ -882,7 +880,15 @@ mod tests {
                         let mut accepted = false;
                         let mut panel_visible = show_inspector;
                         let mut preview_theme = theme;
-                        let output = context.run(egui::RawInput::default(), |context| {
+                        let context = egui::Context::default();
+                        let input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(if show_inspector { 360.0 } else { 760.0 }, 800.0),
+                            )),
+                            ..Default::default()
+                        };
+                        let output = context.run(input, |context| {
                             egui::CentralPanel::default().show(context, |ui| {
                                 let surface = ui.visuals().window_fill;
                                 let primary = ui.visuals().selection.bg_fill;
