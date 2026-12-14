@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.52
+Version: 1.2.53
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -840,6 +840,23 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   New CI pending. Real native DPI, keyboard/screen reader and
   visual acceptance remain NOT RUN. No project schema or engine
   change, new dependency or alternative build path.
+
+### Studio live preview and inspector colors
+
+- 133 exact SHA run #49290794118 Windows SUCCESS; Linux failed
+  on two formatting hunks, applied here.
+- Preview now resolves light/dark/Turkuaz via the same palette
+  resolver as the installed wizard. Authored light/dark brand
+  palettes and native contrast remain supported. Preview-only
+  selection is shared between overview and designer, never saved
+  as a project or global appearance preference.
+- Scoped visual state prevents preview colors leaking into Studio
+  chrome. Inspector warnings, card spacing, vector marks, actual
+  page-order track and primary buttons use shared tokens.
+  Removed the simulated 48 percent progress value; preview is
+  explicitly non-installing. Existing EULA and navigation retained.
+- New candidate build and preview regressions NOT RUN. Native
+  Windows screenshot and keyboard/contrast/DPI acceptance open.
 
 ## Henuz acik kabul kapilari
 

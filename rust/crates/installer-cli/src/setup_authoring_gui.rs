@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.15
+// Version: 0.8.16
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -26,7 +26,7 @@ use turkuaz_installer_package_engine::{
 use url::Url;
 
 use crate::{
-    setup_appearance::{self, Appearance},
+    setup_appearance::{self, Appearance, PreviewTheme},
     setup_window_layout::{
         ACTION_HEIGHT, GAP_SM, GAP_XS, configure_compact_style, package_mark, primary_action,
     },
@@ -227,7 +227,7 @@ struct BuilderApp {
     marketing_dialog: Option<MarketingDialog>,
     selected_pro_feature: Option<&'static str>,
     appearance: Appearance,
-    preview_dark: bool,
+    preview_theme: PreviewTheme,
     show_project_inspector: bool,
     show_designer_inspector: bool,
     selected_wizard_page: WizardPageId,
@@ -259,7 +259,7 @@ impl Default for BuilderApp {
             marketing_dialog: None,
             selected_pro_feature: None,
             appearance: Appearance::default(),
-            preview_dark: false,
+            preview_theme: PreviewTheme::default(),
             show_project_inspector: true,
             show_designer_inspector: true,
             selected_wizard_page: WizardPageId::License,
@@ -554,8 +554,12 @@ impl BuilderApp {
                             ];
                             // Navigation shows input presence, never package validation.
                             for (index, label) in sections.iter().enumerate() {
-                                if navigation_item(ui, self.dialog_open && self.active_step == index, label)
-                                    .clicked()
+                                if navigation_item(
+                                    ui,
+                                    self.dialog_open && self.active_step == index,
+                                    label,
+                                )
+                                .clicked()
                                     && !is_building
                                 {
                                     self.open_editor(index);
@@ -649,6 +653,7 @@ impl BuilderApp {
                                     &mut self.preview_english,
                                     &mut self.preview_accepted,
                                     &mut self.show_designer_inspector,
+                                    &mut self.preview_theme,
                                 );
                             });
                     });
@@ -881,7 +886,7 @@ impl BuilderApp {
                     if ui
                         .add_sized(
                             [width, 44.0],
-                            egui::Button::new(format!("{} projesi oluştur", kind.label())),
+                            primary_action(ui, &format!("{} projesi oluştur", kind.label()), width),
                         )
                         .clicked()
                     {
@@ -2079,23 +2084,23 @@ impl BuilderApp {
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Önizleme:").size(13.0));
-            ui.selectable_value(&mut self.preview_dark, false, "Açık");
-            ui.selectable_value(&mut self.preview_dark, true, "Koyu");
+            self.preview_theme.choose(ui);
         });
         ui.add_space(10.0);
 
         match self.theme_config() {
             Ok(theme) => {
-                let palette = theme.palette(self.preview_dark);
-                let background = color(palette.background);
-                let surface = color(palette.surface);
-                let text = color(palette.text);
-                let accent = color(palette.accent);
+                let visuals = self.preview_theme.visuals(ui, Some(&theme));
+                let background = visuals.panel_fill;
+                let surface = visuals.window_fill;
+                let text = visuals.text_color();
+                let accent = visuals.selection.bg_fill;
                 egui::Frame::group(ui.style())
                     .inner_margin(egui::Margin::symmetric(16, 14))
                     .fill(background)
-                    .stroke(egui::Stroke::new(1.0, accent))
+                    .stroke(egui::Stroke::new(1.0, visuals.window_stroke.color))
                     .show(ui, |ui| {
+                        *ui.visuals_mut() = visuals;
                         ui.set_min_width(240.0);
                         ui.colored_label(
                             accent,
@@ -2177,7 +2182,7 @@ impl BuilderApp {
                                 ui.add_enabled_ui(false, |ui| {
                                     ui.add_sized(
                                         [button_width, 40.0],
-                                        egui::Button::new("Kuruluma devam et").fill(accent),
+                                        primary_action(ui, "Kuruluma devam et", button_width),
                                     );
                                 });
                             });
@@ -4690,10 +4695,7 @@ mod tests {
                 app.open_editor(2);
                 let before = serde_json::to_value(&app.project).unwrap();
                 let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        size.into(),
-                    )),
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
                     ..Default::default()
                 };
                 for _ in 0..3 {

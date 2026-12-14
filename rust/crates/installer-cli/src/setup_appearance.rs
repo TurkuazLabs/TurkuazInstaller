@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_appearance.rs
 // Amac: Kurulum arayuzunde merkezi semantik renk ve tema cozumlemesi
 // Modul - Rust Presentation
-// Version: 0.1.5
+// Version: 0.1.6
 // Aciklama: DevStandards v3.6.0 95f9ea8361a83fe71d93b470db725437115c9476
 // Bagimli Oldugu Katman: View | Config
 
@@ -566,6 +566,18 @@ mod gui {
         }
         // Manual themes must also observe changes to OS contrast settings.
         context.request_repaint_after(std::time::Duration::from_secs(5));
+        let mut p = resolved_palette(resolved, authored);
+        if let Some(native_palette) = native_contrast {
+            p = native_palette;
+        }
+        context.data_mut(|data| {
+            data.insert_temp(egui::Id::new("setup-success-color"), color(p.success));
+        });
+        context.style_mut(|style| paint_visuals(&mut style.visuals, p));
+    }
+
+    fn resolved_palette(resolved: Resolved, authored: Option<&SetupThemeConfig>) -> Palette {
+        let dark = resolved == Resolved::Dark;
         let mut p = palette(resolved);
         // Preserve explicit embedded brand colors in their existing light/dark
         // modes. Turkuaz is the explicit standard corporate theme.
@@ -599,47 +611,78 @@ mod gui {
                 p.focus = p.text;
             }
         }
-        if let Some(native_palette) = native_contrast {
-            p = native_palette;
+        p
+    }
+
+    fn paint_visuals(v: &mut egui::Visuals, p: Palette) {
+        v.override_text_color = None;
+        v.panel_fill = color(p.background);
+        v.window_fill = color(p.surface);
+        v.faint_bg_color = color(p.surface_muted);
+        v.extreme_bg_color = color(p.surface);
+        v.code_bg_color = color(p.surface_muted);
+        v.hyperlink_color = color(p.info);
+        v.warn_fg_color = color(p.warning);
+        v.error_fg_color = color(p.error);
+        v.selection.bg_fill = color(p.primary);
+        v.selection.stroke = egui::Stroke::new(2.0, color(p.on_primary));
+        v.window_stroke = egui::Stroke::new(1.0, color(p.border));
+        let widgets = &mut v.widgets;
+        for widget in [
+            &mut widgets.noninteractive,
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+            &mut widgets.open,
+        ] {
+            widget.bg_fill = color(p.surface);
+            widget.weak_bg_fill = color(p.surface);
+            widget.fg_stroke.color = color(p.text);
+            widget.bg_stroke = egui::Stroke::new(1.0, color(p.border));
         }
-        context.data_mut(|data| {
-            data.insert_temp(egui::Id::new("setup-success-color"), color(p.success));
-        });
-        context.style_mut(|style| {
-            let v = &mut style.visuals;
-            v.override_text_color = None;
-            v.panel_fill = color(p.background);
-            v.window_fill = color(p.surface);
-            v.faint_bg_color = color(p.surface_muted);
-            v.extreme_bg_color = color(p.surface);
-            v.code_bg_color = color(p.surface_muted);
-            v.hyperlink_color = color(p.info);
-            v.warn_fg_color = color(p.warning);
-            v.error_fg_color = color(p.error);
-            v.selection.bg_fill = color(p.primary);
-            v.selection.stroke = egui::Stroke::new(2.0, color(p.on_primary));
-            v.window_stroke = egui::Stroke::new(1.0, color(p.border));
-            let widgets = &mut v.widgets;
-            for widget in [
-                &mut widgets.noninteractive,
-                &mut widgets.inactive,
-                &mut widgets.hovered,
-                &mut widgets.active,
-                &mut widgets.open,
-            ] {
-                widget.bg_fill = color(p.surface);
-                widget.weak_bg_fill = color(p.surface);
-                widget.fg_stroke.color = color(p.text);
-                widget.bg_stroke = egui::Stroke::new(1.0, color(p.border));
-            }
-            widgets.hovered.bg_fill = color(p.surface_muted);
-            widgets.hovered.weak_bg_fill = color(p.surface_muted);
-            widgets.hovered.bg_stroke = egui::Stroke::new(1.0, color(p.focus));
-            widgets.active.bg_fill = color(p.primary);
-            widgets.active.weak_bg_fill = color(p.primary);
-            widgets.active.fg_stroke.color = color(p.on_primary);
-            widgets.active.bg_stroke = egui::Stroke::new(2.0, color(p.focus));
-        });
+        widgets.hovered.bg_fill = color(p.surface_muted);
+        widgets.hovered.weak_bg_fill = color(p.surface_muted);
+        widgets.hovered.bg_stroke = egui::Stroke::new(1.0, color(p.focus));
+        widgets.active.bg_fill = color(p.primary);
+        widgets.active.weak_bg_fill = color(p.primary);
+        widgets.active.fg_stroke.color = color(p.on_primary);
+        widgets.active.bg_stroke = egui::Stroke::new(2.0, color(p.focus));
+    }
+
+    #[cfg(feature = "setup-authoring-gui")]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum PreviewTheme {
+        #[default]
+        Light,
+        Dark,
+        Turkuaz,
+    }
+
+    #[cfg(feature = "setup-authoring-gui")]
+    impl PreviewTheme {
+        pub fn choose(&mut self, ui: &mut egui::Ui) {
+            ui.selectable_value(self, Self::Light, "Açık");
+            ui.selectable_value(self, Self::Dark, "Koyu");
+            ui.selectable_value(self, Self::Turkuaz, "Turkuaz");
+        }
+
+        pub fn visuals(
+            self,
+            ui: &egui::Ui,
+            authored: Option<&SetupThemeConfig>,
+        ) -> egui::Visuals {
+            let resolved = match self {
+                Self::Light => Resolved::Light,
+                Self::Dark => Resolved::Dark,
+                Self::Turkuaz => Resolved::Turkuaz,
+            };
+            let p = native_contrast_palette()
+                .unwrap_or_else(|| resolved_palette(resolved, authored));
+            let mut visuals = ui.visuals().clone();
+            visuals.dark_mode = luminance(p.background) < luminance(p.text);
+            paint_visuals(&mut visuals, p);
+            visuals
+        }
     }
 
     pub fn primary(ui: &egui::Ui) -> egui::Color32 {
@@ -676,6 +719,9 @@ mod gui {
 
 #[cfg(all(windows, any(feature = "setup-gui", feature = "setup-authoring-gui")))]
 pub use gui::{apply, choose, error, load, primary, success, warning};
+
+#[cfg(all(windows, feature = "setup-authoring-gui"))]
+pub use gui::PreviewTheme;
 
 #[cfg(test)]
 mod tests {
