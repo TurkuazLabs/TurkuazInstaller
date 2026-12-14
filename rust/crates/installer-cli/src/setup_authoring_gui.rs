@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.25
+// Version: 0.8.26
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -3218,7 +3218,9 @@ fn is_windows_reparse_point(_metadata: &fs::Metadata) -> bool {
 // keeping manually entered values backward-compatible with saved .tzproj files.
 fn parse_rgb_hex(value: &str) -> Option<[u8; 3]> {
     let hex = value.trim().strip_prefix('#')?;
-    if hex.len() != 6 {
+    // Validate ASCII before byte slicing: a six-byte UTF-8 input may
+    // otherwise split a multibyte character and panic during rendering.
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -4669,8 +4671,22 @@ mod tests {
     fn accent_picker_hex_parsing_is_strict_and_roundtrips() {
         assert_eq!(parse_rgb_hex("#127984"), Some([18, 121, 132]));
         assert_eq!(parse_rgb_hex("#FF7a00"), Some([255, 122, 0]));
-        for invalid in ["", "red", "#fff", "#gg1122", "#12345678"] {
-            assert_eq!(parse_rgb_hex(invalid), None);
+        assert_eq!(parse_rgb_hex("  #aBcDeF  "), Some([171, 205, 239]));
+        for invalid in [
+            "",
+            "red",
+            "#fff",
+            "#gg1122",
+            "#12345678",
+            "#aéabc",
+            "#abcéa",
+            "#abcdeé",
+            "#a😀a",
+            "#１２",
+            "#+1abcd",
+            "#12 456",
+        ] {
+            assert_eq!(parse_rgb_hex(invalid), None, "{invalid:?}");
         }
         let project = SavedProject::default();
         assert_eq!(default_theme_accent(&project).len(), 3);
@@ -4853,21 +4869,25 @@ mod tests {
                     appearance,
                     ..BuilderApp::default()
                 };
-                app.create_new_project(InstallerKind::Offline);
-                app.open_editor(2);
-                let before = serde_json::to_value(&app.project).unwrap();
                 let input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
                     ..Default::default()
                 };
-                for _ in 0..3 {
-                    let output = context.run(input.clone(), |ctx| app.show(ctx));
-                    assert!(!output.shapes.is_empty());
-                    assert_eq!(serde_json::to_value(&app.project).unwrap(), before);
-                    assert_eq!(app.active_step, 2);
-                    assert!(app.dialog_open);
-                    assert_eq!(app.appearance, appearance);
-                    assert!(app.build_receiver.is_none());
+                for kind in [InstallerKind::Offline, InstallerKind::Web] {
+                    app.create_new_project(kind);
+                    let before = serde_json::to_value(&app.project).unwrap();
+                    for section in 0..4 {
+                        app.open_editor(section);
+                        for _ in 0..3 {
+                            let output = context.run(input.clone(), |ctx| app.show(ctx));
+                            assert!(!output.shapes.is_empty(), "{kind:?}, section {section}");
+                            assert_eq!(serde_json::to_value(&app.project).unwrap(), before);
+                            assert_eq!(app.active_step, section);
+                            assert!(app.dialog_open);
+                            assert_eq!(app.appearance, appearance);
+                            assert!(!app.background_task_active());
+                        }
+                    }
                 }
             }
         }
