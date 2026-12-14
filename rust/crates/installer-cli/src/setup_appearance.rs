@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_appearance.rs
 // Amac: Kurulum arayuzunde merkezi semantik renk ve tema cozumlemesi
 // Modul - Rust Presentation
-// Version: 0.1.3
+// Version: 0.1.4
 // Aciklama: DevStandards v3.6.0 95f9ea8361a83fe71d93b470db725437115c9476
 // Bagimli Oldugu Katman: View | Config
 
@@ -487,14 +487,13 @@ mod gui {
     fn native_contrast_palette() -> Option<Palette> {
         use windows::Win32::{
             Graphics::Gdi::{
-                COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
-                GetSysColor, SYS_COLOR_INDEX,
+                COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor,
+                SYS_COLOR_INDEX,
             },
             UI::{
                 Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
                 WindowsAndMessaging::{
-                    SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-                    SystemParametersInfoW,
+                    SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
                 },
             },
         };
@@ -644,9 +643,10 @@ mod gui {
     }
 
     pub fn success(ui: &egui::Ui) -> egui::Color32 {
-        if let Some(saved) = ui.ctx().data_mut(|data| {
-            data.get_temp::<egui::Color32>(egui::Id::new("setup-success-color"))
-        }) {
+        if let Some(saved) = ui
+            .ctx()
+            .data_mut(|data| data.get_temp::<egui::Color32>(egui::Id::new("setup-success-color")))
+        {
             return saved;
         }
         let p = if ui.visuals().dark_mode { DARK } else { LIGHT };

@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.48
+Version: 1.2.49
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -772,6 +772,22 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
   visual colors; project format and authored preview palette
   remain independent. Native high contrast rendering and Studio
   toolbar/layout acceptance are NOT RUN. No release.
+
+### Approved compact design reference
+
+- User approved the three-theme conceptual preview. It is a design
+  target, not an actual Windows screenshot.
+- 129 CI #49245021052 failed: Studio design surface still used
+  old palette signature and hover member. Correct both call sites,
+  restore hover from active visuals, update inspector regression,
+  and apply all four exact rustfmt diagnostic hunks.
+- Numbered wizard track with completed markers and grouped local
+  review summary/information cards brings existing UI closer to
+  the approved reference without altering actual wizard page order,
+  target validation, shortcut choice or explicit recycle consent.
+- New compile, layout and actual Windows visual evidence pending.
+  128 Linux PASS remains the last verified green workspace result;
+  previous Windows 9/10 remains open until the new run passes.
 
 ## Henuz acik kabul kapilari
 

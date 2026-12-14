@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Koyu renkli Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.11
+// Version: 0.8.12
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -273,6 +273,7 @@ struct StudioPalette {
     accent: egui::Color32,
     surface: egui::Color32,
     border: egui::Color32,
+    hover: egui::Color32,
 }
 
 fn studio_palette(ui: &egui::Ui) -> StudioPalette {
@@ -280,6 +281,7 @@ fn studio_palette(ui: &egui::Ui) -> StudioPalette {
         accent: setup_appearance::primary(ui),
         surface: ui.visuals().window_fill,
         border: ui.visuals().window_stroke.color,
+        hover: ui.visuals().widgets.hovered.bg_fill,
     }
 }
 
@@ -333,7 +335,6 @@ fn configure_studio_style(context: &egui::Context) {
         style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(10);
         style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(10);
         style.visuals.widgets.open.corner_radius = egui::CornerRadius::same(10);
-
     });
 }
 

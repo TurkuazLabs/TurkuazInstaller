@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_window_layout.rs
 // Amac: Standart kurulum penceresini gorev cubugu disinda ortalamak
 // Modul - Rust Windows Adapter
-// Version: 0.1.4
+// Version: 0.1.5
 // Aciklama: Ortak compact wizard olculeri, stil ve monitor calisma alani
 // Bagimli Oldugu Katman: Presentation | Tool
 
@@ -94,22 +94,62 @@ pub fn step_track(
     if total == 0 || current == 0 || current > total {
         return;
     }
+    // A compact numbered track represents actual wizard pages. The caller
+    // supplies a textual step counter as well, so color is not the only cue.
     let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
-    let width = (rect.width() - GAP_XS * (total - 1) as f32) / total as f32;
-    if width <= 0.0 {
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+    let spacing = rect.width() / total as f32;
+    if spacing < 24.0 {
         return;
     }
+    let center = |index: usize| {
+        egui::pos2(
+            rect.left() + (index as f32 + 0.5) * spacing,
+            rect.center().y,
+        )
+    };
+    let border = ui.visuals().widgets.inactive.bg_stroke.color;
+    let on_primary = ui.visuals().selection.stroke.color;
+    for index in 1..total {
+        let stroke = if index < current { accent } else { border };
+        ui.painter().line_segment(
+            [center(index - 1), center(index)],
+            egui::Stroke::new(2.0, stroke),
+        );
+    }
     for index in 0..total {
-        let start = rect.left_top() + egui::vec2(index as f32 * (width + GAP_XS), 0.0);
-        let segment = egui::Rect::from_min_size(start, egui::vec2(width, rect.height()));
-        let fill = if index < current {
+        let active = index + 1 == current;
+        let completed = index + 1 < current;
+        let filled = active || completed;
+        let fill = if filled {
             accent
         } else {
-            ui.visuals().widgets.inactive.bg_stroke.color
+            ui.visuals().window_fill
         };
-        ui.painter()
-            .rect_filled(segment, egui::CornerRadius::same(3), fill);
+        ui.painter().circle(
+            center(index),
+            10.0,
+            fill,
+            egui::Stroke::new(
+                if active { 2.0 } else { 1.0 },
+                if filled { accent } else { border },
+            ),
+        );
+        ui.painter().text(
+            center(index),
+            egui::Align2::CENTER_CENTER,
+            if completed {
+                "✓".to_owned()
+            } else {
+                (index + 1).to_string()
+            },
+            egui::FontId::proportional(12.0),
+            if filled {
+                on_primary
+            } else {
+                ui.visuals().text_color()
+            },
+        );
     }
 }
 

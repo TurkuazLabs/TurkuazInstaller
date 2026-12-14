@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/unsigned_local_gui.rs
 // Amac: Rust yerel standart kurulumunu cok asamali Windows sihirbazi ile sunmak
 // Modul - Rust GUI
-// Version: 0.5.16
+// Version: 0.5.17
 // Aciklama: Windows kaydini recycle sinirinda yeniden dogrulayan guvenli kurulum akisi
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -822,43 +822,59 @@ impl LocalInstaller {
                     "No files have been installed. Review your choices.",
                 ));
                 ui.add_space(GAP_SM);
-                egui::Grid::new("local_setup_review")
-                    .num_columns(2)
-                    .spacing([12.0, GAP_SM])
+                egui::Frame::group(ui.style())
+                    .fill(ui.visuals().window_fill)
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
-                        ui.strong(language.text("Uygulama", "Application"));
-                        ui.label(&self.package_label);
-                        ui.end_row();
+                        ui.set_min_width(ui.available_width());
+                        ui.strong(language.text("Kurulacak paket", "Package to install"));
+                        ui.separator();
+                        egui::Grid::new("local_setup_review")
+                            .num_columns(2)
+                            .spacing([12.0, GAP_SM])
+                            .show(ui, |ui| {
+                                ui.strong(language.text("Uygulama", "Application"));
+                                ui.label(&self.package_label);
+                                ui.end_row();
 
-                        ui.strong(language.text("Kurulum kapsamı", "Installation scope"));
-                        ui.label(self.scope_label());
-                        ui.end_row();
+                                ui.strong(language.text("Kurulum kapsamı", "Installation scope"));
+                                ui.label(self.scope_label());
+                                ui.end_row();
 
-                        ui.strong(language.text("Kurulum klasörü", "Installation folder"));
-                        ui.add(egui::Label::new(&self.target).wrap());
-                        ui.end_row();
+                                ui.strong(language.text("Kurulum klasörü", "Installation folder"));
+                                ui.add(egui::Label::new(&self.target).wrap());
+                                ui.end_row();
 
-                        ui.strong(language.text("Başlat menüsü", "Start menu"));
-                        ui.label(if self.entry_point.is_some() {
-                            language.text("Kısayol oluşturulacak", "Shortcut will be created")
-                        } else {
-                            language.text("Oluşturulmayacak", "No shortcut")
-                        });
-                        ui.end_row();
+                                ui.strong(language.text("Başlat menüsü", "Start menu"));
+                                ui.label(if self.entry_point.is_some() {
+                                    language.text("Kısayol oluşturulacak", "Shortcut will be created")
+                                } else {
+                                    language.text("Oluşturulmayacak", "No shortcut")
+                                });
+                                ui.end_row();
 
-                        ui.strong(language.text("Masaüstü", "Desktop"));
-                        ui.label(if self.entry_point.is_some() && self.desktop_shortcut {
-                            language.text("Kısayol oluşturulacak", "Shortcut will be created")
-                        } else {
-                            language.text("Oluşturulmayacak", "No shortcut")
-                        });
-                        ui.end_row();
+                                ui.strong(language.text("Masaüstü", "Desktop"));
+                                ui.label(if self.entry_point.is_some() && self.desktop_shortcut {
+                                    language.text("Kısayol oluşturulacak", "Shortcut will be created")
+                                } else {
+                                    language.text("Oluşturulmayacak", "No shortcut")
+                                });
+                                ui.end_row();
+                            });
                     });
                 ui.add_space(GAP_SM);
-                ui.small(language.text(
-                    "Kurulumu başlat düğmesiyle onay verdiğinizde dosyalar hazırlanır.",
-                    "Files will be prepared after you confirm with Install.",
-                ));
+                egui::Frame::group(ui.style())
+                    .fill(ui.visuals().faint_bg_color)
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.strong(language.text("Bilgilendirme", "Information"));
+                        ui.label(language.text(
+                            "Kurulumu başlat düğmesiyle onay verdiğinizde dosyalar hazırlanır.",
+                            "Files will be prepared after you confirm with Install.",
+                        ));
+                    });
                 match inspect_destination(&self.target, &self.package_id) {
                     Ok((path, true)) => {
                         ui.add_space(GAP_XS);

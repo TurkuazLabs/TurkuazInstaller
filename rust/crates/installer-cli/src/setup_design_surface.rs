@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_design_surface.rs
 // Amac: Studio'da gercek Windows kurulumuna benzeyen canli sayfa onizlemesi ve adim inspector'u
 // Modul - Rust Presentation
-// Version: 0.1.10
+// Version: 0.1.11
 // Aciklama: Studio temasi, varsayilan masaustu kisayol tercihi onizlemesi ve EULA kontrolleri
 // Bagimli Oldugu Katman: View | Application
 
@@ -20,7 +20,7 @@ const WINDOWS_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(248, 249, 251)
 /// @purpose Match inspector card surfaces to the selected Studio appearance.
 /// @contract The simulated Windows wizard itself stays light in both modes.
 fn settings_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let palette = studio_palette(ui.visuals().dark_mode);
+    let palette = studio_palette(ui);
     egui::Frame::new()
         .fill(palette.surface)
         .stroke(egui::Stroke::new(1.0, palette.border))
@@ -43,7 +43,7 @@ pub(super) fn draw_step_inspector(
 ) -> bool {
     let license_enabled_before = config.is_enabled(WizardPageId::License);
     let mut license_text_changed = false;
-    let palette = studio_palette(ui.visuals().dark_mode);
+    let palette = studio_palette(ui);
     ui.add_space(11.0);
     ui.label(egui::RichText::new("Kurulum Adımları").size(22.0).strong());
     ui.label(
@@ -751,6 +751,9 @@ mod tests {
                 },
                 |context| {
                     egui::CentralPanel::default().show(context, |ui| {
+                        let palette = studio_palette(ui);
+                        assert_eq!(palette.surface, ui.visuals().window_fill);
+                        assert_eq!(palette.hover, ui.visuals().widgets.hovered.bg_fill);
                         draw_step_inspector(ui, &mut project.wizard, &mut selected, &mut english);
                         draw_appearance_editor(ui, &mut project);
                     });
@@ -764,11 +767,6 @@ mod tests {
                 project_before
             );
         }
-        let light = studio_palette(false);
-        let dark = studio_palette(true);
-        assert_ne!(light.surface, dark.surface);
-        assert_ne!(light.border, dark.border);
-        assert_ne!(light.hover, dark.hover);
     }
 
     #[test]
