@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.31
+// Version: 0.8.32
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -2817,6 +2817,17 @@ impl StudioPackageState {
 
 /// @dev-id TI-STUDIO-FOOTER-STATE-001
 /// @contract Existing output is not evidence of signature or installation acceptance.
+fn studio_package_next_action(kind: InstallerKind) -> &'static str {
+    match kind {
+        InstallerKind::Offline => {
+            "2 Standart Kurulum EXE oluştur seçeneğini kullanın. Güvenilir yayın için 04 İmzalı dağıtım (gelişmiş) bölümündeki imza ve yayıncı güven dosyaları gereklidir."
+        }
+        InstallerKind::Web => {
+            "04 Çevrimiçi yayın bölümünde imzalı yayın kaynağını ve yayıncı güven dosyasını yapılandırın; ardından 2 Çevrimiçi yükleyici oluştur seçeneğini kullanın."
+        }
+    }
+}
+
 fn studio_footer_output_hint(
     kind: InstallerKind,
     package_matches: bool,
@@ -4065,9 +4076,10 @@ fn prepare_project_with_builder(
         )
     } else {
         format!(
-            "Uygulama paketi hazır.\nÇıktı klasörü: {}\nDosyalar: application.tzpkg, release-manifest.draft.yaml, setup-theme.json ve project.tzproj.{}\nStandart Kurulum için 2 Standart Kurulum oluştur seçeneğini kullanın. Güvenilir yayın için 04 İmzalı dağıtım (gelişmiş) bölümündeki imza ve trust dosyaları gereklidir.",
+            "Uygulama paketi hazır.\nÇıktı klasörü: {}\nDosyalar: application.tzpkg, release-manifest.draft.yaml, setup-theme.json ve project.tzproj.{}\n{}",
             final_directory.display(),
-            scan_status
+            scan_status,
+            studio_package_next_action(project.installer_kind)
         )
     };
     Ok(match previous_backup {
@@ -5161,6 +5173,20 @@ mod tests {
                 assert!(!app.background_task_active());
                 assert!(!app.project_commands_blocked());
             }
+        }
+    }
+
+    #[test]
+    fn studio_package_completion_guidance_matches_project_kind() {
+        let offline = studio_package_next_action(InstallerKind::Offline);
+        let web = studio_package_next_action(InstallerKind::Web);
+        assert!(offline.contains("2 Standart Kurulum EXE oluştur"));
+        assert!(!offline.contains("Çevrimiçi yükleyici oluştur"));
+        assert!(web.contains("2 Çevrimiçi yükleyici oluştur"));
+        assert!(!web.contains("Standart Kurulum"));
+        for guidance in [offline, web] {
+            assert!(guidance.contains("imza"));
+            assert!(guidance.contains("yayıncı güven dosya"));
         }
     }
 
