@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_appearance.rs
 // Amac: Kurulum arayuzunde merkezi semantik renk ve tema cozumlemesi
 // Modul - Rust Presentation
-// Version: 0.1.11
+// Version: 0.1.12
 // Aciklama: DevStandards v3.6.0 95f9ea8361a83fe71d93b470db725437115c9476
 // Bagimli Oldugu Katman: View | Config
 
@@ -837,8 +837,19 @@ mod tests {
             assert_eq!(parse_clock_minutes(&text), Some(minute));
         }
         for invalid in [
-            "", "7:00", "07:0", "24:00", "23:60", "07:00:00", "+7:00", "07:+1", " 07:00",
-            "07:00 ", "０７:００", "é:00", "07.00",
+            "",
+            "7:00",
+            "07:0",
+            "24:00",
+            "23:60",
+            "07:00:00",
+            "+7:00",
+            "07:+1",
+            " 07:00",
+            "07:00 ",
+            "０７:００",
+            "é:00",
+            "07.00",
         ] {
             assert_eq!(parse_clock_minutes(invalid), None, "{invalid:?}");
         }
