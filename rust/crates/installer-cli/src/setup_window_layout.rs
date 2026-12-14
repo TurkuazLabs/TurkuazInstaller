@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_window_layout.rs
 // Amac: Standart kurulum penceresini gorev cubugu disinda ortalamak
 // Modul - Rust Windows Adapter
-// Version: 0.1.6
+// Version: 0.1.7
 // Aciklama: Ortak compact wizard olculeri, stil ve monitor calisma alani
 // Bagimli Oldugu Katman: Presentation | Tool
 
@@ -304,6 +304,27 @@ mod tests {
                 assert!(p.x + p.width <= work[2] && p.y + p.height <= work[3]);
                 assert!(((p.x - work[0]) - (work[2] - p.x - p.width)).abs() <= 1);
                 assert!(((p.y - work[1]) - (work[3] - p.y - p.height)).abs() <= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn studio_sized_outer_frame_is_clamped_on_small_and_secondary_monitors() {
+        for work in [
+            [0, 0, 1366, 728],
+            [0, 0, 1920, 1040],
+            [-1280, 40, 0, 1024],
+            [1920, -900, 3520, 0],
+        ] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                // Representative Studio frame including non-client decorations.
+                let outer = [(1456.0 * scale) as i32, (859.0 * scale) as i32];
+                let placement = centered_placement(work, outer).unwrap();
+                assert_eq!(placement.width, outer[0].min(work[2] - work[0]));
+                assert_eq!(placement.height, outer[1].min(work[3] - work[1]));
+                assert!(placement.x >= work[0] && placement.y >= work[1]);
+                assert!(placement.x + placement.width <= work[2]);
+                assert!(placement.y + placement.height <= work[3]);
             }
         }
     }
