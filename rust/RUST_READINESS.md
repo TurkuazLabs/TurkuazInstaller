@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.50
+Version: 1.2.51
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
@@ -805,6 +805,24 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 - Existing installer engine, project data, EULA, UAC and destructive
   operation consent unchanged. New candidate CI and actual native
   screenshots remain pending; conceptual reference is not evidence.
+
+### Three-theme wizard render acceptance matrix
+
+- 131 exact SHA run #49271673514: full Windows job SUCCESS,
+  actual Known Folders 10/10, local destination and Studio inspector
+  render tests PASS. Linux formatting failed on two diagnostic
+  hunks, both applied to exact source.
+- Expand local destination render matrix from 12 to 18 cases:
+  three fixed themes, two languages, three logical viewport sizes,
+  three settled frames plus scrolling. Add six default-size review
+  cases checking actual card, folder, shortcut opt-out and action
+  labels, preserving target, theme, consent and no active worker.
+- Tests use the production egui view with synthetic input, not
+  native desktop screenshots or actual installation. New tests
+  NOT RUN. OS high contrast, native DPI, keyboard and screen
+  reader manual acceptance still open.
+- Test-only example setup artifact #16743716940 was produced by
+  the verified 131 Windows job; it is not a production release.
 
 ## Henuz acik kabul kapilari
 

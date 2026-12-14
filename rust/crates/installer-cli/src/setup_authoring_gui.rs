@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Koyu renkli Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.13
+// Version: 0.8.14
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -1356,10 +1356,7 @@ impl BuilderApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.active_step < 3 {
                         if ui
-                            .add_enabled(
-                                !is_building,
-                                primary_action(ui, "Sonraki bölüm →", 140.0),
-                            )
+                            .add_enabled(!is_building, primary_action(ui, "Sonraki bölüm →", 140.0))
                             .clicked()
                         {
                             next_requested = true;

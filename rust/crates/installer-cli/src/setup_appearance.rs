@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_appearance.rs
 // Amac: Kurulum arayuzunde merkezi semantik renk ve tema cozumlemesi
 // Modul - Rust Presentation
-// Version: 0.1.4
+// Version: 0.1.5
 // Aciklama: DevStandards v3.6.0 95f9ea8361a83fe71d93b470db725437115c9476
 // Bagimli Oldugu Katman: View | Config
 
@@ -74,6 +74,18 @@ impl Appearance {
             },
             ..Self::default()
         }
+    }
+
+    #[cfg(all(test, windows, feature = "setup-authoring-gui"))]
+    pub fn fixed_themes() -> [Self; 3] {
+        [
+            Self::fixed_dark(false),
+            Self::fixed_dark(true),
+            Self {
+                selection: Selection::Turkuaz,
+                ..Self::default()
+            },
+        ]
     }
 
     fn resolve(self, minute: u16, system_dark: Option<bool>) -> Resolved {

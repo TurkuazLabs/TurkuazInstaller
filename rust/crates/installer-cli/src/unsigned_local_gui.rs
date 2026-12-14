@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/unsigned_local_gui.rs
 // Amac: Rust yerel standart kurulumunu cok asamali Windows sihirbazi ile sunmak
 // Modul - Rust GUI
-// Version: 0.5.18
+// Version: 0.5.19
 // Aciklama: Windows kaydini recycle sinirinda yeniden dogrulayan guvenli kurulum akisi
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -1074,11 +1074,7 @@ impl LocalInstaller {
                             if ui
                                 .add_enabled(
                                     self.step != WizardStep::License || self.license_accepted,
-                                    primary_action(
-                                        ui,
-                                        language.text("İleri  ›", "Next  ›"),
-                                        110.0,
-                                    ),
+                                    primary_action(ui, language.text("İleri  ›", "Next  ›"), 110.0),
                                 )
                                 .clicked()
                             {
@@ -1326,18 +1322,13 @@ mod tests {
     fn destination_controls_remain_visible_beside_header_and_footer() {
         let default_size = crate::setup_window_layout::DEFAULT_INNER_SIZE;
         for size in [default_size, [640.0, 480.0], [560.0, 420.0]] {
-            for dark in [false, true] {
+            for appearance in Appearance::fixed_themes() {
                 for language in [WizardLanguage::Turkish, WizardLanguage::English] {
                     let ctx = egui::Context::default();
                     configure_local_style(&ctx);
-                    ctx.set_visuals(if dark {
-                        egui::Visuals::dark()
-                    } else {
-                        egui::Visuals::light()
-                    });
                     let mut app = layout_fixture();
                     app.language = language;
-                    app.appearance = Appearance::fixed_dark(dark);
+                    app.appearance = appearance;
                     app.path_error = None;
                     let input = egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
@@ -1353,7 +1344,7 @@ mod tests {
                         ] {
                             assert!(
                                 visible_text(&output.shapes, expected),
-                                "missing {expected:?}, size={size:?}, dark={dark}, frame={frame}"
+                                "missing {expected:?}, size={size:?}, appearance={appearance:?}, frame={frame}"
                             );
                         }
                         if size == default_size {
@@ -1367,7 +1358,7 @@ mod tests {
                             ] {
                                 assert!(
                                     visible_text(&output.shapes, expected),
-                                    "default window clips {expected:?} before scrolling, dark={dark}, language={language:?}, frame={frame}"
+                                    "default window clips {expected:?} before scrolling, appearance={appearance:?}, language={language:?}, frame={frame}"
                                 );
                             }
                         }
@@ -1390,11 +1381,57 @@ mod tests {
                     }
                     assert!(
                         browse_visible,
-                        "path controls unreachable, size={size:?}, dark={dark}"
+                        "path controls unreachable, size={size:?}, appearance={appearance:?}"
                     );
                     assert!(app.busy.is_none());
                     assert_eq!(app.step, WizardStep::Destination);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn approved_review_cards_and_actions_render_in_all_three_themes() {
+        for appearance in Appearance::fixed_themes() {
+            for language in [WizardLanguage::Turkish, WizardLanguage::English] {
+                let context = egui::Context::default();
+                configure_local_style(&context);
+                let mut app = layout_fixture();
+                app.language = language;
+                app.appearance = appearance;
+                app.step = WizardStep::Review;
+                app.entry_point = Some("fixture.exe".into());
+                app.desktop_shortcut = false;
+                app.recycle_approved = false;
+                app.path_error = None;
+                let target = app.target.clone();
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        crate::setup_window_layout::DEFAULT_INNER_SIZE.into(),
+                    )),
+                    ..Default::default()
+                };
+                for _ in 0..3 {
+                    let output = context.run(input.clone(), |ctx| app.show(ctx));
+                    for expected in [
+                        language.text("Kurulacak paket", "Package to install"),
+                        language.text("Kurulum klasörü", "Installation folder"),
+                        language.text("Oluşturulmayacak", "No shortcut"),
+                        language.text("Kurulumu başlat", "Install"),
+                    ] {
+                        assert!(
+                            visible_text(&output.shapes, expected),
+                            "missing {expected:?}: {appearance:?}, {language:?}"
+                        );
+                    }
+                }
+                assert_eq!(app.target, target);
+                assert_eq!(app.appearance, appearance);
+                assert_eq!(app.step, WizardStep::Review);
+                assert!(!app.desktop_shortcut);
+                assert!(!app.recycle_approved);
+                assert!(app.busy.is_none());
             }
         }
     }
