@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/SMOKE_TEST.md
 Amac: Community Rust gelistirme ciktisi icin Windows kabul adimlarini ve basari kanitlarini tanimlamak
 Modul - Markdown
-Version: 0.3.25
+Version: 0.3.26
 Aciklama: Windows DELETE preflight, envanter handle ve acik uygulama kabul matrisi
 Bagimli Oldugu Katman: QA | Documentation
 -->
@@ -72,9 +72,22 @@ test kullanicisi veya snapshot alinmis VM kullanin; gercek musteri
 projesi, private key veya production yayin verisi kullanmayin.
 
 - Aday SHA, CI artifact kimligi, Windows build, ekran cozunurlugu,
-  DPI olcegi ve tema secimini kaydedin. 1440x820 varsayilan ve
-  1100x700 minimum mantiksal Studio boyutlarini %100/%125/%150
-  olcekte deneyin. Pencere ve ana eylemler erisilebilir kalmali.
+  DPI olcegi ve tema secimini kaydedin. 1440x820 varsayilan,
+  1100x700 onceki minimum referans ve 800x440 yeni minimum
+  mantiksal Studio boyutlarini %100/%125/%150/%200 olcekte
+  deneyin. Fiziksel ekran boyutu ile mantiksal boyutu karistirmayin.
+  1366x768 ve 1920x1080 ekranlarda, yan/ust gorev cubugu ve
+  ofset ikinci monitorde acilis konumunu kontrol edin. Windows
+  minimum pencere boyutu calisma alanindan buyukse durumu FAIL
+  olarak kaydedin; otomatik sigdirma basarisi varsaymayin.
+- 1100 mantiksal nokta esiginin iki tarafinda pencereyi boyutlandirin.
+  Kompakt bolum secicisi ve genis sol menu ayni aktif bolumu
+  gostermeli. Her iki proje turunde dort bolum ve genel bakis
+  erisilebilir olmali. Sag paneli gizleyip gosterin; panel
+  sinirlarini ve alt eylemlerin gorunurlugunu kontrol edin.
+  Monitore tasima ve DPI degisimi proje kaydi olusturmamali,
+  arka plan derlemesi baslatmamali ve secili bolumu degistirmemeli.
+  Pencere elle tasindiktan sonra yeniden zorla ortalanmamali.
 - Acik, koyu, Turkuaz ve otomatik gorunumu deneyin. Windows yuksek
   kontrast acildiginda OS renkleri korunmali; acik proje alanlari
   ve aktif bolum degismemeli. Otomatik saat ve sistem secimi,
@@ -92,11 +105,24 @@ projesi, private key veya production yayin verisi kullanmayin.
   geri/ileri ve iptal; proje dosyasi ve Studio temasi korunmali.
   Onizleme dosya kurmamali veya gercek kurulum onayi sayilmamali.
 - Paket/test merkezindeki eksik/eski/eslesen paket, EXE varligi
-  ve yayin kabul bilgilerini ayri kontrol edin. Gercek dosya
-  imzasi veya Windows kurulum testi olmadan PASS kaydetmeyin.
+  ve yayin kabul bilgilerini ayri kontrol edin. Paket olusturma
+  sonrasinda Tam Kurulum projesi standart EXE'ye, Cevrimici
+  Kurulum projesi imzali yayin kaynagina yonlendirmeli. Yanlis
+  proje turune ait eylem onerisi olmamali. Dosya varligi imza
+  dogrulamasi veya kurulum kabul sonucu sayilmamali.
+- Vurgu rengi alanina gecerli HEX, eksik HEX, Turkce/Unicode
+  karakter ve emoji girin. Hatali deger goruntuleme sirasinda
+  uygulamayi kapatmamali; gecersiz tema ile cikti uretilmemeli.
+  Uzun urun adlari, TR/EN onizleme dugmeleri ve dar Gozat
+  alanlarini kontrol edin. Gercek dosya imzasi veya Windows
+  kurulum testi olmadan PASS kaydetmeyin.
 - Her senaryo icin ekran goruntusu ve PASS/FAIL/NOT RUN kaydi
   alin. CI egui render ve synthetic key event testleri gercek
   Windows masaustu, DPI, klavye ve Narrator kabulunun yerine gecmez.
+  Headless Studio matrisi 3 tema x 3 mantiksal pencere boyutu x
+  2 proje turu x 4 bolum x 5 DPI durumu = 360 render kontrolu
+  olarak tanimlanmistir. Bu sayi fiziksel ekran test sayisi veya
+  dogrulanmis PASS sayisi degildir; aday SHA'nin CI sonucuna bakin.
 
 ## Baslat menusu ve masaustu kisayolu kabul matrisi (NOT RUN)
 
