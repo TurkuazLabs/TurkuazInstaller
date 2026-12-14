@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_appearance.rs
 // Amac: Kurulum arayuzunde merkezi semantik renk ve tema cozumlemesi
 // Modul - Rust Presentation
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: DevStandards v3.6.0 95f9ea8361a83fe71d93b470db725437115c9476
 // Bagimli Oldugu Katman: View | Config
 
@@ -178,6 +178,25 @@ fn palette(theme: Resolved) -> Palette {
         Resolved::Light => LIGHT,
         Resolved::Dark => DARK,
         Resolved::Turkuaz => TURKUAZ,
+    }
+}
+
+fn accessibility_palette(background: Rgb, text: Rgb, primary: Rgb, on_primary: Rgb) -> Palette {
+    Palette {
+        background,
+        surface: background,
+        surface_muted: background,
+        text,
+        text_muted: text,
+        primary,
+        on_primary,
+        accent: primary,
+        border: text,
+        focus: text,
+        success: text,
+        warning: text,
+        error: text,
+        info: text,
     }
 }
 
@@ -464,6 +483,53 @@ mod gui {
         }
     }
 
+    // Read, never change, Windows accessibility settings and system colors.
+    fn native_contrast_palette() -> Option<Palette> {
+        use windows::Win32::{
+            Graphics::Gdi::{
+                COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+                GetSysColor, SYS_COLOR_INDEX,
+            },
+            UI::{
+                Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+                WindowsAndMessaging::{
+                    SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+                    SystemParametersInfoW,
+                },
+            },
+        };
+
+        let size = std::mem::size_of::<HIGHCONTRASTW>() as u32;
+        let mut settings = HIGHCONTRASTW {
+            cbSize: size,
+            ..Default::default()
+        };
+        // SAFETY: settings is initialized and writable for the specified size.
+        unsafe {
+            SystemParametersInfoW(
+                SPI_GETHIGHCONTRAST,
+                size,
+                Some((&mut settings as *mut HIGHCONTRASTW).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default(),
+            )
+        }
+        .ok()?;
+        if settings.dwFlags.0 & HCF_HIGHCONTRASTON.0 == 0 {
+            return None;
+        }
+        let read = |index: SYS_COLOR_INDEX| {
+            // SAFETY: only documented system color indices are passed.
+            let value = unsafe { GetSysColor(index) };
+            [value as u8, (value >> 8) as u8, (value >> 16) as u8]
+        };
+        Some(accessibility_palette(
+            read(COLOR_WINDOW),
+            read(COLOR_WINDOWTEXT),
+            read(COLOR_HIGHLIGHT),
+            read(COLOR_HIGHLIGHTTEXT),
+        ))
+    }
+
     pub fn apply(
         context: &egui::Context,
         appearance: Appearance,
@@ -475,7 +541,10 @@ mod gui {
                 .system_theme()
                 .map(|theme| theme == egui::Theme::Dark),
         );
-        let dark = resolved == Resolved::Dark;
+        let native_contrast = native_contrast_palette();
+        let dark = native_contrast.map_or(resolved == Resolved::Dark, |p| {
+            luminance(p.background) < luminance(p.text)
+        });
         let native = if dark {
             egui::Theme::Dark
         } else {
@@ -484,9 +553,8 @@ mod gui {
         if context.theme() != native {
             context.set_theme(native);
         }
-        if appearance.selection == Selection::Auto {
-            context.request_repaint_after(std::time::Duration::from_secs(15));
-        }
+        // Manual themes must also observe changes to OS contrast settings.
+        context.request_repaint_after(std::time::Duration::from_secs(5));
         let mut p = palette(resolved);
         // Preserve explicit embedded brand colors in their existing light/dark
         // modes. Turkuaz is the explicit standard corporate theme.
@@ -520,6 +588,12 @@ mod gui {
                 p.focus = p.text;
             }
         }
+        if let Some(native_palette) = native_contrast {
+            p = native_palette;
+        }
+        context.data_mut(|data| {
+            data.insert_temp(egui::Id::new("setup-success-color"), color(p.success));
+        });
         context.style_mut(|style| {
             let v = &mut style.visuals;
             v.override_text_color = None;
@@ -570,6 +644,11 @@ mod gui {
     }
 
     pub fn success(ui: &egui::Ui) -> egui::Color32 {
+        if let Some(saved) = ui.ctx().data_mut(|data| {
+            data.get_temp::<egui::Color32>(egui::Id::new("setup-success-color"))
+        }) {
+            return saved;
+        }
         let p = if ui.visuals().dark_mode { DARK } else { LIGHT };
         let candidate = color(p.success);
         let background = ui.visuals().panel_fill;
@@ -669,6 +748,19 @@ mod tests {
         ] {
             assert_eq!(Appearance::decode(bytes), Appearance::default());
         }
+    }
+
+    #[test]
+    fn accessibility_palette_uses_system_colors_without_changing_preference() {
+        let p = accessibility_palette([0, 0, 0], [255, 255, 0], [0, 255, 255], [0, 0, 0]);
+        assert_eq!(p.surface, p.background);
+        assert_eq!(p.focus, p.text);
+        assert_eq!(p.warning, p.text);
+        assert_eq!(p.error, p.text);
+        assert_eq!(p.success, p.text);
+        assert_eq!(p.primary, [0, 255, 255]);
+        assert_eq!(p.on_primary, [0, 0, 0]);
+        assert_eq!(Appearance::default().selection, Selection::Auto);
     }
 
     #[test]

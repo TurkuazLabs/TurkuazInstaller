@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Koyu renkli Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.10
+// Version: 0.8.11
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -25,6 +25,8 @@ use turkuaz_installer_package_engine::{
 };
 use url::Url;
 
+use crate::setup_appearance::{self, Appearance};
+
 #[cfg(windows)]
 #[path = "windows_documents.rs"]
 mod windows_documents;
@@ -43,34 +45,6 @@ const PROJECT_SCHEMA_VERSION: u32 = 1;
 enum ProjectBuildOutput {
     Package,
     StandardSetup,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum AppearancePreference {
-    System,
-    Light,
-    #[default]
-    Dark,
-}
-
-impl AppearancePreference {
-    const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::System => "Sistem",
-            Self::Light => "Açık",
-            Self::Dark => "Koyu",
-        }
-    }
-
-    const fn preference(self) -> egui::ThemePreference {
-        match self {
-            Self::System => egui::ThemePreference::System,
-            Self::Light => egui::ThemePreference::Light,
-            Self::Dark => egui::ThemePreference::Dark,
-        }
-    }
 }
 
 // BRK-SETUP-PROJECT-TYPE: persist output mode; old .tzproj files remain offline.
@@ -244,7 +218,7 @@ struct BuilderApp {
     dialog_open: bool,
     marketing_dialog: Option<MarketingDialog>,
     selected_pro_feature: Option<&'static str>,
-    appearance: AppearancePreference,
+    appearance: Appearance,
     preview_dark: bool,
     show_project_inspector: bool,
     show_designer_inspector: bool,
@@ -276,7 +250,7 @@ impl Default for BuilderApp {
             dialog_open: false,
             marketing_dialog: None,
             selected_pro_feature: None,
-            appearance: AppearancePreference::System,
+            appearance: Appearance::default(),
             preview_dark: false,
             show_project_inspector: true,
             show_designer_inspector: true,
@@ -292,37 +266,20 @@ impl Default for BuilderApp {
     }
 }
 
-// BRK-SETUP-STUDIO-THEME: independent chrome palette, not the generated installer theme.
+// Studio chrome follows the shared appearance manager. The generated
+// installer preview below retains its independent authored palette.
 #[derive(Clone, Copy)]
 struct StudioPalette {
     accent: egui::Color32,
-    canvas: egui::Color32,
     surface: egui::Color32,
-    input: egui::Color32,
     border: egui::Color32,
-    hover: egui::Color32,
 }
 
-fn studio_palette(dark: bool) -> StudioPalette {
-    let rgb = egui::Color32::from_rgb;
-    if dark {
-        StudioPalette {
-            accent: rgb(47, 127, 225),
-            canvas: rgb(16, 24, 35),
-            surface: rgb(28, 39, 54),
-            input: rgb(36, 50, 66),
-            border: rgb(60, 77, 91),
-            hover: rgb(49, 76, 113),
-        }
-    } else {
-        StudioPalette {
-            accent: rgb(10, 126, 135),
-            canvas: rgb(242, 246, 249),
-            surface: rgb(255, 255, 255),
-            input: rgb(233, 241, 246),
-            border: rgb(211, 223, 233),
-            hover: rgb(222, 239, 242),
-        }
+fn studio_palette(ui: &egui::Ui) -> StudioPalette {
+    StudioPalette {
+        accent: setup_appearance::primary(ui),
+        surface: ui.visuals().window_fill,
+        border: ui.visuals().window_stroke.color,
     }
 }
 
@@ -377,17 +334,6 @@ fn configure_studio_style(context: &egui::Context) {
         style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(10);
         style.visuals.widgets.open.corner_radius = egui::CornerRadius::same(10);
 
-        let palette = studio_palette(style.visuals.dark_mode);
-        style.visuals.panel_fill = palette.canvas;
-        style.visuals.window_fill = palette.surface;
-        style.visuals.extreme_bg_color = palette.input;
-        style.visuals.faint_bg_color = palette.input;
-        style.visuals.window_stroke = egui::Stroke::new(1.0, palette.border);
-        style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, palette.border);
-        style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, palette.border);
-        style.visuals.widgets.hovered.bg_fill = palette.hover;
-        style.visuals.widgets.active.bg_fill = palette.hover;
-        style.visuals.selection.bg_fill = palette.accent;
     });
 }
 
@@ -406,9 +352,13 @@ pub fn run() -> eframe::Result {
         options,
         Box::new(|creation_context| {
             let context = &creation_context.egui_ctx;
-            context.set_theme(AppearancePreference::Dark.preference());
             configure_studio_style(context);
-            Ok(Box::new(BuilderApp::default()))
+            let app = BuilderApp {
+                appearance: setup_appearance::load(),
+                ..BuilderApp::default()
+            };
+            setup_appearance::apply(context, app.appearance, None);
+            Ok(Box::new(app))
         }),
     )
 }
@@ -417,13 +367,13 @@ impl eframe::App for BuilderApp {
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_build();
         self.poll_source_check();
+        setup_appearance::apply(context, self.appearance, None);
 
         let is_building = self.build_receiver.is_some();
         if is_building && context.input(|input| input.viewport().close_requested()) {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
 
-        let mut appearance_changed = false;
         let mut open_requested = false;
         let mut save_requested = false;
         let mut save_as_requested = false;
@@ -435,7 +385,7 @@ impl eframe::App for BuilderApp {
                     egui::RichText::new("T")
                         .size(32.0)
                         .strong()
-                        .color(egui::Color32::from_rgb(18, 121, 132)),
+                        .color(setup_appearance::primary(ui)),
                 );
                 ui.vertical(|ui| {
                     ui.label(
@@ -452,20 +402,7 @@ impl eframe::App for BuilderApp {
             ui.add_space(3.0);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let previous_appearance = self.appearance;
-                    egui::ComboBox::from_id_salt("builder-app-appearance")
-                        .selected_text(self.appearance.label())
-                        .width(92.0)
-                        .show_ui(ui, |ui| {
-                            for appearance in AppearancePreference::ALL {
-                                ui.selectable_value(
-                                    &mut self.appearance,
-                                    appearance,
-                                    appearance.label(),
-                                );
-                            }
-                        });
-                    appearance_changed = previous_appearance != self.appearance;
+                    setup_appearance::choose(ui, &mut self.appearance, false);
                     ui.label("Görünüm");
                     ui.separator();
                     if ui.button("TurkuazLabs").clicked() {
@@ -510,11 +447,6 @@ impl eframe::App for BuilderApp {
             });
         });
 
-        if appearance_changed {
-            context.set_theme(self.appearance.preference());
-            configure_studio_style(context);
-        }
-
         if self.workspace_open {
             let package_ready = prepared_package_is_current(&self.project);
             let local_test_ready = package_ready
@@ -530,9 +462,9 @@ impl eframe::App for BuilderApp {
                     if let Some((succeeded, message)) = &self.status {
                         ui.colored_label(
                             if *succeeded {
-                                egui::Color32::from_rgb(35, 135, 75)
+                                setup_appearance::success(ui)
                             } else {
-                                egui::Color32::from_rgb(180, 45, 45)
+                                setup_appearance::error(ui)
                             },
                             message
                                 .lines()
@@ -580,7 +512,7 @@ impl eframe::App for BuilderApp {
                             .add_enabled(
                                 !is_building,
                                 egui::Button::new("1  Uygulama paketini hazırla")
-                                    .fill(egui::Color32::from_rgb(18, 121, 132)),
+                                    .fill(setup_appearance::primary(ui)),
                             )
                             .clicked();
                         if build_clicked {
@@ -610,7 +542,7 @@ impl eframe::App for BuilderApp {
                         egui::RichText::new(self.project.installer_kind.label())
                             .size(13.0)
                             .strong()
-                            .color(studio_palette(ui.visuals().dark_mode).accent),
+                            .color(studio_palette(ui).accent),
                     );
 
                     ui.add_space(8.0);
@@ -642,7 +574,7 @@ impl eframe::App for BuilderApp {
                         let (hint, filled) = studio_section_hint(&self.project, index);
                         ui.colored_label(
                             if filled {
-                                studio_palette(ui.visuals().dark_mode).accent
+                                studio_palette(ui).accent
                             } else {
                                 ui.visuals().weak_text_color()
                             },
@@ -920,7 +852,7 @@ impl BuilderApp {
     }
 
     fn draw_welcome(&mut self, ui: &mut egui::Ui) {
-        let palette = studio_palette(ui.visuals().dark_mode);
+        let palette = studio_palette(ui);
         ui.add_space(30.0);
         ui.colored_label(
             palette.accent,
@@ -995,7 +927,7 @@ impl BuilderApp {
                 if *success {
                     palette.accent
                 } else {
-                    egui::Color32::from_rgb(185, 67, 58)
+                    setup_appearance::error(ui)
                 },
                 message,
             );
@@ -1006,7 +938,7 @@ impl BuilderApp {
     }
 
     fn draw_workspace(&mut self, ui: &mut egui::Ui) {
-        let palette = studio_palette(ui.visuals().dark_mode);
+        let palette = studio_palette(ui);
         ui.add_space(6.0);
         ui.colored_label(
             palette.accent,
@@ -1205,7 +1137,7 @@ impl BuilderApp {
                         });
                     } else if package_present {
                         ui.colored_label(
-                            egui::Color32::from_rgb(170, 92, 22),
+                            setup_appearance::warning(ui),
                             "Mevcut paket farklı proje ayarlarına ait veya proje kaydı okunamıyor.",
                         );
                         ui.label("Tam Kurulum için Yeniden oluştur: eski çıktıyı yedekleyip güncel kaynak dosyalarıyla paket ve EXE üretir.");
@@ -1244,7 +1176,7 @@ impl BuilderApp {
                     });
                 }
                 Err(error) => {
-                    ui.colored_label(egui::Color32::from_rgb(180, 45, 45), error);
+                    ui.colored_label(setup_appearance::error(ui), error);
                     if ui.button("Çıktı konumunu düzenle").clicked() {
                         self.open_editor(3);
                     }
@@ -1256,9 +1188,9 @@ impl BuilderApp {
                 ui.separator();
                 ui.colored_label(
                     if succeeded {
-                        studio_palette(ui.visuals().dark_mode).accent
+                        studio_palette(ui).accent
                     } else {
-                        egui::Color32::from_rgb(180, 45, 45)
+                        setup_appearance::error(ui)
                     },
                     message,
                 );
@@ -1286,7 +1218,7 @@ impl BuilderApp {
         let mut edit = false;
         studio_card(ui, |ui| {
             ui.horizontal(|ui| {
-                let palette = studio_palette(ui.visuals().dark_mode);
+                let palette = studio_palette(ui);
                 ui.colored_label(
                     palette.accent,
                     egui::RichText::new(format!("{:02}", index + 1))
@@ -1305,7 +1237,7 @@ impl BuilderApp {
             let (hint, filled) = studio_section_hint(&self.project, index);
             ui.colored_label(
                 if filled {
-                    studio_palette(ui.visuals().dark_mode).accent
+                    studio_palette(ui).accent
                 } else {
                     ui.visuals().weak_text_color()
                 },
@@ -1338,7 +1270,7 @@ impl BuilderApp {
                 "Paket çıktısını ve güvenli dağıtım seçeneklerini yapılandırın.",
             ),
         };
-        let palette = studio_palette(ui.visuals().dark_mode);
+        let palette = studio_palette(ui);
         ui.add_space(12.0);
         ui.colored_label(
             palette.accent,
@@ -1367,7 +1299,7 @@ impl BuilderApp {
             if filled {
                 palette.accent
             } else {
-                egui::Color32::from_rgb(235, 168, 89)
+                setup_appearance::warning(ui)
             },
             egui::RichText::new(format!("● {hint} · Doğrulama sonucu değildir")).size(12.0),
         );
@@ -1405,7 +1337,7 @@ impl BuilderApp {
         self.draw_active_step(ui, is_building);
         if let Some((false, message)) = &self.status {
             ui.add_space(12.0);
-            ui.colored_label(egui::Color32::from_rgb(240, 124, 109), message);
+            ui.colored_label(setup_appearance::error(ui), message);
         }
         ui.add_space(18.0);
 
@@ -1465,7 +1397,7 @@ impl BuilderApp {
     /// @purpose Give identity, files and distribution sections a contextual
     /// side panel and a safe setup preview, without filesystem side effects.
     fn draw_section_inspector(&mut self, ui: &mut egui::Ui) {
-        let palette = studio_palette(ui.visuals().dark_mode);
+        let palette = studio_palette(ui);
         ui.add_space(12.0);
         ui.label(egui::RichText::new("Proje paneli").size(22.0).strong());
         ui.label(
@@ -1501,7 +1433,7 @@ impl BuilderApp {
                     ui.strong("Kaynak dosyaları");
                     if self.project.source_directory.trim().is_empty() {
                         ui.colored_label(
-                            egui::Color32::from_rgb(240, 179, 95),
+                            setup_appearance::warning(ui),
                             "Henüz kaynak klasörü seçilmedi.",
                         );
                     } else {
@@ -1721,7 +1653,7 @@ impl BuilderApp {
                                     "Uygulama dosyalarımın Cloudmersive'a gönderilmesini kabul ediyorum",
                                 );
                                 ui.colored_label(
-                                    egui::Color32::from_rgb(170, 92, 22),
+                                    setup_appearance::warning(ui),
                                     "Gizli, lisanslı veya üçüncü tarafa gönderilemeyecek dosyalar için bulut taramasını seçmeyin.",
                                 );
                             }
@@ -2095,16 +2027,16 @@ impl BuilderApp {
                             && self.source_check_result.is_none()
                         {
                             if let Some((false, message)) = &self.status {
-                                ui.colored_label(egui::Color32::from_rgb(180, 45, 45), message);
+                                ui.colored_label(setup_appearance::error(ui), message);
                             }
                         }
                         if let Some((checked, succeeded, message)) = &self.source_check_result {
                             if source_check_request(&self.project).ok().as_ref() == Some(checked) {
                                 ui.colored_label(
                                     if *succeeded {
-                                        egui::Color32::from_rgb(35, 135, 75)
+                                        setup_appearance::success(ui)
                                     } else {
-                                        egui::Color32::from_rgb(180, 45, 45)
+                                        setup_appearance::error(ui)
                                     },
                                     message,
                                 );
@@ -2120,7 +2052,7 @@ impl BuilderApp {
 
                 studio_card(ui, |ui| {
                     ui.colored_label(
-                        egui::Color32::from_rgb(170, 92, 22),
+                        setup_appearance::warning(ui),
                         egui::RichText::new("Güvenli dağıtım için dijital imza gerekir").strong(),
                     );
                     ui.label(match self.project.installer_kind {
@@ -2248,7 +2180,7 @@ impl BuilderApp {
                                     }
                                     if !page.enabled {
                                         ui.colored_label(
-                                            egui::Color32::from_rgb(175, 105, 30),
+                                            setup_appearance::warning(ui),
                                             "Bu sayfa kurulumda gizlenecek.",
                                         );
                                     }
@@ -2273,7 +2205,7 @@ impl BuilderApp {
                 );
             }
             Err(error) => {
-                ui.colored_label(egui::Color32::from_rgb(180, 45, 45), "Tema ayarı geçersiz.");
+                ui.colored_label(setup_appearance::error(ui), "Tema ayarı geçersiz.");
                 ui.small(error);
             }
         }
@@ -2848,7 +2780,7 @@ fn draw_wizard_pages_editor(
     }
     if let Err(error) = config.validate() {
         ui.add_space(10.0);
-        ui.colored_label(egui::Color32::from_rgb(180, 75, 30), error);
+        ui.colored_label(setup_appearance::error(ui), error);
     }
 }
 
@@ -2926,7 +2858,7 @@ fn navigation_item(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Resp
 }
 
 fn studio_card(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
-    let palette = studio_palette(ui.visuals().dark_mode);
+    let palette = studio_palette(ui);
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(18, 16))
         .corner_radius(egui::CornerRadius::same(10))
@@ -4734,12 +4666,24 @@ mod tests {
     }
 
     #[test]
-    fn studio_palettes_keep_separate_light_and_dark_surfaces() {
-        let light = studio_palette(false);
-        let dark = studio_palette(true);
-        assert_ne!(light.canvas, dark.canvas);
-        assert_ne!(light.surface, dark.surface);
-        assert_ne!(light.accent, dark.accent);
+    fn studio_palette_reads_current_visuals() {
+        let context = egui::Context::default();
+        for dark in [false, true] {
+            context.set_theme(if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            configure_studio_style(&context);
+            let _ = context.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let palette = studio_palette(ui);
+                    assert_eq!(palette.surface, ui.visuals().window_fill);
+                    assert_eq!(palette.border, ui.visuals().window_stroke.color);
+                    assert_eq!(palette.accent, ui.visuals().selection.bg_fill);
+                });
+            });
+        }
     }
 
     #[test]
