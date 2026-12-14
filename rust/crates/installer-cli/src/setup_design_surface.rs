@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_design_surface.rs
 // Amac: Studio'da gercek Windows kurulumuna benzeyen canli sayfa onizlemesi ve adim inspector'u
 // Modul - Rust Presentation
-// Version: 0.1.14
+// Version: 0.1.15
 // Aciklama: Studio temasi, varsayilan masaustu kisayol tercihi onizlemesi ve EULA kontrolleri
 // Bagimli Oldugu Katman: View | Application
 
@@ -454,14 +454,22 @@ fn preview_page_body(
         WizardPageId::Destination => {
             ui.label(copy.destination);
             ui.add_space(GAP_XS);
-            ui.horizontal(|ui| {
+            let available = ui.available_width().max(1.0);
+            let spacing = ui.spacing().item_spacing.x;
+            let (field_width, inline) = preview_destination_layout(available, spacing);
+            let controls = |ui: &mut egui::Ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut project.install_target.clone())
-                        .desired_width((ui.available_width() - 80.0).max(130.0))
+                        .desired_width(field_width)
                         .interactive(false),
                 );
                 ui.add_enabled(false, egui::Button::new(copy.browse));
-            });
+            };
+            if inline {
+                ui.horizontal(controls);
+            } else {
+                ui.vertical(controls);
+            }
             ui.add_space(12.0);
             ui.label(copy.destination_hint);
         }
@@ -518,6 +526,19 @@ fn preview_page_body(
     }
 }
 
+/// @dev-id TI-STUDIO-PREVIEW-DESTINATION-001
+/// @contract Preview controls remain read-only in either layout.
+fn preview_destination_layout(available: f32, spacing: f32) -> (f32, bool) {
+    const BROWSE_RESERVE: f32 = 100.0;
+    const FIELD_MINIMUM: f32 = 160.0;
+    let inline_width = available - BROWSE_RESERVE - spacing;
+    if inline_width >= FIELD_MINIMUM {
+        (inline_width, true)
+    } else {
+        (available.max(1.0), false)
+    }
+}
+
 /// @dev-id BRK-STUDIO-DESIGNER-002
 /// @purpose Show a theme-aware Windows wizard inside Studio,
 /// matching the selected page and localized strings without side effects.
@@ -531,24 +552,22 @@ pub(super) fn draw_install_preview(
     preview_theme: &mut PreviewTheme,
 ) {
     ui.add_space(12.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(
             egui::RichText::new(preview_copy(*english).preview_heading)
                 .size(23.0)
                 .strong(),
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            egui::ComboBox::from_id_salt("designer-preview-language")
-                .selected_text(if *english { "English" } else { "Türkçe" })
-                .show_ui(ui, |ui| {
-                    if ui.selectable_value(english, false, "Türkçe").changed() {
-                        *accepted = false;
-                    }
-                    if ui.selectable_value(english, true, "English").changed() {
-                        *accepted = false;
-                    }
-                });
-        });
+        egui::ComboBox::from_id_salt("designer-preview-language")
+            .selected_text(if *english { "English" } else { "Türkçe" })
+            .show_ui(ui, |ui| {
+                if ui.selectable_value(english, false, "Türkçe").changed() {
+                    *accepted = false;
+                }
+                if ui.selectable_value(english, true, "English").changed() {
+                    *accepted = false;
+                }
+            });
     });
     ui.label(
         egui::RichText::new(preview_copy(*english).preview_subheading)
@@ -894,6 +913,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn preview_destination_layout_reserves_browse_space() {
+        assert_eq!(preview_destination_layout(400.0, 8.0), (292.0, true));
+        assert_eq!(preview_destination_layout(268.0, 8.0), (160.0, true));
+        assert_eq!(preview_destination_layout(267.0, 8.0), (267.0, false));
+        assert_eq!(preview_destination_layout(110.0, 8.0), (110.0, false));
     }
 
     #[test]
