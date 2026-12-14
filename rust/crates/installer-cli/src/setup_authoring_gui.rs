@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.32
+// Version: 0.8.33
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -482,8 +482,7 @@ impl BuilderApp {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
 
-        let compact_navigation =
-            studio_uses_compact_navigation(context.available_rect().width());
+        let compact_navigation = studio_uses_compact_navigation(context.available_rect().width());
         let mut project_command = None;
         let commands_blocked = self.project_commands_blocked();
         let mut web_build_requested = false;
@@ -635,7 +634,8 @@ impl BuilderApp {
                                 ui.small("Bölümler");
                                 ui.add_space(GAP_SM);
 
-                                if navigation_item(ui, !self.dialog_open, "Genel bakış").clicked() {
+                                if navigation_item(ui, !self.dialog_open, "Genel bakış").clicked()
+                                {
                                     self.dialog_open = false;
                                     self.status = None;
                                 }
