@@ -1,31 +1,29 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_design_surface.rs
 // Amac: Studio'da gercek Windows kurulumuna benzeyen canli sayfa onizlemesi ve adim inspector'u
 // Modul - Rust Presentation
-// Version: 0.1.7
-// Aciklama: Studio acik/koyu temasi, ayri acik Windows wizard onizlemesi ve EULA kontrolleri
+// Version: 0.1.16
+// Aciklama: Studio temasi, varsayilan masaustu kisayol tercihi onizlemesi ve EULA kontrolleri
 // Bagimli Oldugu Katman: View | Application
 
 use eframe::egui;
 use turkuaz_installer_package_engine::{SetupThemePreset, WizardConfig, WizardPageId};
 
-use super::{SavedProject, studio_palette};
-
-const STUDIO_ACCENT: egui::Color32 = egui::Color32::from_rgb(47, 127, 225);
-const STUDIO_BORDER: egui::Color32 = egui::Color32::from_rgb(64, 83, 108);
-const WINDOWS_TEXT: egui::Color32 = egui::Color32::from_rgb(31, 38, 47);
-const WINDOWS_BORDER: egui::Color32 = egui::Color32::from_rgb(184, 193, 207);
-const WINDOWS_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(248, 249, 251);
+use super::{SavedProject, studio_palette, theme_config_from_project};
+use crate::{
+    setup_appearance::{self, PreviewTheme},
+    setup_window_layout::{GAP_SM, GAP_XS, package_mark, primary_action, step_track},
+};
 
 /// @dev-id BRK-STUDIO-THEME-CARD-001
 /// @purpose Match inspector card surfaces to the selected Studio appearance.
-/// @contract The simulated Windows wizard itself stays light in both modes.
+/// @contract Preview colors are scoped separately from the Studio chrome.
 fn settings_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let palette = studio_palette(ui.visuals().dark_mode);
+    let palette = studio_palette(ui);
     egui::Frame::new()
         .fill(palette.surface)
         .stroke(egui::Stroke::new(1.0, palette.border))
-        .corner_radius(egui::CornerRadius::same(9))
-        .inner_margin(egui::Margin::same(14))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(12))
         .show(ui, add_contents);
 }
 
@@ -43,7 +41,7 @@ pub(super) fn draw_step_inspector(
 ) -> bool {
     let license_enabled_before = config.is_enabled(WizardPageId::License);
     let mut license_text_changed = false;
-    let palette = studio_palette(ui.visuals().dark_mode);
+    let palette = studio_palette(ui);
     ui.add_space(11.0);
     ui.label(egui::RichText::new("Kurulum Adımları").size(22.0).strong());
     ui.label(
@@ -239,10 +237,7 @@ pub(super) fn draw_step_inspector(
     });
     if let Err(error) = config.validate() {
         ui.add_space(10.0);
-        ui.colored_label(
-            egui::Color32::from_rgb(255, 186, 107),
-            format!("Doğrulama: {error}"),
-        );
+        ui.colored_label(setup_appearance::warning(ui), format!("Doğrulama: {error}"));
     }
     license_text_changed || license_enabled_before != config.is_enabled(WizardPageId::License)
 }
@@ -340,8 +335,8 @@ struct PreviewCopy {
     destination: &'static str,
     browse: &'static str,
     destination_hint: &'static str,
-    start_menu: &'static str,
-    desktop: &'static str,
+    shortcuts_standard: &'static str,
+    desktop_shortcut: &'static str,
     shortcuts_hint: &'static str,
     application: &'static str,
     target: &'static str,
@@ -368,9 +363,9 @@ fn preview_copy(english: bool) -> PreviewCopy {
             destination: "Installation directory",
             browse: "Browse…",
             destination_hint: "Preview only. No folder will be created.",
-            start_menu: "Create Start menu shortcut",
-            desktop: "Create desktop shortcut",
-            shortcuts_hint: "These are examples. The user decides during installation.",
+            shortcuts_standard: "Application and uninstall shortcuts in the Start menu are created as standard.",
+            desktop_shortcut: "Create a Desktop shortcut",
+            shortcuts_hint: "Selected by default; users can clear this option if they do not want a Desktop shortcut.",
             application: "Application",
             target: "Destination",
             review_hint: "No files are written in this preview.",
@@ -394,9 +389,9 @@ fn preview_copy(english: bool) -> PreviewCopy {
             destination: "Kurulum dizini",
             browse: "Gözat…",
             destination_hint: "Kurulum yalnızca önizleniyor. Klasör oluşturulmaz.",
-            start_menu: "Başlat menüsüne kısayol oluştur",
-            desktop: "Masaüstüne kısayol oluştur",
-            shortcuts_hint: "Bu seçimler örnektir; gerçek kurulumda kullanıcı karar verir.",
+            shortcuts_standard: "Başlat menüsünde uygulama ve Kaldır kısayolları standart olarak oluşturulur.",
+            desktop_shortcut: "Masaüstü kısayolu oluştur",
+            shortcuts_hint: "Varsayılan olarak işaretlidir; masaüstü kısayolu istemeyen kullanıcı işareti kaldırabilir.",
             application: "Uygulama",
             target: "Hedef",
             review_hint: "Bu örnek ekranda dosya yazılmaz.",
@@ -422,8 +417,8 @@ fn preview_page_body(
     match selected {
         WizardPageId::License => {
             egui::Frame::new()
-                .fill(egui::Color32::WHITE)
-                .stroke(egui::Stroke::new(1.0, WINDOWS_BORDER))
+                .fill(ui.visuals().window_fill)
+                .stroke(egui::Stroke::new(1.0, ui.visuals().window_stroke.color))
                 .inner_margin(egui::Margin::symmetric(13, 10))
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical()
@@ -435,7 +430,7 @@ fn preview_page_body(
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(copy.empty_license)
-                                            .color(egui::Color32::from_rgb(120, 130, 144)),
+                                            .color(ui.visuals().weak_text_color()),
                                     )
                                     .wrap(),
                                 );
@@ -445,7 +440,7 @@ fn preview_page_body(
                                         egui::RichText::new(text)
                                             .monospace()
                                             .size(12.0)
-                                            .color(WINDOWS_TEXT),
+                                            .color(ui.visuals().text_color()),
                                     )
                                     .wrap(),
                                 );
@@ -458,34 +453,42 @@ fn preview_page_body(
         }
         WizardPageId::Destination => {
             ui.label(copy.destination);
-            ui.add_space(9.0);
-            ui.horizontal(|ui| {
+            ui.add_space(GAP_XS);
+            let available = ui.available_width().max(1.0);
+            let spacing = ui.spacing().item_spacing.x;
+            let (field_width, inline) = preview_destination_layout(available, spacing);
+            let controls = |ui: &mut egui::Ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut project.install_target.clone())
-                        .desired_width((ui.available_width() - 80.0).max(130.0))
+                        .desired_width(field_width)
                         .interactive(false),
                 );
                 ui.add_enabled(false, egui::Button::new(copy.browse));
-            });
+            };
+            if inline {
+                ui.horizontal(controls);
+            } else {
+                ui.vertical(controls);
+            }
             ui.add_space(12.0);
             ui.label(copy.destination_hint);
         }
         WizardPageId::Shortcuts => {
-            let mut start_menu = true;
-            let mut desktop = false;
-            ui.add_enabled_ui(false, |ui| {
-                ui.checkbox(&mut start_menu, copy.start_menu);
-                ui.checkbox(&mut desktop, copy.desktop);
-            });
+            ui.label(copy.shortcuts_standard);
             ui.add_space(12.0);
-            ui.label(copy.shortcuts_hint);
+            let mut desktop_shortcut = true;
+            ui.add_enabled(
+                false,
+                egui::Checkbox::new(&mut desktop_shortcut, copy.desktop_shortcut),
+            );
+            ui.small(copy.shortcuts_hint);
         }
         WizardPageId::Welcome => {
             ui.label(
                 egui::RichText::new(&project.brand_name)
                     .strong()
                     .size(20.0)
-                    .color(WINDOWS_TEXT),
+                    .color(ui.visuals().text_color()),
             );
             ui.add_space(10.0);
             ui.label(&project.subtitle);
@@ -508,14 +511,14 @@ fn preview_page_body(
                 ui.label(copy.installing);
             });
             ui.add_space(12.0);
-            ui.add(egui::ProgressBar::new(0.48).desired_width(f32::INFINITY));
+            ui.small(copy.review_hint);
         }
         WizardPageId::Finished => {
             ui.label(
                 egui::RichText::new(copy.finished)
                     .size(20.0)
                     .strong()
-                    .color(egui::Color32::from_rgb(25, 130, 83)),
+                    .color(ui.visuals().text_color()),
             );
             ui.add_space(12.0);
             ui.label(copy.finished_hint);
@@ -523,8 +526,21 @@ fn preview_page_body(
     }
 }
 
+/// @dev-id TI-STUDIO-PREVIEW-DESTINATION-001
+/// @contract Preview controls remain read-only in either layout.
+fn preview_destination_layout(available: f32, spacing: f32) -> (f32, bool) {
+    const BROWSE_RESERVE: f32 = 100.0;
+    const FIELD_MINIMUM: f32 = 160.0;
+    let inline_width = available - BROWSE_RESERVE - spacing;
+    if inline_width >= FIELD_MINIMUM {
+        (inline_width, true)
+    } else {
+        (available.max(1.0), false)
+    }
+}
+
 /// @dev-id BRK-STUDIO-DESIGNER-002
-/// @purpose Show a full-size light Windows wizard inside the dark Studio,
+/// @purpose Show a theme-aware Windows wizard inside Studio,
 /// matching the selected page and localized strings without side effects.
 pub(super) fn draw_install_preview(
     ui: &mut egui::Ui,
@@ -533,26 +549,25 @@ pub(super) fn draw_install_preview(
     english: &mut bool,
     accepted: &mut bool,
     show_inspector: &mut bool,
+    preview_theme: &mut PreviewTheme,
 ) {
     ui.add_space(12.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(
             egui::RichText::new(preview_copy(*english).preview_heading)
                 .size(23.0)
                 .strong(),
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            egui::ComboBox::from_id_salt("designer-preview-language")
-                .selected_text(if *english { "English" } else { "Türkçe" })
-                .show_ui(ui, |ui| {
-                    if ui.selectable_value(english, false, "Türkçe").changed() {
-                        *accepted = false;
-                    }
-                    if ui.selectable_value(english, true, "English").changed() {
-                        *accepted = false;
-                    }
-                });
-        });
+        egui::ComboBox::from_id_salt("designer-preview-language")
+            .selected_text(if *english { "English" } else { "Türkçe" })
+            .show_ui(ui, |ui| {
+                if ui.selectable_value(english, false, "Türkçe").changed() {
+                    *accepted = false;
+                }
+                if ui.selectable_value(english, true, "English").changed() {
+                    *accepted = false;
+                }
+            });
     });
     ui.label(
         egui::RichText::new(preview_copy(*english).preview_subheading)
@@ -571,56 +586,56 @@ pub(super) fn draw_install_preview(
     {
         *show_inspector = !*show_inspector;
     }
-    ui.add_space(14.0);
+    ui.horizontal_wrapped(|ui| {
+        preview_theme.choose(ui);
+    });
+    ui.add_space(GAP_SM);
 
     let copy = preview_copy(*english);
+    let authored = theme_config_from_project(project);
+    if let Err(error) = &authored {
+        ui.colored_label(setup_appearance::warning(ui), error);
+    }
+    let visuals = preview_theme.visuals(ui, authored.as_ref().ok());
     egui::Frame::new()
-        .fill(egui::Color32::from_rgb(20, 30, 45))
-        .stroke(egui::Stroke::new(1.0, STUDIO_BORDER))
+        .fill(ui.visuals().faint_bg_color)
+        .stroke(egui::Stroke::new(1.0, ui.visuals().window_stroke.color))
         .corner_radius(egui::CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(13, 18))
         .show(ui, |ui| {
             ui.add_space(8.0);
             egui::Frame::new()
-                .fill(WINDOWS_BACKGROUND)
-                .stroke(egui::Stroke::new(1.0, WINDOWS_BORDER))
+                .fill(visuals.panel_fill)
+                .stroke(visuals.window_stroke)
                 .corner_radius(egui::CornerRadius::same(7))
                 .show(ui, |ui| {
                     ui.scope(|ui| {
-                        // Inherit layout, but render this simulated window with
-                        // Win32-like light controls even when Studio is dark.
-                        ui.visuals_mut().override_text_color = Some(WINDOWS_TEXT);
-                        ui.visuals_mut().widgets.inactive.bg_fill =
-                            egui::Color32::from_rgb(230, 234, 240);
-                        ui.visuals_mut().widgets.inactive.fg_stroke.color = WINDOWS_TEXT;
+                        // Scoped visuals leave the Studio theme and project untouched.
+                        *ui.visuals_mut() = visuals;
 
                         egui::Frame::new()
-                            .fill(egui::Color32::from_rgb(250, 251, 253))
+                            .fill(ui.visuals().window_fill)
                             .inner_margin(egui::Margin::symmetric(16, 11))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new("▣").color(STUDIO_ACCENT).size(17.0),
+                                ui.horizontal_wrapped(|ui| {
+                                    package_mark(ui);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "{} Setup",
+                                                project.product_name
+                                            ))
+                                            .strong()
+                                            .size(15.0),
+                                        )
+                                        .wrap(),
                                     );
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{} Setup",
-                                            project.product_name
-                                        ))
-                                        .strong()
-                                        .size(15.0),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label("─   □   ×");
-                                        },
-                                    );
+                                    ui.label("─   □   ×");
                                 });
                             });
                         ui.separator();
                         egui::Frame::new()
-                            .fill(egui::Color32::WHITE)
+                            .fill(ui.visuals().window_fill)
                             .inner_margin(egui::Margin::symmetric(24, 19))
                             .show(ui, |ui| {
                                 let page = project.wizard.page(*selected);
@@ -629,43 +644,49 @@ pub(super) fn draw_install_preview(
                                     .unwrap_or_else(|| selected.label());
                                 let description =
                                     page.map(|page| page.description(*english)).unwrap_or("");
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.label(
+                                ui.horizontal_wrapped(|ui| {
+                                    package_mark(ui);
+                                    ui.add(
+                                        egui::Label::new(
                                             egui::RichText::new(title)
                                                 .size(22.0)
                                                 .strong()
-                                                .color(WINDOWS_TEXT),
-                                        );
-                                        ui.label(
-                                            egui::RichText::new(description)
-                                                .size(14.0)
-                                                .color(WINDOWS_TEXT),
-                                        );
-                                    });
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                egui::RichText::new("⬇")
-                                                    .color(STUDIO_ACCENT)
-                                                    .size(36.0),
-                                            );
-                                        },
+                                                .color(ui.visuals().text_color()),
+                                        )
+                                        .wrap(),
                                     );
                                 });
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(description)
+                                            .size(14.0)
+                                            .color(ui.visuals().text_color()),
+                                    )
+                                    .wrap(),
+                                );
                             });
                         ui.separator();
                         egui::Frame::new()
-                            .fill(WINDOWS_BACKGROUND)
+                            .fill(ui.visuals().panel_fill)
                             .inner_margin(egui::Margin::symmetric(24, 20))
                             .show(ui, |ui| {
-                                ui.set_min_height(340.0);
+                                let pages = project.wizard.visible_pages(true);
+                                if let Some(index) = pages.iter().position(|page| page == selected)
+                                {
+                                    step_track(
+                                        ui,
+                                        index + 1,
+                                        pages.len(),
+                                        setup_appearance::primary(ui),
+                                    );
+                                    ui.add_space(GAP_SM);
+                                }
+                                ui.set_min_height(250.0);
                                 preview_page_body(ui, project, *selected, *english, accepted);
                             });
                         ui.separator();
                         egui::Frame::new()
-                            .fill(egui::Color32::from_rgb(246, 247, 249))
+                            .fill(ui.visuals().window_fill)
                             .inner_margin(egui::Margin::symmetric(17, 12))
                             .show(ui, |ui| {
                                 let previous = preview_neighbor(&project.wizard, *selected, -1);
@@ -673,39 +694,37 @@ pub(super) fn draw_install_preview(
                                 let next_enabled = next.is_some()
                                     && (*selected != WizardPageId::License || *accepted);
                                 let mut selection = None;
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .add_sized([92.0, 34.0], egui::Button::new(copy.cancel))
-                                            .on_hover_text(copy.cancel_hint)
-                                            .clicked()
-                                        {
-                                            selection =
-                                                project.wizard.visible_pages(true).first().copied();
-                                        }
-                                        if ui
-                                            .add_enabled(
-                                                next_enabled,
-                                                egui::Button::new(copy.next)
-                                                    .min_size(egui::vec2(108.0, 34.0)),
-                                            )
-                                            .clicked()
-                                        {
-                                            selection = next;
-                                        }
-                                        if ui
-                                            .add_enabled(
-                                                previous.is_some(),
-                                                egui::Button::new(copy.previous)
-                                                    .min_size(egui::vec2(108.0, 34.0)),
-                                            )
-                                            .clicked()
-                                        {
-                                            selection = previous;
-                                        }
-                                    },
-                                );
+                                // Keep the same navigation semantics while allowing
+                                // long localized button labels to wrap onto another row.
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            previous.is_some(),
+                                            egui::Button::new(copy.previous)
+                                                .min_size(egui::vec2(108.0, 34.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        selection = previous;
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            next_enabled,
+                                            primary_action(ui, copy.next, 108.0),
+                                        )
+                                        .clicked()
+                                    {
+                                        selection = next;
+                                    }
+                                    if ui
+                                        .add_sized([92.0, 34.0], egui::Button::new(copy.cancel))
+                                        .on_hover_text(copy.cancel_hint)
+                                        .clicked()
+                                    {
+                                        selection =
+                                            project.wizard.visible_pages(true).first().copied();
+                                    }
+                                });
                                 if let Some(next_page) = selection {
                                     if *selected != next_page {
                                         *accepted = false;
@@ -719,9 +738,7 @@ pub(super) fn draw_install_preview(
         });
     ui.add_space(13.0);
     if !project.wizard.is_enabled(*selected) {
-        ui.label(
-            egui::RichText::new(copy.disabled_page).color(egui::Color32::from_rgb(255, 180, 109)),
-        );
+        ui.label(egui::RichText::new(copy.disabled_page).color(setup_appearance::warning(ui)));
     }
 }
 
@@ -751,6 +768,9 @@ mod tests {
                 },
                 |context| {
                     egui::CentralPanel::default().show(context, |ui| {
+                        let palette = studio_palette(ui);
+                        assert_eq!(palette.surface, ui.visuals().window_fill);
+                        assert_eq!(palette.hover, ui.visuals().widgets.hovered.bg_fill);
                         draw_step_inspector(ui, &mut project.wizard, &mut selected, &mut english);
                         draw_appearance_editor(ui, &mut project);
                     });
@@ -764,11 +784,6 @@ mod tests {
                 project_before
             );
         }
-        let light = studio_palette(false);
-        let dark = studio_palette(true);
-        assert_ne!(light.surface, dark.surface);
-        assert_ne!(light.border, dark.border);
-        assert_ne!(light.hover, dark.hover);
     }
 
     #[test]
@@ -838,47 +853,80 @@ mod tests {
 
     #[test]
     fn preview_renders_with_inspector_visible_or_hidden_without_install_side_effects() {
-        let project = SavedProject::default();
+        let project = SavedProject {
+            product_name: "Türkçe uygulama adı ve uzun kurulum başlığı".to_owned(),
+            ..SavedProject::default()
+        };
         let before = serde_json::to_value(&project).expect("serialize project");
-        let context = egui::Context::default();
 
-        // BRK-STUDIO-PREVIEW-MATRIX-001: Cover both languages, optional
-        // pages and the visible/hidden inspector without modifying .tzproj.
-        for show_inspector in [true, false] {
-            for english in [false, true] {
-                for page in [
-                    WizardPageId::Welcome,
-                    WizardPageId::License,
-                    WizardPageId::Destination,
-                    WizardPageId::Finished,
-                ] {
-                    let mut selected = page;
-                    let mut selected_english = english;
-                    let mut accepted = false;
-                    let mut panel_visible = show_inspector;
-                    let output = context.run(egui::RawInput::default(), |context| {
-                        egui::CentralPanel::default().show(context, |ui| {
-                            draw_install_preview(
-                                ui,
-                                &project,
-                                &mut selected,
-                                &mut selected_english,
-                                &mut accepted,
-                                &mut panel_visible,
-                            );
+        // BRK-STUDIO-PREVIEW-MATRIX-001: exercise all preview themes,
+        // both languages and panel states without changing the project or
+        // leaking simulated installer colors into the surrounding Studio.
+        for theme in [
+            PreviewTheme::Light,
+            PreviewTheme::Dark,
+            PreviewTheme::Turkuaz,
+        ] {
+            for show_inspector in [true, false] {
+                for english in [false, true] {
+                    for page in [
+                        WizardPageId::Welcome,
+                        WizardPageId::License,
+                        WizardPageId::Destination,
+                        WizardPageId::Finished,
+                    ] {
+                        let mut selected = page;
+                        let mut selected_english = english;
+                        let mut accepted = false;
+                        let mut panel_visible = show_inspector;
+                        let mut preview_theme = theme;
+                        let context = egui::Context::default();
+                        let input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(if show_inspector { 360.0 } else { 760.0 }, 800.0),
+                            )),
+                            ..Default::default()
+                        };
+                        let output = context.run(input, |context| {
+                            egui::CentralPanel::default().show(context, |ui| {
+                                let surface = ui.visuals().window_fill;
+                                let primary = ui.visuals().selection.bg_fill;
+                                draw_install_preview(
+                                    ui,
+                                    &project,
+                                    &mut selected,
+                                    &mut selected_english,
+                                    &mut accepted,
+                                    &mut panel_visible,
+                                    &mut preview_theme,
+                                );
+                                assert_eq!(ui.visuals().window_fill, surface);
+                                assert_eq!(ui.visuals().selection.bg_fill, primary);
+                            });
                         });
-                    });
-                    assert!(!output.shapes.is_empty());
-                    assert_eq!(show_inspector, panel_visible);
-                    assert_eq!(selected_english, english);
-                    assert_eq!(selected, page);
-                    assert_eq!(
-                        serde_json::to_value(&project).expect("serialize after render"),
-                        before
-                    );
+                        assert!(!output.shapes.is_empty());
+                        assert_eq!(show_inspector, panel_visible);
+                        assert_eq!(selected_english, english);
+                        assert_eq!(selected, page);
+                        assert_eq!(preview_theme, theme);
+                        assert!(!accepted);
+                        assert_eq!(
+                            serde_json::to_value(&project).expect("serialize after render"),
+                            before
+                        );
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn preview_destination_layout_reserves_browse_space() {
+        assert_eq!(preview_destination_layout(400.0, 8.0), (292.0, true));
+        assert_eq!(preview_destination_layout(268.0, 8.0), (160.0, true));
+        assert_eq!(preview_destination_layout(267.0, 8.0), (267.0, false));
+        assert_eq!(preview_destination_layout(110.0, 8.0), (110.0, false));
     }
 
     #[test]

@@ -1,11 +1,12 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/unsigned_local_gui.rs
 // Amac: Rust yerel standart kurulumunu cok asamali Windows sihirbazi ile sunmak
 // Modul - Rust GUI
-// Version: 0.5.1
-// Aciklama: Hos geldiniz, hedef, kisayollar, son kontrol, kurulum ve sonuc akisi
+// Version: 0.5.19
+// Aciklama: Windows kaydini recycle sinirinda yeniden dogrulayan guvenli kurulum akisi
 // Bagimli Oldugu Katman: Presentation | Application
 
 use std::{
+    ffi::OsStr,
     fs, io,
     path::{Component, Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -17,21 +18,30 @@ use eframe::egui;
 use turkuaz_installer_package_engine::{
     LocalInstallPhase, PackageEngineError, WizardConfig, WizardPageId,
     install_unsigned_local_setup_with_progress, install_unsigned_local_setup_with_replacement,
-    read_unsigned_local_wizard_config, unsigned_local_identity,
+    read_unsigned_local_wizard_config, uninstall_local_install, unsigned_local_identity,
 };
 
 use crate::{
+    setup_appearance::{self, Appearance},
+    setup_window_layout::{
+        ACTION_HEIGHT, GAP_SM, GAP_XS, configure_compact_style, package_mark, primary_action,
+        step_track,
+    },
     windows_elevation::{parse_resumed_arguments, request_elevated_setup},
     windows_install_scope::{
         InstallScope, current_process_is_elevated, default_install_directory, known_folder,
         validate_install_scope,
     },
-    windows_local_registration::register_local_install,
+    windows_local_registration::{register_local_install, require_unregistered_target},
     windows_recycle::validate_recycle_target,
-    windows_shortcuts::create_installed_shortcuts,
+    windows_shortcuts::{create_installed_shortcuts, valid_display_name},
     wizard_language::WizardLanguage,
 };
 use windows::Win32::UI::Shell::FOLDERID_ProgramFiles;
+
+// Reserve the action row, separator and padding before egui has measured it.
+// Without this initial estimate, the first frame clips the navigation labels.
+const INITIAL_ACTION_PANEL_HEIGHT: f32 = 64.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WizardStep {
@@ -168,21 +178,46 @@ fn phase_label(phase: LocalInstallPhase, language: WizardLanguage) -> &'static s
     language.text(tr, en)
 }
 
+fn rollback_failed_standard_install(
+    target: &Path,
+    package_id: &str,
+    error: String,
+    language: WizardLanguage,
+) -> String {
+    match uninstall_local_install(target, package_id) {
+        Ok(_) => format!(
+            "{error} {}",
+            language.text(
+                "Kurulum dosyaları güvenli biçimde geri alındı.",
+                "Installation files were safely rolled back."
+            )
+        ),
+        Err(rollback) => format!(
+            "{error} {}: {rollback}",
+            language.text(
+                "Otomatik geri alma tamamlanamadı; Yüklü Uygulamalar kaydı oluşturulmadı",
+                "Automatic rollback could not be completed; no Installed Apps entry was created"
+            )
+        ),
+    }
+}
+
 struct LocalInstaller {
     executable: PathBuf,
     package_id: String,
+    display_name: String,
     package_label: String,
     target: String,
     program_files_root: PathBuf,
     current_user_root: PathBuf,
     scope: InstallScope,
     language: WizardLanguage,
+    appearance: Appearance,
     wizard: WizardConfig,
     license_accepted: bool,
     recycle_approved: bool,
+    desktop_shortcut: bool,
     entry_point: Option<String>,
-    start_menu: bool,
-    desktop: bool,
     step: WizardStep,
     path_error: Option<String>,
     busy: Option<Receiver<WorkerEvent>>,
@@ -213,29 +248,36 @@ impl LocalInstaller {
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
         });
+        let display_name = entry_point
+            .as_deref()
+            .and_then(|entry| Path::new(entry).file_stem())
+            .and_then(OsStr::to_str)
+            .map(str::trim)
+            .filter(|name| valid_display_name(name))
+            .unwrap_or(&identity.package_id)
+            .to_owned();
         let supports_shortcuts = entry_point.is_some();
         let first_page = wizard
             .visible_pages(supports_shortcuts)
             .into_iter()
             .next()
             .ok_or("Kurulumda gösterilecek sayfa bulunamadı.")?;
-        let shortcut_default = supports_shortcuts && wizard.is_enabled(WizardPageId::Shortcuts);
-
         Ok(Self {
             executable,
             package_id: identity.package_id.clone(),
-            package_label: format!("{} · v{}", identity.package_id, identity.version),
+            display_name: display_name.clone(),
+            package_label: format!("{} · v{}", display_name, identity.version),
             target,
             program_files_root,
             current_user_root,
             scope: InstallScope::CurrentUser,
             language: WizardLanguage::default(),
+            appearance: Appearance::default(),
             wizard,
             license_accepted: false,
             recycle_approved: false,
+            desktop_shortcut: true,
             entry_point,
-            start_menu: shortcut_default,
-            desktop: false,
             step: WizardStep::from_page(first_page),
             path_error: None,
             busy: None,
@@ -308,6 +350,7 @@ impl LocalInstaller {
             ).to_owned());
         }
         validate_install_scope(self.scope, &path, &self.program_files_root, elevated)?;
+        require_unregistered_target(&self.package_id, &path, self.scope)?;
         Ok((path, occupied))
     }
 
@@ -384,9 +427,8 @@ impl LocalInstaller {
                 &self.executable,
                 &self.package_id,
                 &target,
-                self.start_menu,
-                self.desktop,
                 self.language,
+                self.desktop_shortcut,
             ) {
                 Ok(()) => return true,
                 Err(error) => {
@@ -397,12 +439,12 @@ impl LocalInstaller {
         }
         let executable = self.executable.clone();
         let source_uninstaller = executable.clone();
-        let start_menu = self.start_menu;
-        let desktop = self.desktop;
         let scope = self.scope;
         let language = self.language;
         let program_files_root = self.program_files_root.clone();
         let package_id = self.package_id.clone();
+        let display_name = self.display_name.clone();
+        let desktop_shortcut = self.desktop_shortcut;
         let (sender, receiver) = mpsc::channel();
         self.busy = Some(receiver);
         self.status = None;
@@ -424,6 +466,7 @@ impl LocalInstaller {
                 &program_files_root,
                 current_process_is_elevated(),
             )
+            .and_then(|_| require_unregistered_target(&package_id, &target, scope))
             .and_then(|_| {
                 if replacing_existing {
                     install_unsigned_local_setup_with_replacement(
@@ -431,6 +474,12 @@ impl LocalInstaller {
                         &target,
                         &mut on_phase,
                         &mut |path| {
+                            // Package staging can take time. A different installer may
+                            // register this target after our initial preflight.
+                            // Recheck at the destructive boundary, immediately before
+                            // asking Windows Shell to recycle the existing directory.
+                            require_unregistered_target(&package_id, path, scope)
+                                .map_err(|error| PackageEngineError::Io(io::Error::other(error)))?;
                             let _ = sender.send(WorkerEvent::RecyclingExistingTarget);
                             crate::windows_recycle::recycle_existing_target(path, &package_id)
                                 .map_err(|error| PackageEngineError::Io(io::Error::other(error)))?;
@@ -443,10 +492,10 @@ impl LocalInstaller {
                 }
                 .map_err(|error| error.to_string())
             })
-            .map(|identity| {
+            .and_then(|identity| {
                 let mut message = format!(
                     "{} v{} {}: {}",
-                    identity.package_id,
+                    display_name,
                     identity.version,
                     language.text("kuruldu", "installed"),
                     target.display()
@@ -459,66 +508,59 @@ impl LocalInstaller {
                     ));
                 }
                 let mut owned_links = Vec::new();
-                if start_menu || desktop {
+                if identity.entry_point.is_some() {
                     let _ = sender.send(WorkerEvent::CreatingShortcuts);
                     match identity.entry_point.as_deref() {
-                        Some(entry) => match create_installed_shortcuts(
-                            &target,
-                            entry,
-                            &identity.package_id,
-                            start_menu,
-                            desktop,
-                            scope,
-                        ) {
-                            Ok(report) => {
-                                owned_links = report.created;
-                                if !owned_links.is_empty() {
-                                    message.push_str(&format!(
-                                        "\n{} {}",
-                                        owned_links.len(),
-                                        language.text(
-                                            "Windows kısayolu oluşturuldu.",
-                                            "Windows shortcut(s) created."
-                                        )
-                                    ));
+                        Some(entry) => {
+                            match create_installed_shortcuts(
+                                &target,
+                                entry,
+                                &display_name,
+                                scope,
+                                desktop_shortcut,
+                            ) {
+                                Ok(report) => {
+                                    owned_links = report.created;
+                                    if !owned_links.is_empty() {
+                                        message.push_str(&format!(
+                                            "\n{} {}",
+                                            owned_links.len(),
+                                            language.text(
+                                                "Windows kısayolu oluşturuldu.",
+                                                "Windows shortcut(s) created."
+                                            )
+                                        ));
+                                    }
                                 }
-                                if !report.warnings.is_empty() {
-                                    warning = true;
-                                    message.push_str(&format!(
-                                        "\n{}: {}",
-                                        language.text("Kısayol uyarısı", "Shortcut warning"),
-                                        report.warnings.join("; ")
+                                Err(error) => {
+                                    return Err(rollback_failed_standard_install(
+                                        &target,
+                                        &identity.package_id,
+                                        format!(
+                                            "{}: {error}",
+                                            language.text(
+                                                "Seçilen Windows kısayolları oluşturulamadı",
+                                                "Selected Windows shortcuts could not be created"
+                                            )
+                                        ),
+                                        language,
                                     ));
                                 }
                             }
-                            Err(error) => {
-                                warning = true;
-                                message.push_str(&format!(
-                                    "{}: {error}",
-                                    language.text(
-                                        "\nDosyalar kuruldu ancak kısayol oluşturulamadı",
-                                        "\nFiles installed, but shortcuts could not be created"
-                                    )
-                                ));
-                            }
-                        },
-                        None => {
-                            warning = true;
-                            message
-                                .push_str(language.text(
-                                    "\nPakette ana EXE tanımı yok; kısayol oluşturulamadı.",
-                                    "\nNo main EXE is defined in the package; shortcuts were not created."
-                                ));
                         }
+                        None => unreachable!("entry point checked above"),
                     }
                 }
                 let _ = sender.send(WorkerEvent::RegisteringUninstaller);
                 match register_local_install(
                     &source_uninstaller,
                     &identity.package_id,
+                    &display_name,
                     &identity.version,
                     &target,
+                    identity.entry_point.as_deref(),
                     scope,
+                    desktop_shortcut,
                     &owned_links,
                 ) {
                     Ok(warnings) => {
@@ -533,17 +575,21 @@ impl LocalInstaller {
                         }
                     }
                     Err(error) => {
-                        warning = true;
-                        message.push_str(&format!(
-                            "{}: {error}",
-                            language.text(
-                                "\nWindows kaldırma kaydı oluşturulamadı",
-                                "\nWindows uninstall registration failed"
-                            )
+                        return Err(rollback_failed_standard_install(
+                            &target,
+                            &identity.package_id,
+                            format!(
+                                "{}: {error}",
+                                language.text(
+                                    "Windows kaldırma kaydı oluşturulamadı",
+                                    "Windows uninstall registration failed"
+                                )
+                            ),
+                            language,
                         ));
                     }
                 }
-                (message, warning)
+                Ok((message, warning))
             });
             let _ = sender.send(WorkerEvent::Finished(result));
         });
@@ -614,7 +660,7 @@ impl LocalInstaller {
         let language = self.language;
         if let Some(settings) = self.wizard.page(self.step.page_id()) {
             ui.label(settings.description(self.language == WizardLanguage::English));
-            ui.add_space(12.0);
+            ui.add_space(GAP_SM);
         }
         match self.step {
             WizardStep::License => {
@@ -622,12 +668,12 @@ impl LocalInstaller {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     egui::ScrollArea::vertical()
                         .id_salt("local-eula-scroll")
-                        .max_height(275.0)
+                        .max_height(210.0)
                         .show(ui, |ui| {
                             ui.add(egui::Label::new(self.wizard.license_text(english)).wrap());
                         });
                 });
-                ui.add_space(14.0);
+                ui.add_space(GAP_SM);
                 ui.checkbox(
                     &mut self.license_accepted,
                     self.language.text(
@@ -635,10 +681,10 @@ impl LocalInstaller {
                         "I accept the terms in the License Agreement.",
                     ),
                 );
-                ui.add_space(10.0);
+                ui.add_space(GAP_XS);
                 if !self.license_accepted {
                     ui.colored_label(
-                        egui::Color32::from_rgb(173, 101, 37),
+                        setup_appearance::warning(ui),
                         self.language.text(
                             "Devam etmek için lisans koşullarını kabul etmelisiniz.",
                             "Accept the license terms to enable Next.",
@@ -647,20 +693,19 @@ impl LocalInstaller {
                 }
             }
             WizardStep::Welcome => {
-                ui.heading(language.text("Turkuaz Standart Kurulum", "Turkuaz Standard Setup"));
-                ui.add_space(12.0);
-                ui.label(format!(
-                    "{} {}",
-                    language.text("Kurulacak paket:", "Package to install:"),
-                    self.package_label
-                ));
-                ui.add_space(8.0);
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.strong(language.text("Kurulacak paket", "Package to install"));
+                        ui.label(&self.package_label);
+                    });
+                ui.add_space(GAP_XS);
                 ui.label(
                     language.text("Bu sihirbaz kurulum klasörünü ve Windows kısayol tercihlerini seçmenize yardımcı olur.", "This wizard lets you choose the destination and Windows shortcut options."),
                 );
-                ui.add_space(12.0);
+                ui.add_space(GAP_SM);
                 ui.colored_label(
-                    egui::Color32::from_rgb(170, 95, 32),
+                    setup_appearance::warning(ui),
                     language.text("Bu imzasız yerel paket yalnızca dosya bütünlüğünü denetler; yayıncı kimliğini doğrulamaz.", "This unsigned local package checks file integrity only; it cannot verify the publisher."),
                 );
                 ui.small(language.text(
@@ -673,17 +718,17 @@ impl LocalInstaller {
                     "Kurulum klasörünü seçin. Varsa eski klasör gözden geçirme ekranında ayrıca onaylanır.",
                     "Choose the destination. An existing folder requires separate approval on Review.",
                 ));
-                ui.add_space(14.0);
+                ui.add_space(GAP_SM);
                 ui.strong(language.text("Kurulum kapsamı", "Installation scope"));
-                ui.add_space(6.0);
+                ui.add_space(GAP_XS);
                 let mut selected = self.scope;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.radio_value(
                         &mut selected,
                         InstallScope::CurrentUser,
                         language.text("Yalnızca bu kullanıcı", "Only for this user"),
                     );
-                    ui.add_space(18.0);
+                    ui.add_space(GAP_SM);
                     ui.radio_value(
                         &mut selected,
                         InstallScope::AllUsers,
@@ -694,10 +739,10 @@ impl LocalInstaller {
                     );
                 });
                 self.select_scope(selected);
-                ui.add_space(8.0);
+                ui.add_space(GAP_XS);
                 if self.scope == InstallScope::AllUsers {
                     ui.colored_label(
-                        egui::Color32::from_rgb(170, 95, 32),
+                        setup_appearance::warning(ui),
                         language.text("Tüm kullanıcılar kurulumu başlatılırken Windows yönetici onayı isteyecektir.", "Windows will request administrator consent before an all-users installation begins."),
                     );
                 } else {
@@ -706,12 +751,12 @@ impl LocalInstaller {
                         "Installation will be available only for the current user.",
                     ));
                 }
-                ui.add_space(16.0);
+                ui.add_space(GAP_SM);
                 ui.horizontal(|ui| {
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut self.target)
-                                .desired_width((ui.available_width() - 94.0).max(240.0)),
+                                .desired_width((ui.available_width() - 108.0).max(80.0)),
                         )
                         .changed()
                     {
@@ -736,29 +781,26 @@ impl LocalInstaller {
                     "An existing folder can be moved to the Recycle Bin only with your explicit approval; no overwrite.",
                 ));
                 if let Some(error) = &self.path_error {
-                    ui.add_space(10.0);
-                    ui.colored_label(egui::Color32::RED, error);
+                    ui.add_space(GAP_XS);
+                    ui.colored_label(setup_appearance::error(ui), error);
                 }
             }
             WizardStep::Shortcuts => {
                 if self.entry_point.is_some() {
                     ui.label(language.text(
-                        "Kurulumdan sonra oluşturulacak Windows kısayollarını seçin.",
-                        "Choose Windows shortcuts to create after installation.",
+                        "Başlat menüsünde uygulama ve '<Program Adı> Kaldır' kısayolları oluşturulur.",
+                        "The Start menu includes the app shortcut and '<App Name> Kaldır' uninstall shortcut.",
                     ));
-                    ui.add_space(12.0);
+                    ui.add_space(GAP_SM);
                     ui.checkbox(
-                        &mut self.start_menu,
-                        language.text(
-                            "Başlat menüsünde kısayol oluştur",
-                            "Create Start menu shortcut",
-                        ),
+                        &mut self.desktop_shortcut,
+                        language.text("Masaüstü kısayolu oluştur", "Create a Desktop shortcut"),
                     );
-                    ui.checkbox(
-                        &mut self.desktop,
-                        language.text("Masaüstünde kısayol oluştur", "Create Desktop shortcut"),
-                    );
-                    ui.add_space(12.0);
+                    ui.small(language.text(
+                        "Bu seçenek varsayılan olarak işaretlidir; masaüstü kısayolu istemiyorsanız işareti kaldırın.",
+                        "This option is selected by default; clear it if you do not want a Desktop shortcut.",
+                    ));
+                    ui.add_space(GAP_XS);
                     ui.small(language.text(
                         "Kısayollar yalnızca pakette tanımlı uygulama EXE'sine bağlanır.",
                         "Shortcuts are created only for the EXE declared in the package.",
@@ -771,58 +813,79 @@ impl LocalInstaller {
                     ui.label(
                         language.text("Bu pakette ana EXE tanımlı olmadığı için uygulama kısayolu oluşturulamaz.", "No main EXE is defined in the package, so application shortcuts are unavailable."),
                     );
-                    ui.add_space(10.0);
+                    ui.add_space(GAP_XS);
                     ui.small(language.text("Yeni paket oluştururken Studio / 02 Uygulama dosyaları bölümünden ana EXE seçebilirsiniz.", "Choose the main EXE in Studio / 02 Application files when building a new package."));
                 }
             }
             WizardStep::Review => {
-                ui.label(language.text(
+                ui.strong(language.text(
                     "Dosyalar henüz kurulmadı. Seçimlerinizi kontrol edin.",
                     "No files have been installed. Review your choices.",
                 ));
-                ui.add_space(12.0);
-                egui::Grid::new("local_setup_review")
-                    .num_columns(2)
-                    .spacing([14.0, 12.0])
+                ui.add_space(GAP_SM);
+                egui::Frame::group(ui.style())
+                    .fill(ui.visuals().window_fill)
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
-                        ui.strong(language.text("Uygulama", "Application"));
-                        ui.label(&self.package_label);
-                        ui.end_row();
+                        ui.set_min_width(ui.available_width());
+                        ui.strong(language.text("Kurulacak paket", "Package to install"));
+                        ui.separator();
+                        egui::Grid::new("local_setup_review")
+                            .num_columns(2)
+                            .spacing([12.0, GAP_SM])
+                            .show(ui, |ui| {
+                                ui.strong(language.text("Uygulama", "Application"));
+                                ui.horizontal_wrapped(|ui| {
+                                    package_mark(ui);
+                                    ui.strong(&self.package_label);
+                                });
+                                ui.end_row();
 
-                        ui.strong(language.text("Kurulum kapsamı", "Installation scope"));
-                        ui.label(self.scope_label());
-                        ui.end_row();
+                                ui.strong(language.text("Kurulum kapsamı", "Installation scope"));
+                                ui.label(self.scope_label());
+                                ui.end_row();
 
-                        ui.strong(language.text("Kurulum klasörü", "Installation folder"));
-                        ui.add(egui::Label::new(&self.target).wrap());
-                        ui.end_row();
+                                ui.strong(language.text("Kurulum klasörü", "Installation folder"));
+                                ui.add(egui::Label::new(&self.target).wrap());
+                                ui.end_row();
 
-                        ui.strong(language.text("Başlat menüsü", "Start menu"));
-                        ui.label(if self.entry_point.is_some() && self.start_menu {
-                            language.text("Kısayol oluşturulacak", "Shortcut will be created")
-                        } else {
-                            language.text("Oluşturulmayacak", "No shortcut")
-                        });
-                        ui.end_row();
+                                ui.strong(language.text("Başlat menüsü", "Start menu"));
+                                ui.label(if self.entry_point.is_some() {
+                                    language
+                                        .text("Kısayol oluşturulacak", "Shortcut will be created")
+                                } else {
+                                    language.text("Oluşturulmayacak", "No shortcut")
+                                });
+                                ui.end_row();
 
-                        ui.strong(language.text("Masaüstü", "Desktop"));
-                        ui.label(if self.entry_point.is_some() && self.desktop {
-                            language.text("Kısayol oluşturulacak", "Shortcut will be created")
-                        } else {
-                            language.text("Oluşturulmayacak", "No shortcut")
-                        });
-                        ui.end_row();
+                                ui.strong(language.text("Masaüstü", "Desktop"));
+                                ui.label(if self.entry_point.is_some() && self.desktop_shortcut {
+                                    language
+                                        .text("Kısayol oluşturulacak", "Shortcut will be created")
+                                } else {
+                                    language.text("Oluşturulmayacak", "No shortcut")
+                                });
+                                ui.end_row();
+                            });
                     });
-                ui.add_space(16.0);
-                ui.small(language.text(
-                    "Kurulumu başlat düğmesiyle onay verdiğinizde dosyalar hazırlanır.",
-                    "Files will be prepared after you confirm with Install.",
-                ));
+                ui.add_space(GAP_SM);
+                egui::Frame::group(ui.style())
+                    .fill(ui.visuals().faint_bg_color)
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.strong(language.text("Bilgilendirme", "Information"));
+                        ui.label(language.text(
+                            "Kurulumu başlat düğmesiyle onay verdiğinizde dosyalar hazırlanır.",
+                            "Files will be prepared after you confirm with Install.",
+                        ));
+                    });
                 match inspect_destination(&self.target, &self.package_id) {
                     Ok((path, true)) => {
-                        ui.add_space(8.0);
+                        ui.add_space(GAP_XS);
                         ui.colored_label(
-                            egui::Color32::from_rgb(190, 112, 39),
+                            setup_appearance::warning(ui),
                             language.text(
                                 "DİKKAT: Bu klasör zaten var. İçindeki tüm dosyalar ve kullanıcı verileri birlikte Geri Dönüşüm Kutusu'na taşınacak.",
                                 "WARNING: This folder exists. All its files, including user data, will be moved together to the Recycle Bin.",
@@ -850,12 +913,12 @@ impl LocalInstaller {
                     }
                     Err(error) => {
                         self.recycle_approved = false;
-                        ui.colored_label(egui::Color32::RED, error);
+                        ui.colored_label(setup_appearance::error(ui), error);
                     }
                 }
                 if let Some(error) = &self.path_error {
-                    ui.add_space(10.0);
-                    ui.colored_label(egui::Color32::RED, error);
+                    ui.add_space(GAP_XS);
+                    ui.colored_label(setup_appearance::error(ui), error);
                 }
             }
             WizardStep::Installing => {
@@ -863,7 +926,7 @@ impl LocalInstaller {
                     ui.spinner();
                     ui.strong(self.progress_label);
                 });
-                ui.add_space(12.0);
+                ui.add_space(GAP_SM);
                 ui.label(language.text("Kurulum aşamaları Rust paket motorundan alınan gerçek olaylara dayanır.", "Installation stages reflect actual operations performed by the Rust package engine."));
                 ui.small(language.text("Dosya bazlı yüzde ölçülmediği için yanıltıcı bir ilerleme yüzdesi gösterilmez.", "An estimated completion percentage is not shown because exact byte-level progress is unavailable."));
                 ui.small(
@@ -882,16 +945,16 @@ impl LocalInstaller {
                             } else {
                                 language.text("Kurulum tamamlandı", "Installation complete")
                             });
-                            ui.add_space(12.0);
+                            ui.add_space(GAP_SM);
                             ui.colored_label(
                                 if *warning {
-                                    egui::Color32::from_rgb(170, 95, 32)
+                                    setup_appearance::warning(ui)
                                 } else {
-                                    egui::Color32::DARK_GREEN
+                                    setup_appearance::success(ui)
                                 },
                                 message,
                             );
-                            ui.add_space(12.0);
+                            ui.add_space(GAP_SM);
                             ui.small(
                                 language.text("Bu imzasız paket için güvenli güncelleme/rollback desteği yoktur.", "Trusted updates and rollback are not available for this unsigned package."),
                             );
@@ -901,9 +964,9 @@ impl LocalInstaller {
                                 language
                                     .text("Kurulum tamamlanamadı", "Installation could not finish"),
                             );
-                            ui.add_space(12.0);
-                            ui.colored_label(egui::Color32::RED, message);
-                            ui.add_space(12.0);
+                            ui.add_space(GAP_SM);
+                            ui.colored_label(setup_appearance::error(ui), message);
+                            ui.add_space(GAP_SM);
                             ui.label(language.text(
                                 "Kurulum konumunu değiştirip yeniden deneyebilirsiniz.",
                                 "Change the destination folder and try again.",
@@ -916,25 +979,35 @@ impl LocalInstaller {
     }
 }
 
-impl eframe::App for LocalInstaller {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl LocalInstaller {
+    fn show(&mut self, ctx: &egui::Context) {
         let language = self.language;
         self.poll(ctx);
+        setup_appearance::apply(ctx, self.appearance, None);
         if self.busy.is_some() && ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
 
         egui::TopBottomPanel::top("local_setup_header").show(ctx, |ui| {
-            ui.add_space(12.0);
+            ui.add_space(GAP_SM);
             let title = self
                 .wizard
                 .page(self.step.page_id())
                 .map(|settings| settings.title(self.language == WizardLanguage::English))
                 .unwrap_or(self.step.heading(self.language));
-            ui.heading(egui::RichText::new(title).size(25.0).strong());
-            ui.label(egui::RichText::new(&self.package_label).size(15.0));
+            ui.horizontal_wrapped(|ui| {
+                package_mark(ui);
+                ui.vertical(|ui| {
+                    ui.heading(title);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(&self.package_label);
+                        ui.separator();
+                        ui.small(language.text("Kurulum sihirbazı", "Setup wizard"));
+                    });
+                });
+            });
             let before = self.language;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Dil / Language");
                 egui::ComboBox::from_id_salt("native-wizard-language")
                     .selected_text(self.language.label())
@@ -950,146 +1023,166 @@ impl eframe::App for LocalInstaller {
                             WizardLanguage::English.label(),
                         );
                     });
+                ui.label(language.text("Görünüm", "Appearance"));
+                setup_appearance::choose(
+                    ui,
+                    &mut self.appearance,
+                    language == WizardLanguage::English,
+                );
+                if let Some((index, total)) = self.step_counter() {
+                    ui.small(format!(
+                        "{} {index}/{total}",
+                        self.language.text("Hazırlık adımı", "Preparation step")
+                    ));
+                }
             });
             if self.language != before {
                 self.license_accepted = false;
             }
             if let Some((index, total)) = self.step_counter() {
-                ui.small(format!(
-                    "{} {index}/{total}",
-                    self.language.text("Hazırlık adımı", "Preparation step")
-                ));
+                step_track(ui, index, total, setup_appearance::primary(ui));
             }
-            ui.add_space(10.0);
+            ui.add_space(GAP_XS);
             ui.separator();
         });
 
-        egui::TopBottomPanel::bottom("local_setup_footer").show(ctx, |ui| {
+        let footer = egui::TopBottomPanel::bottom("local_setup_footer")
+            .default_height(INITIAL_ACTION_PANEL_HEIGHT);
+        footer.show(ctx, |ui| {
             ui.separator();
-            ui.add_space(10.0);
-            // In right-to-left layout the primary action is anchored to
-            // the bottom-right edge; back remains to its left.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.busy.is_some() {
-                    ui.label(
-                        self.language
-                            .text("Kurulum devam ediyor…", "Installation in progress…"),
-                    );
-                    return;
-                }
-                let primary = egui::Color32::from_rgb(6, 123, 134);
-                match self.step {
-                    WizardStep::Welcome
-                    | WizardStep::License
-                    | WizardStep::Destination
-                    | WizardStep::Shortcuts => {
-                        if ui
-                            .add_enabled(
-                                self.step != WizardStep::License || self.license_accepted,
-                                egui::Button::new(
-                                    egui::RichText::new(language.text("İleri  ›", "Next  ›"))
-                                        .color(egui::Color32::WHITE),
-                                )
-                                .fill(primary)
-                                .min_size(egui::vec2(110.0, 38.0)),
-                            )
-                            .clicked()
-                        {
-                            self.advance();
-                        }
-                        if ui
-                            .add_sized(
-                                [95.0, 38.0],
-                                egui::Button::new(language.text("İptal", "Cancel")),
-                            )
-                            .clicked()
-                        {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if self.previous_step().is_some()
-                            && ui
-                                .add_sized(
-                                    [95.0, 38.0],
-                                    egui::Button::new(language.text("‹  Geri", "‹  Back")),
+            ui.add_space(GAP_XS);
+            // @dev-id TI-WIZARD-LAYOUT-001
+            // @purpose Reserve only one action row and keep the page visible.
+            // @reason with_layout inherits the full remaining height, making
+            // the bottom panel consume the body and clip every page control.
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), ACTION_HEIGHT),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    if self.busy.is_some() {
+                        ui.label(
+                            self.language
+                                .text("Kurulum devam ediyor…", "Installation in progress…"),
+                        );
+                        return;
+                    }
+                    match self.step {
+                        WizardStep::Welcome
+                        | WizardStep::License
+                        | WizardStep::Destination
+                        | WizardStep::Shortcuts => {
+                            if ui
+                                .add_enabled(
+                                    self.step != WizardStep::License || self.license_accepted,
+                                    primary_action(ui, language.text("İleri  ›", "Next  ›"), 110.0),
                                 )
                                 .clicked()
-                        {
-                            self.back();
-                        }
-                    }
-                    WizardStep::Review => {
-                        if ui
-                            .add_sized(
-                                [175.0, 38.0],
-                                egui::Button::new(
-                                    egui::RichText::new(
-                                        language.text("Kurulumu başlat", "Install"),
-                                    )
-                                    .color(egui::Color32::WHITE),
+                            {
+                                self.advance();
+                            }
+                            if ui
+                                .add_sized(
+                                    [95.0, ACTION_HEIGHT],
+                                    egui::Button::new(language.text("İptal", "Cancel")),
                                 )
-                                .fill(primary),
-                            )
-                            .clicked()
-                        {
-                            if self.begin_install() {
+                                .clicked()
+                            {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             }
+                            if self.previous_step().is_some()
+                                && ui
+                                    .add_sized(
+                                        [95.0, ACTION_HEIGHT],
+                                        egui::Button::new(language.text("‹  Geri", "‹  Back")),
+                                    )
+                                    .clicked()
+                            {
+                                self.back();
+                            }
                         }
-                        if ui
-                            .add_sized(
-                                [95.0, 38.0],
-                                egui::Button::new(language.text("İptal", "Cancel")),
-                            )
-                            .clicked()
-                        {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if ui
-                            .add_sized(
-                                [95.0, 38.0],
-                                egui::Button::new(language.text("‹  Geri", "‹  Back")),
-                            )
-                            .clicked()
-                        {
-                            self.back();
-                        }
-                    }
-                    WizardStep::Installing => {}
-                    WizardStep::Finished => {
-                        if ui
-                            .add_sized(
-                                [105.0, 38.0],
-                                egui::Button::new(language.text("Kapat", "Close")),
-                            )
-                            .clicked()
-                        {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if self.status.as_ref().is_some_and(Result::is_err)
-                            && ui
+                        WizardStep::Review => {
+                            if ui
                                 .add_sized(
-                                    [165.0, 38.0],
-                                    egui::Button::new(
-                                        language.text("Seçimleri düzenle", "Change settings"),
+                                    [175.0, ACTION_HEIGHT],
+                                    primary_action(
+                                        ui,
+                                        language.text("Kurulumu başlat", "Install"),
+                                        175.0,
                                     ),
                                 )
                                 .clicked()
-                        {
-                            self.step = WizardStep::Destination;
-                            self.status = None;
-                            self.path_error = None;
+                            {
+                                if self.begin_install() {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                            }
+                            if ui
+                                .add_sized(
+                                    [95.0, ACTION_HEIGHT],
+                                    egui::Button::new(language.text("İptal", "Cancel")),
+                                )
+                                .clicked()
+                            {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            if ui
+                                .add_sized(
+                                    [95.0, ACTION_HEIGHT],
+                                    egui::Button::new(language.text("‹  Geri", "‹  Back")),
+                                )
+                                .clicked()
+                            {
+                                self.back();
+                            }
+                        }
+                        WizardStep::Installing => {}
+                        WizardStep::Finished => {
+                            if ui
+                                .add_sized(
+                                    [105.0, ACTION_HEIGHT],
+                                    egui::Button::new(language.text("Kapat", "Close")),
+                                )
+                                .clicked()
+                            {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            if self.status.as_ref().is_some_and(Result::is_err)
+                                && ui
+                                    .add_sized(
+                                        [165.0, ACTION_HEIGHT],
+                                        egui::Button::new(
+                                            language.text("Seçimleri düzenle", "Change settings"),
+                                        ),
+                                    )
+                                    .clicked()
+                            {
+                                self.step = WizardStep::Destination;
+                                self.status = None;
+                                self.path_error = None;
+                            }
                         }
                     }
-                }
-            });
-            ui.add_space(10.0);
+                },
+            );
+            ui.add_space(GAP_XS);
         });
 
         // egui CentralPanel must come after all top/bottom panels.
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(22.0);
-            self.page(ui);
+            egui::ScrollArea::vertical()
+                .id_salt(("local_setup_page", self.step.page_id()))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add_space(GAP_SM);
+                    self.page(ui);
+                });
         });
+    }
+}
+
+impl eframe::App for LocalInstaller {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.show(ctx);
     }
 }
 
@@ -1111,25 +1204,7 @@ fn configure_local_style(context: &egui::Context) {
             context.set_fonts(fonts);
         }
     }
-    context.all_styles_mut(|style| {
-        style
-            .text_styles
-            .insert(egui::TextStyle::Small, egui::FontId::proportional(14.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::proportional(17.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::proportional(16.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Heading, egui::FontId::proportional(26.0));
-        style.spacing.item_spacing = egui::vec2(12.0, 10.0);
-        style.spacing.button_padding = egui::vec2(14.0, 8.0);
-        style.spacing.interact_size = egui::vec2(40.0, 38.0);
-        style.spacing.window_margin = egui::Margin::same(18);
-        style.visuals.selection.bg_fill = egui::Color32::from_rgb(6, 123, 134);
-    });
+    configure_compact_style(context);
 }
 
 /// @dev-id BRK-UAC-002
@@ -1153,8 +1228,7 @@ pub fn run_resumed() -> Result<(), Box<dyn std::error::Error>> {
     app.scope = InstallScope::AllUsers;
     app.target = path.to_string_lossy().into_owned();
     app.language = args.language;
-    app.start_menu = app.entry_point.is_some() && args.start_menu;
-    app.desktop = app.entry_point.is_some() && args.desktop;
+    app.desktop_shortcut = args.desktop_shortcut;
     app.step = if app.wizard.is_enabled(WizardPageId::License) {
         // An elevated restart must never inherit unsigned acceptance state
         // from command-line arguments. Require consent in this process too.
@@ -1173,12 +1247,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     launch(app)
 }
 
-fn launch(app: LocalInstaller) -> Result<(), Box<dyn std::error::Error>> {
+fn launch(mut app: LocalInstaller) -> Result<(), Box<dyn std::error::Error>> {
+    app.appearance = setup_appearance::load();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([860.0, 550.0])
-            .with_min_inner_size([760.0, 490.0])
+            .with_inner_size(crate::setup_window_layout::DEFAULT_INNER_SIZE)
             .with_title("Turkuaz Standart Kurulum"),
+        centered: true,
+        persist_window: false,
         ..Default::default()
     };
     eframe::run_native(
@@ -1186,6 +1262,9 @@ fn launch(app: LocalInstaller) -> Result<(), Box<dyn std::error::Error>> {
         options,
         Box::new(move |creation_context| {
             configure_local_style(&creation_context.egui_ctx);
+            if let Err(error) = crate::setup_window_layout::center_on_work_area(creation_context) {
+                eprintln!("TI-GUI-001: setup window placement failed: {error}");
+            }
             Ok(Box::new(app))
         }),
     )?;
@@ -1195,6 +1274,167 @@ fn launch(app: LocalInstaller) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn layout_fixture() -> LocalInstaller {
+        let user = PathBuf::from(r"C:\Users\Test\AppData\Local\Programs");
+        let machine = PathBuf::from(r"C:\Program Files");
+        LocalInstaller {
+            executable: PathBuf::from("fixture.exe"),
+            package_id: "qa.scope".into(),
+            display_name: "QA Scope".into(),
+            package_label: "QA Scope · 1.0.0".into(),
+            target: user.join("qa.scope").to_string_lossy().into_owned(),
+            program_files_root: machine.clone(),
+            current_user_root: user.clone(),
+            scope: InstallScope::CurrentUser,
+            language: WizardLanguage::Turkish,
+            appearance: Appearance::default(),
+            wizard: WizardConfig::default(),
+            license_accepted: false,
+            recycle_approved: true,
+            desktop_shortcut: true,
+            entry_point: None,
+            step: WizardStep::Destination,
+            path_error: Some("previous error".into()),
+            busy: None,
+            progress_label: "",
+            status: None,
+        }
+    }
+
+    fn visible_text(shapes: &[egui::epaint::ClippedShape], expected: &str) -> bool {
+        fn contains(shape: &egui::Shape, clip: egui::Rect, expected: &str) -> bool {
+            match shape {
+                egui::Shape::Text(text) => {
+                    text.galley.text().contains(expected)
+                        && clip.contains_rect(text.galley.rect.translate(text.pos.to_vec2()))
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().any(|s| contains(s, clip, expected)),
+                _ => false,
+            }
+        }
+        shapes
+            .iter()
+            .any(|s| contains(&s.shape, s.clip_rect, expected))
+    }
+
+    #[test]
+    fn destination_controls_remain_visible_beside_header_and_footer() {
+        let default_size = crate::setup_window_layout::DEFAULT_INNER_SIZE;
+        for size in [default_size, [640.0, 480.0], [560.0, 420.0]] {
+            for appearance in Appearance::fixed_themes() {
+                for language in [WizardLanguage::Turkish, WizardLanguage::English] {
+                    let ctx = egui::Context::default();
+                    configure_local_style(&ctx);
+                    let mut app = layout_fixture();
+                    app.language = language;
+                    app.appearance = appearance;
+                    app.path_error = None;
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
+                        ..Default::default()
+                    };
+                    // Panels remember their size, so verify settled frames too.
+                    for frame in 0..3 {
+                        let output = ctx.run(input.clone(), |ctx| app.show(ctx));
+                        for expected in [
+                            language.text("Kurulum kapsamı", "Installation scope"),
+                            language.text("Yalnızca bu kullanıcı", "Only for this user"),
+                            language.text("İleri", "Next"),
+                        ] {
+                            assert!(
+                                visible_text(&output.shapes, expected),
+                                "missing {expected:?}, size={size:?}, appearance={appearance:?}, frame={frame}"
+                            );
+                        }
+                        if size == default_size {
+                            for expected in [
+                                app.target.as_str(),
+                                language.text("Gözat…", "Browse…"),
+                                language.text(
+                                    "Var olan klasör, yalnızca açık onayınızla Geri Dönüşüm Kutusu'na taşınabilir; üzerine yazılmaz.",
+                                    "An existing folder can be moved to the Recycle Bin only with your explicit approval; no overwrite.",
+                                ),
+                            ] {
+                                assert!(
+                                    visible_text(&output.shapes, expected),
+                                    "default window clips {expected:?} before scrolling, appearance={appearance:?}, language={language:?}, frame={frame}"
+                                );
+                            }
+                        }
+                    }
+                    // Small windows may need scrolling to reach the path controls.
+                    let mut browse_visible = false;
+                    for _ in 0..8 {
+                        let mut scroll_input = input.clone();
+                        scroll_input.events = vec![
+                            egui::Event::PointerMoved(egui::pos2(size[0] / 2.0, size[1] / 2.0)),
+                            egui::Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Point,
+                                delta: egui::vec2(0.0, -40.0),
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ];
+                        let output = ctx.run(scroll_input, |ctx| app.show(ctx));
+                        browse_visible |=
+                            visible_text(&output.shapes, language.text("Gözat…", "Browse…"));
+                    }
+                    assert!(
+                        browse_visible,
+                        "path controls unreachable, size={size:?}, appearance={appearance:?}"
+                    );
+                    assert!(app.busy.is_none());
+                    assert_eq!(app.step, WizardStep::Destination);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn approved_review_cards_and_actions_render_in_all_three_themes() {
+        for appearance in Appearance::fixed_themes() {
+            for language in [WizardLanguage::Turkish, WizardLanguage::English] {
+                let context = egui::Context::default();
+                configure_local_style(&context);
+                let mut app = layout_fixture();
+                app.language = language;
+                app.appearance = appearance;
+                app.step = WizardStep::Review;
+                app.entry_point = Some("fixture.exe".into());
+                app.desktop_shortcut = false;
+                app.recycle_approved = false;
+                app.path_error = None;
+                let target = app.target.clone();
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        crate::setup_window_layout::DEFAULT_INNER_SIZE.into(),
+                    )),
+                    ..Default::default()
+                };
+                for _ in 0..3 {
+                    let output = context.run(input.clone(), |ctx| app.show(ctx));
+                    for expected in [
+                        language.text("Kurulacak paket", "Package to install"),
+                        language.text("Kurulum klasörü", "Installation folder"),
+                        language.text("Oluşturulmayacak", "No shortcut"),
+                        language.text("Kurulumu başlat", "Install"),
+                    ] {
+                        assert!(
+                            visible_text(&output.shapes, expected),
+                            "missing {expected:?}: {appearance:?}, {language:?}"
+                        );
+                    }
+                }
+                assert_eq!(app.target, target);
+                assert_eq!(app.appearance, appearance);
+                assert_eq!(app.step, WizardStep::Review);
+                assert!(!app.desktop_shortcut);
+                assert!(!app.recycle_approved);
+                assert!(app.busy.is_none());
+            }
+        }
+    }
 
     #[test]
     fn wizard_requires_explicit_install_after_review() {
@@ -1227,6 +1467,31 @@ mod tests {
         );
         assert_eq!(WizardStep::Review.decision_index(false), Some((3, 3)));
         assert_eq!(WizardStep::Shortcuts.decision_index(false), None);
+    }
+
+    #[test]
+    fn desktop_shortcut_is_selected_by_default_and_review_reflects_opt_out() {
+        let mut app = layout_fixture();
+        app.entry_point = Some("PixelTone.exe".into());
+        app.step = WizardStep::Shortcuts;
+        assert!(app.desktop_shortcut);
+
+        let context = egui::Context::default();
+        configure_local_style(&context);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                crate::setup_window_layout::DEFAULT_INNER_SIZE.into(),
+            )),
+            ..Default::default()
+        };
+        let output = context.run(input.clone(), |context| app.show(context));
+        assert!(visible_text(&output.shapes, "Masaüstü kısayolu oluştur"));
+
+        app.desktop_shortcut = false;
+        app.step = WizardStep::Review;
+        let output = context.run(input, |context| app.show(context));
+        assert!(visible_text(&output.shapes, "Oluşturulmayacak"));
     }
 
     #[test]
@@ -1271,18 +1536,19 @@ mod tests {
         let mut app = LocalInstaller {
             executable: PathBuf::from("fixture.exe"),
             package_id: "qa.scope".into(),
-            package_label: "qa.scope · 1.0.0".into(),
+            display_name: "QA Scope".into(),
+            package_label: "QA Scope · 1.0.0".into(),
             target: user.join("qa.scope").to_string_lossy().into_owned(),
             program_files_root: machine.clone(),
             current_user_root: user.clone(),
             scope: InstallScope::CurrentUser,
             language: WizardLanguage::Turkish,
+            appearance: Appearance::default(),
             wizard: WizardConfig::default(),
             license_accepted: false,
             recycle_approved: true,
+            desktop_shortcut: true,
             entry_point: None,
-            start_menu: false,
-            desktop: false,
             step: WizardStep::Destination,
             path_error: Some("previous error".into()),
             busy: None,

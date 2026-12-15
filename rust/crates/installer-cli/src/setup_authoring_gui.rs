@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
-// Amac: Koyu renkli Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
+// Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.9
+// Version: 0.8.33
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -25,6 +25,14 @@ use turkuaz_installer_package_engine::{
 };
 use url::Url;
 
+use crate::{
+    setup_appearance::{self, Appearance, PreviewTheme},
+    setup_window_layout::{
+        ACTION_HEIGHT, GAP_SM, GAP_XS, center_on_work_area, configure_compact_style, package_mark,
+        primary_action,
+    },
+};
+
 #[cfg(windows)]
 #[path = "windows_documents.rs"]
 mod windows_documents;
@@ -38,33 +46,31 @@ mod setup_design_surface;
 
 const MAXIMUM_PROJECT_FILE_BYTES: u64 = 1024 * 1024;
 const PROJECT_SCHEMA_VERSION: u32 = 1;
+const STUDIO_NAV_WIDTH: f32 = 220.0;
+const STUDIO_DEFAULT_SIZE: [f32; 2] = [1440.0, 820.0];
+const STUDIO_MIN_SIZE: [f32; 2] = [800.0, 440.0];
+const STUDIO_COMPACT_NAV_THRESHOLD: f32 = 1100.0;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum AppearancePreference {
-    System,
-    Light,
-    #[default]
-    Dark,
+fn studio_uses_compact_navigation(width: f32) -> bool {
+    width < STUDIO_COMPACT_NAV_THRESHOLD
 }
 
-impl AppearancePreference {
-    const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+fn studio_section_labels(kind: InstallerKind) -> [&'static str; 4] {
+    [
+        "01   Ürün bilgileri",
+        "02   Uygulama dosyaları",
+        "03   Kurulum tasarımı",
+        match kind {
+            InstallerKind::Offline => "04   Çevrimdışı dağıtım",
+            InstallerKind::Web => "04   Çevrimiçi yayın",
+        },
+    ]
+}
 
-    const fn label(self) -> &'static str {
-        match self {
-            Self::System => "Sistem",
-            Self::Light => "Açık",
-            Self::Dark => "Koyu",
-        }
-    }
-
-    const fn preference(self) -> egui::ThemePreference {
-        match self {
-            Self::System => egui::ThemePreference::System,
-            Self::Light => egui::ThemePreference::Light,
-            Self::Dark => egui::ThemePreference::Dark,
-        }
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProjectBuildOutput {
+    Package,
+    StandardSetup,
 }
 
 // BRK-SETUP-PROJECT-TYPE: persist output mode; old .tzproj files remain offline.
@@ -238,8 +244,8 @@ struct BuilderApp {
     dialog_open: bool,
     marketing_dialog: Option<MarketingDialog>,
     selected_pro_feature: Option<&'static str>,
-    appearance: AppearancePreference,
-    preview_dark: bool,
+    appearance: Appearance,
+    preview_theme: PreviewTheme,
     show_project_inspector: bool,
     show_designer_inspector: bool,
     selected_wizard_page: WizardPageId,
@@ -270,8 +276,8 @@ impl Default for BuilderApp {
             dialog_open: false,
             marketing_dialog: None,
             selected_pro_feature: None,
-            appearance: AppearancePreference::System,
-            preview_dark: false,
+            appearance: Appearance::default(),
+            preview_theme: PreviewTheme::default(),
             show_project_inspector: true,
             show_designer_inspector: true,
             selected_wizard_page: WizardPageId::License,
@@ -286,37 +292,22 @@ impl Default for BuilderApp {
     }
 }
 
-// BRK-SETUP-STUDIO-THEME: independent chrome palette, not the generated installer theme.
+// Studio chrome follows the shared appearance manager. The generated
+// installer preview below retains its independent authored palette.
 #[derive(Clone, Copy)]
 struct StudioPalette {
     accent: egui::Color32,
-    canvas: egui::Color32,
     surface: egui::Color32,
-    input: egui::Color32,
     border: egui::Color32,
     hover: egui::Color32,
 }
 
-fn studio_palette(dark: bool) -> StudioPalette {
-    let rgb = egui::Color32::from_rgb;
-    if dark {
-        StudioPalette {
-            accent: rgb(47, 127, 225),
-            canvas: rgb(16, 24, 35),
-            surface: rgb(28, 39, 54),
-            input: rgb(36, 50, 66),
-            border: rgb(60, 77, 91),
-            hover: rgb(49, 76, 113),
-        }
-    } else {
-        StudioPalette {
-            accent: rgb(10, 126, 135),
-            canvas: rgb(242, 246, 249),
-            surface: rgb(255, 255, 255),
-            input: rgb(233, 241, 246),
-            border: rgb(211, 223, 233),
-            hover: rgb(222, 239, 242),
-        }
+fn studio_palette(ui: &egui::Ui) -> StudioPalette {
+    StudioPalette {
+        accent: setup_appearance::primary_text(ui),
+        surface: ui.visuals().window_fill,
+        border: ui.visuals().window_stroke.color,
+        hover: ui.visuals().widgets.hovered.bg_fill,
     }
 }
 
@@ -325,63 +316,43 @@ fn studio_palette(dark: bool) -> StudioPalette {
 /// @contract Inspector sizing changes presentation only and leaves user data intact.
 /// available_width is the UI width after the left navigation is laid out.
 fn studio_designer_inspector_widths(available_width: f32) -> (f32, f32) {
-    if available_width < 1040.0 {
+    let (preferred, ceiling) = if available_width < 1040.0 {
         (340.0, 370.0)
     } else if available_width < 1360.0 {
         (410.0, 490.0)
     } else {
         (474.0, 620.0)
-    }
+    };
+    studio_inspector_widths(available_width, preferred, ceiling, 300.0)
+}
+
+/// @dev-id TI-STUDIO-INSPECTOR-WIDTH-001
+/// @contract Reserve center workspace before allowing an inspector to expand.
+fn studio_inspector_widths(
+    available_width: f32,
+    preferred: f32,
+    ceiling: f32,
+    minimum: f32,
+) -> (f32, f32) {
+    const CENTER_WORKSPACE_RESERVE: f32 = 500.0;
+    let maximum = (available_width - CENTER_WORKSPACE_RESERVE).clamp(minimum, ceiling);
+    (preferred.min(maximum), maximum)
 }
 
 fn configure_studio_style(context: &egui::Context) {
-    // Register named text styles in both themes before the first frame.
-    // A missing style panics when Windows or the user switches appearance.
+    // Shared spacing, widget radii and semantic palette are maintained
+    // by the setup presentation modules; Studio keeps named title styles.
+    configure_compact_style(context);
     context.all_styles_mut(|style| {
-        style
-            .text_styles
-            .insert(egui::TextStyle::Small, egui::FontId::proportional(13.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::proportional(16.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::proportional(15.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Heading, egui::FontId::proportional(24.0));
         style.text_styles.insert(
             egui::TextStyle::Name("PageTitle".into()),
-            egui::FontId::proportional(29.0),
+            egui::FontId::proportional(26.0),
         );
         style.text_styles.insert(
             egui::TextStyle::Name("ProductName".into()),
-            egui::FontId::proportional(27.0),
+            egui::FontId::proportional(22.0),
         );
-        style.spacing.item_spacing = egui::vec2(12.0, 9.0);
-        style.spacing.button_padding = egui::vec2(14.0, 8.0);
-        style.spacing.interact_size = egui::vec2(40.0, 36.0);
-        style.spacing.window_margin = egui::Margin::same(20);
-        style.spacing.menu_margin = egui::Margin::same(10);
-        style.visuals.window_corner_radius = egui::CornerRadius::same(14);
-        style.visuals.menu_corner_radius = egui::CornerRadius::same(10);
-        style.visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(10);
-        style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(10);
-        style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(10);
-        style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(10);
-        style.visuals.widgets.open.corner_radius = egui::CornerRadius::same(10);
-
-        let palette = studio_palette(style.visuals.dark_mode);
-        style.visuals.panel_fill = palette.canvas;
-        style.visuals.window_fill = palette.surface;
-        style.visuals.extreme_bg_color = palette.input;
-        style.visuals.faint_bg_color = palette.input;
-        style.visuals.window_stroke = egui::Stroke::new(1.0, palette.border);
-        style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, palette.border);
-        style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, palette.border);
-        style.visuals.widgets.hovered.bg_fill = palette.hover;
-        style.visuals.widgets.active.bg_fill = palette.hover;
-        style.visuals.selection.bg_fill = palette.accent;
+        style.spacing.menu_margin = egui::Margin::same(8);
     });
 }
 
@@ -389,8 +360,8 @@ pub fn run() -> eframe::Result {
     let title = format!("Turkuaz Setup Studio v{}", env!("CARGO_PKG_VERSION"));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1510.0, 850.0])
-            .with_min_inner_size([1100.0, 700.0])
+            .with_inner_size(STUDIO_DEFAULT_SIZE)
+            .with_min_inner_size(STUDIO_MIN_SIZE)
             .with_title(title.clone()),
         ..Default::default()
     };
@@ -400,118 +371,184 @@ pub fn run() -> eframe::Result {
         options,
         Box::new(|creation_context| {
             let context = &creation_context.egui_ctx;
-            context.set_theme(AppearancePreference::Dark.preference());
             configure_studio_style(context);
-            Ok(Box::new(BuilderApp::default()))
+            // Reuse the native work-area adapter once at startup; never
+            // recenter after a user moves or resizes the Studio window.
+            let placement_status = center_on_work_area(creation_context).err().map(|_| {
+                (
+                    false,
+                    "Pencere otomatik konumlandırılamadı; elle taşıyabilirsiniz.".to_owned(),
+                )
+            });
+            let app = BuilderApp {
+                appearance: setup_appearance::load(),
+                status: placement_status,
+                ..BuilderApp::default()
+            };
+            setup_appearance::apply(context, app.appearance, None);
+            Ok(Box::new(app))
         }),
     )
 }
 
 impl eframe::App for BuilderApp {
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        self.show(context);
+    }
+}
+
+/// @dev-id TI-STUDIO-KEYBOARD-001
+/// @contract Keyboard and toolbar use the same guarded project commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectCommand {
+    Open,
+    Save,
+    SaveAs,
+}
+
+impl ProjectCommand {
+    fn allowed(self, blocked: bool, workspace_open: bool) -> bool {
+        !blocked && (self == Self::Open || workspace_open)
+    }
+
+    fn shortcut(self) -> egui::KeyboardShortcut {
+        let modifiers = match self {
+            Self::SaveAs => egui::Modifiers {
+                shift: true,
+                ..egui::Modifiers::COMMAND
+            },
+            _ => egui::Modifiers::COMMAND,
+        };
+        let key = match self {
+            Self::Open => egui::Key::O,
+            Self::Save | Self::SaveAs => egui::Key::S,
+        };
+        egui::KeyboardShortcut::new(modifiers, key)
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Open => "Ctrl+O",
+            Self::Save => "Ctrl+S",
+            Self::SaveAs => "Ctrl+Shift+S",
+        }
+    }
+}
+
+/// @dev-id TI-STUDIO-SHORTCUT-INPUT-001
+/// @contract Resolve at most one project command without opening a dialog or writing a file.
+fn take_project_shortcut(
+    context: &egui::Context,
+    blocked: bool,
+    workspace_open: bool,
+) -> Option<ProjectCommand> {
+    if blocked {
+        return None;
+    }
+    context.input_mut(|input| {
+        [
+            ProjectCommand::SaveAs,
+            ProjectCommand::Save,
+            ProjectCommand::Open,
+        ]
+        .into_iter()
+        .find(|command| {
+            command.allowed(false, workspace_open) && input.consume_shortcut(&command.shortcut())
+        })
+    })
+}
+
+impl BuilderApp {
+    /// @dev-id TI-STUDIO-BACKGROUND-001
+    /// @contract Keep the active receiver until its own result is consumed.
+    fn background_task_active(&self) -> bool {
+        self.build_receiver.is_some() || self.source_check_receiver.is_some()
+    }
+
+    fn project_commands_blocked(&self) -> bool {
+        self.background_task_active()
+            || self.pending_new_kind.is_some()
+            || self.pending_open_requested
+            || self.marketing_dialog.is_some()
+    }
+
+    fn show(&mut self, context: &egui::Context) {
         self.poll_build();
         self.poll_source_check();
+        setup_appearance::apply(context, self.appearance, None);
 
         let is_building = self.build_receiver.is_some();
         if is_building && context.input(|input| input.viewport().close_requested()) {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
 
-        let mut appearance_changed = false;
-        let mut open_requested = false;
-        let mut save_requested = false;
-        let mut save_as_requested = false;
+        let compact_navigation = studio_uses_compact_navigation(context.available_rect().width());
+        let mut project_command = None;
+        let commands_blocked = self.project_commands_blocked();
         let mut web_build_requested = false;
 
         egui::TopBottomPanel::top("setup-builder-header").show(context, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("T")
-                        .size(32.0)
-                        .strong()
-                        .color(egui::Color32::from_rgb(18, 121, 132)),
-                );
+            ui.horizontal_wrapped(|ui| {
+                package_mark(ui);
                 ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new("Turkuaz Setup Studio")
-                            .text_style(egui::TextStyle::Name("ProductName".into()))
-                            .strong(),
-                    );
-                    ui.label(egui::RichText::new("Windows kurulum paketi geliştirme").weak());
-                    ui.small(format!("v{}", env!("CARGO_PKG_VERSION")));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new("Turkuaz Setup Studio")
+                                .text_style(egui::TextStyle::Name("ProductName".into()))
+                                .strong(),
+                        );
+                        ui.small(format!("v{}", env!("CARGO_PKG_VERSION")));
+                    });
+                    ui.small("Community · Windows kurulum paketi geliştirme");
                 });
+                ui.separator();
+                ui.label("Görünüm");
+                setup_appearance::choose(ui, &mut self.appearance, false);
             });
-            // BRK-STUDIO-TOOLBAR-001: keep identity and project commands
-            // separate to avoid horizontal clipping at the minimum viewport.
-            ui.add_space(3.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let previous_appearance = self.appearance;
-                    egui::ComboBox::from_id_salt("builder-app-appearance")
-                        .selected_text(self.appearance.label())
-                        .width(92.0)
-                        .show_ui(ui, |ui| {
-                            for appearance in AppearancePreference::ALL {
-                                ui.selectable_value(
-                                    &mut self.appearance,
-                                    appearance,
-                                    appearance.label(),
-                                );
-                            }
-                        });
-                    appearance_changed = previous_appearance != self.appearance;
-                    ui.label("Görünüm");
-                    ui.separator();
-                    if ui.button("TurkuazLabs").clicked() {
-                        self.marketing_dialog = Some(MarketingDialog::About);
-                    }
-                    if ui.button("Pro özellikler").clicked() {
-                        self.marketing_dialog = Some(MarketingDialog::Pro);
-                    }
-                    ui.separator();
+            ui.add_space(GAP_XS);
+            ui.separator();
+            // Keep existing command handlers and wrap at narrow widths.
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(!commands_blocked, egui::Button::new("Başlangıç"))
+                    .clicked()
+                {
+                    self.workspace_open = false;
+                    self.dialog_open = false;
+                }
+                for (command, label) in [
+                    (ProjectCommand::Open, "Proje aç"),
+                    (ProjectCommand::Save, "Projeyi kaydet"),
+                    (ProjectCommand::SaveAs, "Farklı kaydet…"),
+                ] {
                     if ui
                         .add_enabled(
-                            !is_building && self.workspace_open,
-                            egui::Button::new("Projeyi kaydet"),
+                            command.allowed(commands_blocked, self.workspace_open),
+                            egui::Button::new(label),
                         )
+                        .on_hover_text(command.hint())
                         .clicked()
                     {
-                        save_requested = true;
+                        project_command = Some(command);
                     }
-                    if ui
-                        .add_enabled(
-                            !is_building && self.workspace_open,
-                            egui::Button::new("Farklı kaydet…"),
-                        )
-                        .clicked()
-                    {
-                        save_as_requested = true;
-                    }
-                    if ui
-                        .add_enabled(!is_building, egui::Button::new("Başlangıç"))
-                        .clicked()
-                    {
-                        self.workspace_open = false;
-                        self.dialog_open = false;
-                    }
-                    if ui
-                        .add_enabled(!is_building, egui::Button::new("Proje aç"))
-                        .clicked()
-                    {
-                        open_requested = true;
-                    }
-                });
+                }
+                ui.separator();
+                if ui.button("Pro özellikler").clicked() {
+                    self.marketing_dialog = Some(MarketingDialog::Pro);
+                }
+                if ui.button("TurkuazLabs").clicked() {
+                    self.marketing_dialog = Some(MarketingDialog::About);
+                }
             });
+            if self.workspace_open && compact_navigation {
+                self.draw_compact_navigation(ui, is_building);
+            }
         });
-
-        if appearance_changed {
-            context.set_theme(self.appearance.preference());
-            configure_studio_style(context);
-        }
 
         if self.workspace_open {
             let package_ready = prepared_package_is_current(&self.project);
-            let local_test_ready = package_ready
+            let local_test_ready = self.project.installer_kind == InstallerKind::Offline
+                && package_ready
                 && package_output_directory(&self.project).is_ok_and(|directory| {
                     regular_file_exists(&directory.join("standard/TurkuazSetup.exe"))
                 });
@@ -521,29 +558,29 @@ impl eframe::App for BuilderApp {
                 // separate rows so the long Turkish labels cannot collide
                 // when the Studio viewport is narrowed.
                 ui.horizontal_wrapped(|ui| {
-                    if let Some((succeeded, message)) = &self.status {
+                    if is_building {
+                        ui.spinner();
+                        ui.label("Paket ve kurulum dosyaları hazırlanıyor…");
+                    } else if self.source_check_receiver.is_some() {
+                        ui.spinner();
+                        ui.label("Yayın kaynağı doğrulanıyor…");
+                    } else if let Some((succeeded, message)) = &self.status {
                         ui.colored_label(
                             if *succeeded {
-                                egui::Color32::from_rgb(35, 135, 75)
+                                setup_appearance::success(ui)
                             } else {
-                                egui::Color32::from_rgb(180, 45, 45)
+                                setup_appearance::error(ui)
                             },
                             message
                                 .lines()
                                 .next()
                                 .unwrap_or("İşlem sonucu ana ekranda."),
                         );
-                    } else if is_building {
-                        ui.spinner();
-                        ui.label("Paket ve kurulum dosyaları hazırlanıyor…");
-                    } else if !package_ready {
-                        ui.label("Paket hazırlanmadı veya proje ayarları değişti.");
-                    } else if local_test_ready {
-                        ui.label("Standart Kurulum EXE'si hazır.");
                     } else {
-                        ui.label(format!(
-                            "{} projesi · Paket hazır; kurulum EXE dosyasını oluşturabilirsiniz.",
-                            self.project.installer_kind.label(),
+                        ui.label(studio_footer_output_hint(
+                            self.project.installer_kind,
+                            package_ready,
+                            local_test_ready,
                         ));
                     }
                 });
@@ -553,7 +590,7 @@ impl eframe::App for BuilderApp {
                         if self.project.installer_kind == InstallerKind::Web {
                             if ui
                                 .add_enabled(
-                                    !is_building && package_ready,
+                                    !self.background_task_active() && package_ready,
                                     egui::Button::new("2  Çevrimiçi yükleyici oluştur"),
                                 )
                                 .clicked()
@@ -562,19 +599,18 @@ impl eframe::App for BuilderApp {
                             }
                         } else if ui
                             .add_enabled(
-                                !is_building && !local_test_ready,
+                                !self.background_task_active() && !local_test_ready,
                                 egui::Button::new("2  Standart Kurulum EXE oluştur"),
                             )
                             .clicked()
                         {
-                            self.start_standard_build();
+                            self.start_standard_build(false);
                         }
 
                         let build_clicked = ui
                             .add_enabled(
-                                !is_building,
-                                egui::Button::new("1  Uygulama paketini hazırla")
-                                    .fill(egui::Color32::from_rgb(18, 121, 132)),
+                                !self.background_task_active(),
+                                primary_action(ui, "1  Uygulama paketini hazırla", 180.0),
                             )
                             .clicked();
                         if build_clicked {
@@ -584,86 +620,87 @@ impl eframe::App for BuilderApp {
                 });
             });
 
-            egui::SidePanel::left("setup-builder-menu")
-                .resizable(false)
-                .default_width(220.0)
-                .show(context, |ui| {
-                    ui.label(egui::RichText::new("Proje adımları").size(19.0).strong());
-                    ui.label(
-                        egui::RichText::new("Bölüm seçince çalışma alanı değişir.")
-                            .size(14.0)
-                            .weak(),
-                    );
-                    ui.add_space(12.0);
+            // The footer may have started a build during this very frame.
+            let is_building = self.build_receiver.is_some();
+            if !compact_navigation {
+                egui::SidePanel::left("setup-builder-menu")
+                    .resizable(false)
+                    .default_width(STUDIO_NAV_WIDTH)
+                    .show(context, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("studio-navigation-scroll")
+                            .show(ui, |ui| {
+                                ui.heading("Proje");
+                                ui.small("Bölümler");
+                                ui.add_space(GAP_SM);
 
-                    if navigation_item(ui, !self.dialog_open, "Genel bakış").clicked() {
-                        self.dialog_open = false;
-                        self.status = None;
-                    }
-                    ui.label(
-                        egui::RichText::new(self.project.installer_kind.label())
-                            .size(13.0)
-                            .strong()
-                            .color(studio_palette(ui.visuals().dark_mode).accent),
-                    );
+                                if navigation_item(ui, !self.dialog_open, "Genel bakış").clicked()
+                                {
+                                    self.dialog_open = false;
+                                    self.status = None;
+                                }
+                                ui.label(
+                                    egui::RichText::new(self.project.installer_kind.label())
+                                        .size(13.0)
+                                        .strong()
+                                        .color(studio_palette(ui).accent),
+                                );
 
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.label(
-                        egui::RichText::new("PROJE BÖLÜMLERİ")
-                            .size(12.0)
-                            .strong()
-                            .weak(),
-                    );
+                                ui.add_space(GAP_SM);
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new("PROJE BÖLÜMLERİ")
+                                        .size(12.0)
+                                        .strong()
+                                        .weak(),
+                                );
 
-                    let sections: [&str; 4] = [
-                        "01   Ürün bilgileri",
-                        "02   Uygulama dosyaları",
-                        "03   Kurulum tasarımı",
-                        match self.project.installer_kind {
-                            InstallerKind::Offline => "04   Çevrimdışı dağıtım",
-                            InstallerKind::Web => "04   Çevrimiçi yayın",
-                        },
-                    ];
-                    // Navigation shows input presence, never package validation.
-                    for (index, label) in sections.iter().enumerate() {
-                        if navigation_item(ui, self.dialog_open && self.active_step == index, label)
-                            .clicked()
-                            && !is_building
-                        {
-                            self.open_editor(index);
-                        }
-                        let (hint, filled) = studio_section_hint(&self.project, index);
-                        ui.colored_label(
-                            if filled {
-                                studio_palette(ui.visuals().dark_mode).accent
-                            } else {
-                                ui.visuals().weak_text_color()
-                            },
-                            egui::RichText::new(format!("      {hint}")).size(11.0),
-                        );
-                        ui.add_space(4.0);
-                    }
+                                let sections = studio_section_labels(self.project.installer_kind);
+                                // Navigation shows input presence, never package validation.
+                                for (index, label) in sections.iter().enumerate() {
+                                    if navigation_item(
+                                        ui,
+                                        self.dialog_open && self.active_step == index,
+                                        label,
+                                    )
+                                    .clicked()
+                                        && !is_building
+                                    {
+                                        self.open_editor(index);
+                                    }
+                                    let (hint, filled) = studio_section_hint(&self.project, index);
+                                    ui.colored_label(
+                                        if filled {
+                                            studio_palette(ui).accent
+                                        } else {
+                                            ui.visuals().weak_text_color()
+                                        },
+                                        egui::RichText::new(format!("      {hint}")).size(11.0),
+                                    );
+                                    ui.add_space(4.0);
+                                }
 
-                    ui.add_space(14.0);
-                    ui.separator();
-                    ui.label(
-                        egui::RichText::new(&self.project.product_name)
-                            .size(18.0)
-                            .strong(),
-                    );
-                    ui.label(
-                        egui::RichText::new(&self.project.package_id)
-                            .size(13.0)
-                            .monospace()
-                            .weak(),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!("v{}", self.project.version))
-                            .size(13.0)
-                            .weak(),
-                    );
-                });
+                                ui.add_space(GAP_SM);
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new(&self.project.product_name)
+                                        .size(18.0)
+                                        .strong(),
+                                );
+                                ui.label(
+                                    egui::RichText::new(&self.project.package_id)
+                                        .size(13.0)
+                                        .monospace()
+                                        .weak(),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!("v{}", self.project.version))
+                                        .size(13.0)
+                                        .weak(),
+                                );
+                            });
+                    });
+            }
 
             // BRK-STUDIO-DESIGN-LAYOUT-002: all editors use the same
             // full-height workspace. Keep the Windows wizard preview exclusive
@@ -721,16 +758,23 @@ impl eframe::App for BuilderApp {
                                     &mut self.preview_english,
                                     &mut self.preview_accepted,
                                     &mut self.show_designer_inspector,
+                                    &mut self.preview_theme,
                                 );
                             });
                     });
                 } else {
                     if self.show_project_inspector {
+                        let (default_width, maximum_width) = studio_inspector_widths(
+                            context.available_rect().width(),
+                            350.0,
+                            450.0,
+                            290.0,
+                        );
                         egui::SidePanel::right("setup-studio-section-inspector")
                             .resizable(true)
-                            .default_width(350.0)
+                            .default_width(default_width)
                             .min_width(290.0)
-                            .max_width(450.0)
+                            .max_width(maximum_width)
                             .show(context, |ui| {
                                 egui::ScrollArea::vertical()
                                     .id_salt("studio-section-inspector-scroll")
@@ -747,7 +791,11 @@ impl eframe::App for BuilderApp {
                 egui::SidePanel::right("setup-builder-preview")
                     .resizable(false)
                     .default_width(310.0)
-                    .show(context, |ui| self.draw_preview(ui));
+                    .show(context, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("studio-overview-preview-scroll")
+                            .show(ui, |ui| self.draw_preview(ui));
+                    });
 
                 egui::CentralPanel::default().show(context, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| self.draw_workspace(ui));
@@ -759,6 +807,17 @@ impl eframe::App for BuilderApp {
             });
         }
 
+        // Resolve shortcuts before showing dialogs so a key event cannot
+        // dismiss a modal and then execute a second project command.
+        if project_command.is_none() {
+            project_command = take_project_shortcut(
+                context,
+                self.project_commands_blocked(),
+                self.workspace_open,
+            );
+        }
+        let command_allowed = !self.project_commands_blocked();
+
         if self.pending_new_kind.is_some() {
             self.confirm_new_project(context);
         }
@@ -769,25 +828,61 @@ impl eframe::App for BuilderApp {
             self.show_marketing_dialog(context, dialog);
         }
 
-        if open_requested {
-            self.request_open_project();
-        }
-        if save_requested {
-            self.save_project();
-        }
-        if save_as_requested {
-            self.save_project_as();
+        if let Some(command) = project_command {
+            if command_allowed
+                && command.allowed(self.project_commands_blocked(), self.workspace_open)
+            {
+                match command {
+                    ProjectCommand::Open => self.request_open_project(),
+                    ProjectCommand::Save => self.save_project(),
+                    ProjectCommand::SaveAs => self.save_project_as(),
+                }
+            }
         }
         if web_build_requested {
             self.start_web_build();
         }
-        if is_building || self.source_check_receiver.is_some() {
+        if self.background_task_active() {
             context.request_repaint_after(Duration::from_millis(120));
         }
     }
 }
 
 impl BuilderApp {
+    /// @dev-id TI-STUDIO-COMPACT-NAV-001
+    /// @contract Compact navigation reuses the same section state and commands.
+    fn draw_compact_navigation(&mut self, ui: &mut egui::Ui, is_building: bool) {
+        let sections = studio_section_labels(self.project.installer_kind);
+        let current = self.dialog_open.then_some(self.active_step);
+        let mut selected = current;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Proje bölümü");
+            ui.add_enabled_ui(!is_building, |ui| {
+                egui::ComboBox::from_id_salt("studio-compact-navigation")
+                    .selected_text(
+                        current
+                            .and_then(|index| sections.get(index).copied())
+                            .unwrap_or("Genel bakış"),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut selected, None, "Genel bakış");
+                        for (index, label) in sections.into_iter().enumerate() {
+                            ui.selectable_value(&mut selected, Some(index), label);
+                        }
+                    });
+            });
+            ui.small(self.project.installer_kind.label());
+        });
+        if selected != current && !is_building {
+            if let Some(section) = selected {
+                self.open_editor(section);
+            } else {
+                self.dialog_open = false;
+                self.status = None;
+            }
+        }
+    }
+
     fn show_marketing_dialog(&mut self, context: &egui::Context, dialog: MarketingDialog) {
         let mut open = true;
         egui::Window::new(match dialog {
@@ -876,6 +971,9 @@ impl BuilderApp {
     }
 
     fn request_new_project(&mut self, kind: InstallerKind) {
+        if self.background_task_active() {
+            return;
+        }
         if self.has_project {
             self.pending_new_kind = Some(kind);
         } else {
@@ -914,8 +1012,8 @@ impl BuilderApp {
     }
 
     fn draw_welcome(&mut self, ui: &mut egui::Ui) {
-        let palette = studio_palette(ui.visuals().dark_mode);
-        ui.add_space(30.0);
+        let palette = studio_palette(ui);
+        ui.add_space(12.0);
         ui.colored_label(
             palette.accent,
             egui::RichText::new("TURKUAZ SETUP STUDIO / BAŞLANGIÇ")
@@ -930,7 +1028,7 @@ impl BuilderApp {
         ui.label(
             "Bir proje şablonu seçin. Ardından dört adımlı kurulum projesi sihirbazı açılacak.",
         );
-        ui.add_space(23.0);
+        ui.add_space(16.0);
         ui.heading("Yeni proje");
         ui.add_space(8.0);
         let mut selected = None;
@@ -953,7 +1051,7 @@ impl BuilderApp {
                     if ui
                         .add_sized(
                             [width, 44.0],
-                            egui::Button::new(format!("{} projesi oluştur", kind.label())),
+                            primary_action(ui, &format!("{} projesi oluştur", kind.label()), width),
                         )
                         .clicked()
                     {
@@ -989,7 +1087,7 @@ impl BuilderApp {
                 if *success {
                     palette.accent
                 } else {
-                    egui::Color32::from_rgb(185, 67, 58)
+                    setup_appearance::error(ui)
                 },
                 message,
             );
@@ -1000,20 +1098,22 @@ impl BuilderApp {
     }
 
     fn draw_workspace(&mut self, ui: &mut egui::Ui) {
-        let palette = studio_palette(ui.visuals().dark_mode);
+        let palette = studio_palette(ui);
         ui.add_space(6.0);
         ui.colored_label(
             palette.accent,
             egui::RichText::new("KURULUM PROJESİ").size(12.0).strong(),
         );
         ui.label(
-            egui::RichText::new("Uygulamanız için setup hazırlayın")
+            egui::RichText::new(&self.project.product_name)
                 .text_style(egui::TextStyle::Name("PageTitle".into()))
                 .strong(),
         );
         ui.label(format!(
-            "{} projesi · Dört adımda kurulum projenizi hazırlayın.",
-            self.project.installer_kind.label()
+            "{} · v{} · {}",
+            self.project.installer_kind.label(),
+            self.project.version,
+            self.project.channel
         ));
         ui.add_space(14.0);
         self.draw_output_status(ui);
@@ -1127,13 +1227,13 @@ impl BuilderApp {
         let is_building = self.build_receiver.is_some();
         let recent_status = self.status.clone();
         let mut folder_to_open = None;
+        let mut rebuild_requested = false;
 
         studio_card(ui, |ui| {
-            ui.label(
-                egui::RichText::new("Oluşturulan dosyalar")
-                    .size(20.0)
-                    .strong(),
-            );
+            ui.horizontal_wrapped(|ui| {
+                package_mark(ui);
+                ui.heading("Paket ve test merkezi");
+            });
             ui.label(
                 egui::RichText::new(
                     "Uygulama dosyalarınızın bulunduğu kaynak klasörü ile çıktı klasörü farklıdır.",
@@ -1154,58 +1254,60 @@ impl BuilderApp {
                     let package_present =
                         regular_file_exists(&package_directory.join("application.tzpkg"));
                     let package_ready = prepared_package_is_current(&self.project);
-                    let distribution_directory = package_directory.join("distribution");
-                    let web_ready = regular_file_exists(
-                        &package_directory.join("web").join("TurkuazWebSetup.exe"),
-                    );
-                    let setup_ready =
-                        regular_file_exists(&distribution_directory.join("TurkuazSetup.exe"));
-                    let local_test_ready =
-                        regular_file_exists(&package_directory.join("standard/TurkuazSetup.exe"));
-                    let installer_ready = match self.project.installer_kind {
-                        InstallerKind::Offline => setup_ready || local_test_ready,
-                        InstallerKind::Web => web_ready,
-                    };
-                    if installer_ready && package_ready {
-                        ui.label("Uygulama paketi hazır: application.tzpkg");
-                        if local_test_ready && self.project.installer_kind == InstallerKind::Offline
-                        {
-                            ui.label("Standart Kurulum hazır: standard/TurkuazSetup.exe");
-                            ui.small("İmzasız kurulum; güvenli güncelleme/rollback ve yayıncı doğrulaması içermez.");
-                        }
-                        if setup_ready && self.project.installer_kind == InstallerKind::Offline {
-                            ui.label("İmzalı dağıtım bulundu: distribution/TurkuazSetup.exe");
-                            ui.small(
-                                "Gerçek yayından önce Authenticode ve Windows kabulü gerekir.",
-                            );
-                        }
-                        if web_ready && self.project.installer_kind == InstallerKind::Web {
-                            ui.label("Çevrimiçi Kurulum bulundu: web/TurkuazWebSetup.exe");
-                            ui.small(
-                                "Gerçek yayından önce Authenticode ve Windows kabulü gerekir.",
-                            );
-                        }
-                    } else if package_ready {
-                        ui.label("Uygulama paketi hazır: application.tzpkg");
-                        ui.label(match self.project.installer_kind {
-                            InstallerKind::Offline => "Standart EXE henüz yok. 2 Standart Kurulum oluştur ile oluşturabilirsiniz.",
-                            InstallerKind::Web => "Çevrimiçi EXE henüz yok. 04. adımda yayın ayarlarını tamamlayın.",
-                        });
-                    } else if is_building {
+                    let package_state =
+                        StudioPackageState::from_presence(package_present, package_ready);
+                    if is_building {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label("Paket/kurulum çıktısı hazırlanıyor…");
                         });
-                    } else if package_present {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(170, 92, 22),
-                            "Mevcut paket farklı proje ayarlarına ait veya proje kaydı okunamıyor.",
+                    }
+                    ui.separator();
+                    ui.strong("1 · Uygulama paketi");
+                    ui.label("application.tzpkg");
+                    ui.colored_label(
+                        match package_state {
+                            StudioPackageState::Matched => setup_appearance::success(ui),
+                            StudioPackageState::Stale => setup_appearance::warning(ui),
+                            StudioPackageState::Missing => ui.visuals().weak_text_color(),
+                        },
+                        package_state.label(),
+                    );
+                    if package_state == StudioPackageState::Stale {
+                        ui.small(
+                            "Proje kaydı farklı veya okunamıyor; önce güncel paket oluşturun.",
                         );
-                        ui.label("2 Standart Kurulum EXE oluştur: eski çıktıyı güvenli yedekleyip güncel paketle EXE üretir.");
-                        ui.small("Eski paket tanınmıyorsa güvenlik nedeniyle korunur; farklı çıktı klasörü veya yeni sürüm seçin.");
-                    } else {
-                        ui.label("Bu konumda henüz bir uygulama paketi bulunamadı.");
-                        ui.label("Alttaki 1. düğme ile uygulama paketini oluşturun.");
+                    }
+                    ui.add_space(GAP_SM);
+                    ui.separator();
+                    ui.strong("2 · Kurulum çıktıları");
+                    match self.project.installer_kind {
+                        InstallerKind::Offline => {
+                            studio_output_file(ui, package_directory, "standard/TurkuazSetup.exe");
+                            ui.small("İmzasız standart kurulum; yayıncı doğrulaması içermez.");
+                            studio_output_file(
+                                ui,
+                                package_directory,
+                                "distribution/TurkuazSetup.exe",
+                            );
+                        }
+                        InstallerKind::Web => {
+                            studio_output_file(ui, package_directory, "web/TurkuazWebSetup.exe");
+                        }
+                    }
+                    ui.add_space(GAP_SM);
+                    ui.separator();
+                    ui.strong("3 · Yayın ve kurulum kabulü");
+                    ui.small(
+                        "Dosya varlığı imza, içerik bütünlüğü veya kurulum testi kanıtı değildir.",
+                    );
+                    ui.colored_label(
+                        setup_appearance::warning(ui),
+                        "Bu ekranda Authenticode ve gerçek Windows kurulumu doğrulanmadı.",
+                    );
+                    ui.small("Denemeden önce çıktı dosyasını izole Windows ortamında doğrulayın.");
+                    if package_state == StudioPackageState::Stale {
+                        ui.small("Tanınmayan eski çıktı korunur; gerekirse yeni sürüm veya farklı çıktı klasörü seçin.");
                     }
 
                     ui.add_space(8.0);
@@ -1216,38 +1318,54 @@ impl BuilderApp {
                             .ok()
                             .filter(|path| regular_directory_exists(path))
                     };
-                    if ui
-                        .add_enabled(
-                            open_directory.is_some() && !is_building,
-                            egui::Button::new("Çıktı klasörünü aç"),
-                        )
-                        .clicked()
-                    {
-                        folder_to_open = open_directory;
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(
+                                open_directory.is_some() && !is_building,
+                                egui::Button::new("Çıktı klasörünü aç"),
+                            )
+                            .clicked()
+                        {
+                            folder_to_open = open_directory;
+                        }
+                        if self.project.installer_kind == InstallerKind::Offline
+                            && regular_directory_exists(package_directory)
+                            && ui.add_enabled(!self.background_task_active(), egui::Button::new("Yeniden oluştur"))
+                                .on_hover_text("Kaynak dosyalarını yeniden paketler ve kurulum EXE'sini oluşturur. Önceki çıktı silinmez, yedeklenir.")
+                                .clicked()
+                        {
+                            rebuild_requested = true;
+                        }
+                    });
                 }
                 Err(error) => {
-                    ui.colored_label(egui::Color32::from_rgb(180, 45, 45), error);
-                    if ui.button("Çıktı konumunu düzenle").clicked() {
+                    ui.colored_label(setup_appearance::error(ui), error);
+                    if ui
+                        .add_enabled(!is_building, egui::Button::new("Çıktı konumunu düzenle"))
+                        .clicked()
+                    {
                         self.open_editor(3);
                     }
                 }
             }
 
-            if let Some((succeeded, message)) = recent_status {
+            if let Some((succeeded, message)) = recent_status.filter(|_| !is_building) {
                 ui.add_space(10.0);
                 ui.separator();
                 ui.colored_label(
                     if succeeded {
-                        studio_palette(ui.visuals().dark_mode).accent
+                        setup_appearance::success(ui)
                     } else {
-                        egui::Color32::from_rgb(180, 45, 45)
+                        setup_appearance::error(ui)
                     },
                     message,
                 );
             }
         });
 
+        if rebuild_requested {
+            self.start_standard_build(true);
+        }
         if let Some(path) = folder_to_open {
             if let Err(error) = open_output_directory(&path) {
                 self.status = Some((false, error));
@@ -1265,34 +1383,30 @@ impl BuilderApp {
     ) {
         let mut edit = false;
         studio_card(ui, |ui| {
-            ui.horizontal(|ui| {
-                let palette = studio_palette(ui.visuals().dark_mode);
+            ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
-                    palette.accent,
-                    egui::RichText::new(format!("{:02}", index + 1))
-                        .size(22.0)
-                        .strong(),
+                    setup_appearance::primary_text(ui),
+                    egui::RichText::new(format!("{:02}", index + 1)).strong(),
                 );
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(title).size(18.0).strong());
-                    ui.label(egui::RichText::new(description).size(13.0).weak());
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    edit = ui.button("Düzenle").clicked();
-                });
+                ui.strong(title);
             });
+            ui.small(description);
             ui.add_space(6.0);
             let (hint, filled) = studio_section_hint(&self.project, index);
             ui.colored_label(
                 if filled {
-                    studio_palette(ui.visuals().dark_mode).accent
+                    studio_palette(ui).accent
                 } else {
                     ui.visuals().weak_text_color()
                 },
                 egui::RichText::new(hint).size(12.0).strong(),
             );
-            ui.add_space(5.0);
-            ui.label(egui::RichText::new(summary).size(14.0));
+            ui.add_space(GAP_XS);
+            ui.add(egui::Label::new(summary).wrap());
+            ui.add_space(GAP_SM);
+            edit = ui
+                .add_enabled(self.build_receiver.is_none(), egui::Button::new("Düzenle"))
+                .clicked();
         });
         if edit {
             self.open_editor(index);
@@ -1318,7 +1432,7 @@ impl BuilderApp {
                 "Paket çıktısını ve güvenli dağıtım seçeneklerini yapılandırın.",
             ),
         };
-        let palette = studio_palette(ui.visuals().dark_mode);
+        let palette = studio_palette(ui);
         ui.add_space(12.0);
         ui.colored_label(
             palette.accent,
@@ -1347,7 +1461,7 @@ impl BuilderApp {
             if filled {
                 palette.accent
             } else {
-                egui::Color32::from_rgb(235, 168, 89)
+                setup_appearance::warning(ui)
             },
             egui::RichText::new(format!("● {hint} · Doğrulama sonucu değildir")).size(12.0),
         );
@@ -1368,7 +1482,7 @@ impl BuilderApp {
             ui.add(
                 egui::ProgressBar::new((self.active_step + 1) as f32 / 4.0)
                     .desired_height(7.0)
-                    .fill(palette.accent),
+                    .fill(setup_appearance::primary(ui)),
             );
             ui.label(
                 egui::RichText::new(
@@ -1385,7 +1499,7 @@ impl BuilderApp {
         self.draw_active_step(ui, is_building);
         if let Some((false, message)) = &self.status {
             ui.add_space(12.0);
-            ui.colored_label(egui::Color32::from_rgb(240, 124, 109), message);
+            ui.colored_label(setup_appearance::error(ui), message);
         }
         ui.add_space(18.0);
 
@@ -1394,44 +1508,39 @@ impl BuilderApp {
         let mut close_requested = false;
         let mut build_setup_requested = false;
         studio_card(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("← Genel bakış").clicked() {
                     close_requested = true;
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.active_step < 3 {
-                        if ui
-                            .add_enabled(
-                                !is_building,
-                                egui::Button::new("Sonraki bölüm →").fill(palette.accent),
-                            )
-                            .clicked()
-                        {
-                            next_requested = true;
-                        }
-                    } else if self.project.installer_kind == InstallerKind::Offline {
-                        if ui
-                            .add_enabled(
-                                !is_building,
-                                egui::Button::new("Kurulum EXE'sini oluştur").fill(palette.accent),
-                            )
-                            .clicked()
-                        {
-                            build_setup_requested = true;
-                        }
-                    } else if ui.button("Tamam").clicked() {
-                        close_requested = true;
+                if self.active_step > 0 && ui.button("← Önceki bölüm").clicked() {
+                    previous_requested = true;
+                }
+                if self.active_step < 3 {
+                    if ui
+                        .add_enabled(!is_building, primary_action(ui, "Sonraki bölüm →", 140.0))
+                        .clicked()
+                    {
+                        next_requested = true;
                     }
-                    if self.active_step > 0 && ui.button("← Önceki bölüm").clicked() {
-                        previous_requested = true;
+                } else if self.project.installer_kind == InstallerKind::Offline {
+                    if ui
+                        .add_enabled(
+                            !self.background_task_active(),
+                            primary_action(ui, "Kurulum EXE'sini oluştur", 180.0),
+                        )
+                        .clicked()
+                    {
+                        build_setup_requested = true;
                     }
-                });
+                } else if ui.button("Tamam").clicked() {
+                    close_requested = true;
+                }
             });
         });
         ui.add_space(12.0);
 
         if build_setup_requested {
-            self.start_standard_build();
+            self.start_standard_build(false);
         } else if close_requested {
             self.dialog_open = false;
         } else if previous_requested {
@@ -1445,7 +1554,7 @@ impl BuilderApp {
     /// @purpose Give identity, files and distribution sections a contextual
     /// side panel and a safe setup preview, without filesystem side effects.
     fn draw_section_inspector(&mut self, ui: &mut egui::Ui) {
-        let palette = studio_palette(ui.visuals().dark_mode);
+        let palette = studio_palette(ui);
         ui.add_space(12.0);
         ui.label(egui::RichText::new("Proje paneli").size(22.0).strong());
         ui.label(
@@ -1481,7 +1590,7 @@ impl BuilderApp {
                     ui.strong("Kaynak dosyaları");
                     if self.project.source_directory.trim().is_empty() {
                         ui.colored_label(
-                            egui::Color32::from_rgb(240, 179, 95),
+                            setup_appearance::warning(ui),
                             "Henüz kaynak klasörü seçilmedi.",
                         );
                     } else {
@@ -1565,8 +1674,8 @@ impl BuilderApp {
             ui.add_space(8.0);
             if ui
                 .add_sized(
-                    [ui.available_width(), 40.0],
-                    egui::Button::new("03  Kurulum tasarımını aç").fill(palette.accent),
+                    [ui.available_width(), ACTION_HEIGHT],
+                    primary_action(ui, "03  Kurulum tasarımını aç", 180.0),
                 )
                 .clicked()
             {
@@ -1583,6 +1692,9 @@ impl BuilderApp {
     }
 
     fn open_editor(&mut self, step: usize) {
+        if self.build_receiver.is_some() {
+            return;
+        }
         self.active_step = step.min(3);
         self.dialog_open = true;
         if self.active_step == 2 {
@@ -1641,25 +1753,12 @@ impl BuilderApp {
                     );
                     ui.add_space(10.0);
                     field_label(ui, "Başlangıç dosyası");
-                    let mut exe_requested = false;
-                    ui.horizontal(|ui| {
-                        let button_width = 112.0;
-                        let width =
-                            (ui.available_width() - button_width - ui.spacing().item_spacing.x)
-                                .max(160.0);
-                        ui.add_sized(
-                            [width, 40.0],
-                            egui::TextEdit::singleline(&mut self.project.entry_point)
-                                .desired_width(width),
-                        );
-                        exe_requested = ui
-                            .add_enabled_ui(!is_building, |ui| {
-                                ui.add_sized([button_width, 40.0], egui::Button::new("EXE seç…"))
-                                    .clicked()
-                            })
-                            .inner;
-                    });
-                    if exe_requested {
+                    if path_picker_row_with_action(
+                        ui,
+                        &mut self.project.entry_point,
+                        "EXE seç…",
+                        !is_building,
+                    ) {
                         self.pick_entry_point();
                     }
                 });
@@ -1701,7 +1800,7 @@ impl BuilderApp {
                                     "Uygulama dosyalarımın Cloudmersive'a gönderilmesini kabul ediyorum",
                                 );
                                 ui.colored_label(
-                                    egui::Color32::from_rgb(170, 92, 22),
+                                    setup_appearance::warning(ui),
                                     "Gizli, lisanslı veya üçüncü tarafa gönderilemeyecek dosyalar için bulut taramasını seçmeyin.",
                                 );
                             }
@@ -1844,13 +1943,11 @@ impl BuilderApp {
                     field_label(ui, "Vurgu rengi");
                     let fallback = default_theme_accent(&self.project);
                     let mut rgb = parse_rgb_hex(&self.project.accent_color).unwrap_or(fallback);
-                    ui.horizontal(|ui| {
-                        let picker_width = 112.0;
+                    ui.horizontal_wrapped(|ui| {
                         let field_width =
-                            (ui.available_width() - picker_width - ui.spacing().item_spacing.x)
-                                .max(160.0);
+                            path_picker_width(ui.available_width(), ui.spacing().item_spacing.x);
                         ui.add_sized(
-                            [field_width, 40.0],
+                            [field_width, ACTION_HEIGHT],
                             egui::TextEdit::singleline(&mut self.project.accent_color)
                                 .hint_text("#127984")
                                 .desired_width(field_width),
@@ -1954,7 +2051,7 @@ impl BuilderApp {
                                 ui.small("Dağıtım klasöründeki manifest-trust.yaml güven dosyasını kurulum EXE dosyalarının yanında tutun.");
                                 signed_requested = ui
                                     .add_enabled(
-                                        !is_building && prepared_package_is_current(&self.project),
+                                        !self.background_task_active() && prepared_package_is_current(&self.project),
                                         egui::Button::new("İmzalı dağıtım oluştur"),
                                     )
                                     .clicked();
@@ -2075,16 +2172,16 @@ impl BuilderApp {
                             && self.source_check_result.is_none()
                         {
                             if let Some((false, message)) = &self.status {
-                                ui.colored_label(egui::Color32::from_rgb(180, 45, 45), message);
+                                ui.colored_label(setup_appearance::error(ui), message);
                             }
                         }
                         if let Some((checked, succeeded, message)) = &self.source_check_result {
                             if source_check_request(&self.project).ok().as_ref() == Some(checked) {
                                 ui.colored_label(
                                     if *succeeded {
-                                        egui::Color32::from_rgb(35, 135, 75)
+                                        setup_appearance::success(ui)
                                     } else {
-                                        egui::Color32::from_rgb(180, 45, 45)
+                                        setup_appearance::error(ui)
                                     },
                                     message,
                                 );
@@ -2100,7 +2197,7 @@ impl BuilderApp {
 
                 studio_card(ui, |ui| {
                     ui.colored_label(
-                        egui::Color32::from_rgb(170, 92, 22),
+                        setup_appearance::warning(ui),
                         egui::RichText::new("Güvenli dağıtım için dijital imza gerekir").strong(),
                     );
                     ui.label(match self.project.installer_kind {
@@ -2138,28 +2235,27 @@ impl BuilderApp {
                 .weak(),
         );
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("Önizleme:").size(13.0));
-            ui.selectable_value(&mut self.preview_dark, false, "Açık");
-            ui.selectable_value(&mut self.preview_dark, true, "Koyu");
+            self.preview_theme.choose(ui);
         });
         ui.add_space(10.0);
 
         match self.theme_config() {
             Ok(theme) => {
-                let palette = theme.palette(self.preview_dark);
-                let background = color(palette.background);
-                let surface = color(palette.surface);
-                let text = color(palette.text);
-                let accent = color(palette.accent);
+                let visuals = self.preview_theme.visuals(ui, Some(&theme));
+                let background = visuals.panel_fill;
+                let surface = visuals.window_fill;
+                let text = visuals.text_color();
                 egui::Frame::group(ui.style())
                     .inner_margin(egui::Margin::symmetric(16, 14))
                     .fill(background)
-                    .stroke(egui::Stroke::new(1.0, accent))
+                    .stroke(egui::Stroke::new(1.0, visuals.window_stroke.color))
                     .show(ui, |ui| {
+                        *ui.visuals_mut() = visuals;
                         ui.set_min_width(240.0);
                         ui.colored_label(
-                            accent,
+                            setup_appearance::primary_text(ui),
                             egui::RichText::new("TURKUAZ SETUP").size(12.0).strong(),
                         );
                         ui.add_space(10.0);
@@ -2228,7 +2324,7 @@ impl BuilderApp {
                                     }
                                     if !page.enabled {
                                         ui.colored_label(
-                                            egui::Color32::from_rgb(175, 105, 30),
+                                            setup_appearance::warning(ui),
                                             "Bu sayfa kurulumda gizlenecek.",
                                         );
                                     }
@@ -2237,8 +2333,8 @@ impl BuilderApp {
                                 let button_width = ui.available_width();
                                 ui.add_enabled_ui(false, |ui| {
                                     ui.add_sized(
-                                        [button_width, 40.0],
-                                        egui::Button::new("Kuruluma devam et").fill(accent),
+                                        [button_width, ACTION_HEIGHT],
+                                        primary_action(ui, "Kuruluma devam et", button_width),
                                     );
                                 });
                             });
@@ -2253,7 +2349,7 @@ impl BuilderApp {
                 );
             }
             Err(error) => {
-                ui.colored_label(egui::Color32::from_rgb(180, 45, 45), "Tema ayarı geçersiz.");
+                ui.colored_label(setup_appearance::error(ui), "Tema ayarı geçersiz.");
                 ui.small(error);
             }
         }
@@ -2300,6 +2396,9 @@ impl BuilderApp {
     // BRK-STUDIO-PROJECT-OPEN-001: Never replace an active project silently.
     // Canceling the file picker retains every current setting.
     fn request_open_project(&mut self) {
+        if self.background_task_active() {
+            return;
+        }
         if self.has_project {
             self.pending_open_requested = true;
         } else {
@@ -2414,6 +2513,9 @@ impl BuilderApp {
     }
 
     fn start_build(&mut self) {
+        if self.background_task_active() {
+            return;
+        }
         for step in 0..4 {
             if let Err(error) = validate_project_step(&self.project, step) {
                 self.active_step = step;
@@ -2434,10 +2536,7 @@ impl BuilderApp {
     }
 
     fn start_source_check(&mut self) {
-        if self.project.installer_kind != InstallerKind::Web
-            || self.source_check_receiver.is_some()
-            || self.build_receiver.is_some()
-        {
+        if self.project.installer_kind != InstallerKind::Web || self.background_task_active() {
             return;
         }
         let request = match source_check_request(&self.project) {
@@ -2495,6 +2594,9 @@ impl BuilderApp {
     }
 
     fn start_web_build(&mut self) {
+        if self.background_task_active() {
+            return;
+        }
         if self.project.installer_kind != InstallerKind::Web {
             self.status = Some((
                 false,
@@ -2530,7 +2632,10 @@ impl BuilderApp {
     }
 
     // BRK-STUDIO-STANDARD-001: Native unsigned setup never bypasses signed releases.
-    fn start_standard_build(&mut self) {
+    fn start_standard_build(&mut self, refresh_source: bool) {
+        if self.background_task_active() {
+            return;
+        }
         if self.project.installer_kind != InstallerKind::Offline {
             self.status = Some((
                 false,
@@ -2551,11 +2656,19 @@ impl BuilderApp {
         self.dialog_open = false;
         self.status = None;
         thread::spawn(move || {
-            let _ = sender.send(build_native_standard_setup(project));
+            let result = if refresh_source {
+                prepare_project(project, true, ProjectBuildOutput::StandardSetup)
+            } else {
+                build_native_standard_setup(project)
+            };
+            let _ = sender.send(result);
         });
     }
 
     fn start_distribution(&mut self) {
+        if self.background_task_active() {
+            return;
+        }
         if self.project.installer_kind != InstallerKind::Offline {
             self.status = Some((
                 false,
@@ -2673,6 +2786,82 @@ fn ensure_prepared_package_is_current(project: &SavedProject) -> Result<PathBuf,
         return Err("Paket, güncel proje ayarlarıyla eşleşmiyor. Yeni sürümle uygulama paketini yeniden hazırlayın.".to_owned());
     }
     Ok(directory)
+}
+
+/// @dev-id TI-STUDIO-OUTPUT-STATE-001
+/// @contract Matching project metadata is not a cryptographic verification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StudioPackageState {
+    Missing,
+    Stale,
+    Matched,
+}
+
+impl StudioPackageState {
+    fn from_presence(present: bool, matched: bool) -> Self {
+        match (present, matched) {
+            (false, _) => Self::Missing,
+            (true, false) => Self::Stale,
+            (true, true) => Self::Matched,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Missing => "Paket dosyası bulunamadı",
+            Self::Stale => "Proje kaydı eşleşmiyor",
+            Self::Matched => "Paket dosyası mevcut; proje kaydı eşleşiyor",
+        }
+    }
+}
+
+/// @dev-id TI-STUDIO-FOOTER-STATE-001
+/// @contract Existing output is not evidence of signature or installation acceptance.
+fn studio_package_next_action(kind: InstallerKind) -> &'static str {
+    match kind {
+        InstallerKind::Offline => {
+            "2 Standart Kurulum EXE oluştur seçeneğini kullanın. Güvenilir yayın için 04 İmzalı dağıtım (gelişmiş) bölümündeki imza ve yayıncı güven dosyaları gereklidir."
+        }
+        InstallerKind::Web => {
+            "04 Çevrimiçi yayın bölümünde imzalı yayın kaynağını ve yayıncı güven dosyasını yapılandırın; ardından 2 Çevrimiçi yükleyici oluştur seçeneğini kullanın."
+        }
+    }
+}
+
+fn studio_footer_output_hint(
+    kind: InstallerKind,
+    package_matches: bool,
+    standard_present: bool,
+) -> &'static str {
+    if !package_matches {
+        return "Paket hazırlanmadı veya proje ayarları değişti.";
+    }
+    match kind {
+        InstallerKind::Offline if standard_present => {
+            "Standart Kurulum EXE dosyası mevcut; kurulum testi doğrulanmadı."
+        }
+        InstallerKind::Offline => "Paket kaydı eşleşiyor; Standart Kurulum oluşturabilirsiniz.",
+        InstallerKind::Web => "Paket kaydı eşleşiyor; Çevrimiçi Kurulum oluşturabilirsiniz.",
+    }
+}
+
+fn studio_output_file(ui: &mut egui::Ui, directory: &Path, relative: &str) {
+    let present = regular_file_exists(&directory.join(relative));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(relative);
+        ui.colored_label(
+            if present {
+                ui.visuals().text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            },
+            if present {
+                "Dosya mevcut"
+            } else {
+                "Dosya bulunamadı"
+            },
+        );
+    });
 }
 
 fn prepared_package_is_current(project: &SavedProject) -> bool {
@@ -2820,7 +3009,7 @@ fn draw_wizard_pages_editor(
     }
     if let Err(error) = config.validate() {
         ui.add_space(10.0);
-        ui.colored_label(egui::Color32::from_rgb(180, 75, 30), error);
+        ui.colored_label(setup_appearance::error(ui), error);
     }
 }
 
@@ -2891,17 +3080,17 @@ fn studio_section_hint(project: &SavedProject, index: usize) -> (&'static str, b
 fn navigation_item(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
     let width = ui.available_width();
     ui.add_sized(
-        [width, 44.0],
+        [width, ACTION_HEIGHT],
         egui::Button::selectable(selected, egui::RichText::new(label).size(15.0).strong())
             .frame_when_inactive(selected),
     )
 }
 
 fn studio_card(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
-    let palette = studio_palette(ui.visuals().dark_mode);
+    let palette = studio_palette(ui);
     egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(18, 16))
-        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::same(12))
+        .corner_radius(egui::CornerRadius::same(8))
         .fill(palette.surface)
         .stroke(egui::Stroke::new(1.0, palette.border))
         .show(ui, contents);
@@ -2909,37 +3098,72 @@ fn studio_card(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
 
 fn field_label(ui: &mut egui::Ui, label: &str) {
     ui.label(egui::RichText::new(label).size(14.0).strong());
-    ui.add_space(5.0);
+    ui.add_space(GAP_XS);
 }
 
 fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
     field_label(ui, label);
     let width = ui.available_width();
     ui.add_sized(
-        [width, 40.0],
+        [width, ACTION_HEIGHT],
         egui::TextEdit::singleline(value).desired_width(width),
     );
     ui.add_space(12.0);
 }
 
-fn folder_row(ui: &mut egui::Ui, label: &str, value: &mut String, picker_title: &str) {
-    field_label(ui, label);
-    ui.horizontal(|ui| {
-        let button_width = 112.0;
-        let width = (ui.available_width() - button_width - ui.spacing().item_spacing.x).max(160.0);
+const STUDIO_PATH_BUTTON_WIDTH: f32 = 112.0;
+const STUDIO_PATH_MIN_INPUT_WIDTH: f32 = 160.0;
+
+/// Keep the picker within the available form width at narrow DPI layouts.
+fn path_picker_width(available: f32, spacing: f32) -> f32 {
+    let inline = available - STUDIO_PATH_BUTTON_WIDTH - spacing;
+    if inline >= STUDIO_PATH_MIN_INPUT_WIDTH {
+        inline
+    } else {
+        available.max(1.0)
+    }
+}
+
+fn path_picker_row(ui: &mut egui::Ui, value: &mut String) -> bool {
+    path_picker_row_with_action(ui, value, "Gözat…", true)
+}
+
+fn path_picker_row_with_action(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    action: &str,
+    enabled: bool,
+) -> bool {
+    let available = ui.available_width().max(1.0);
+    let width = path_picker_width(available, ui.spacing().item_spacing.x);
+    let button_width = available.min(STUDIO_PATH_BUTTON_WIDTH);
+    // Use an explicit stacked layout instead of relying on text wrapping
+    // to move the browse button below a full-width text field.
+    let controls = |ui: &mut egui::Ui| {
         ui.add_sized(
-            [width, 40.0],
+            [width, ACTION_HEIGHT],
             egui::TextEdit::singleline(value).desired_width(width),
         );
-        if ui
-            .add_sized([button_width, 40.0], egui::Button::new("Gözat…"))
-            .clicked()
-        {
-            if let Some(path) = FileDialog::new().set_title(picker_title).pick_folder() {
-                *value = path.to_string_lossy().into_owned();
-            }
+        ui.add_enabled(
+            enabled,
+            egui::Button::new(action).min_size(egui::vec2(button_width, ACTION_HEIGHT)),
+        )
+        .clicked()
+    };
+    if width < available {
+        ui.horizontal(controls).inner
+    } else {
+        ui.vertical(controls).inner
+    }
+}
+
+fn folder_row(ui: &mut egui::Ui, label: &str, value: &mut String, picker_title: &str) {
+    field_label(ui, label);
+    if path_picker_row(ui, value) {
+        if let Some(path) = FileDialog::new().set_title(picker_title).pick_folder() {
+            *value = path.to_string_lossy().into_owned();
         }
-    });
+    }
     ui.add_space(12.0);
 }
 
@@ -2952,29 +3176,18 @@ fn file_row(
     extensions: &[&str],
 ) {
     field_label(ui, label);
-    ui.horizontal(|ui| {
-        let button_width = 112.0;
-        let width = (ui.available_width() - button_width - ui.spacing().item_spacing.x).max(160.0);
-        ui.add_sized(
-            [width, 40.0],
-            egui::TextEdit::singleline(value).desired_width(width),
-        );
-        if ui
-            .add_sized([button_width, 40.0], egui::Button::new("Gözat…"))
-            .clicked()
-        {
-            let picker = FileDialog::new().set_title(picker_title);
-            // Executables on Linux/macOS usually have no .exe extension.
-            let picker = if extensions.is_empty() {
-                picker
-            } else {
-                picker.add_filter(filter_name, extensions)
-            };
-            if let Some(path) = picker.pick_file() {
-                *value = path.to_string_lossy().into_owned();
-            }
+    if path_picker_row(ui, value) {
+        let picker = FileDialog::new().set_title(picker_title);
+        // Executables on Linux/macOS usually have no .exe extension.
+        let picker = if extensions.is_empty() {
+            picker
+        } else {
+            picker.add_filter(filter_name, extensions)
+        };
+        if let Some(path) = picker.pick_file() {
+            *value = path.to_string_lossy().into_owned();
         }
-    });
+    }
     ui.add_space(12.0);
 }
 
@@ -3104,7 +3317,9 @@ fn is_windows_reparse_point(_metadata: &fs::Metadata) -> bool {
 // keeping manually entered values backward-compatible with saved .tzproj files.
 fn parse_rgb_hex(value: &str) -> Option<[u8; 3]> {
     let hex = value.trim().strip_prefix('#')?;
-    if hex.len() != 6 {
+    // Validate ASCII before byte slicing: a six-byte UTF-8 input may
+    // otherwise split a multibyte character and panic during rendering.
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -3658,7 +3873,7 @@ fn build_native_standard_setup(project: SavedProject) -> Result<String, String> 
     // BRK-STUDIO-REBUILD-001: One-click EXE generation must never skip
     // selected antivirus scanning when the project or its inputs changed.
     if ensure_prepared_package_is_current(&project).is_err() {
-        prepare_project(project.clone(), true)?;
+        prepare_project(project.clone(), true, ProjectBuildOutput::Package)?;
     }
     let root = ensure_prepared_package_is_current(&project)?;
     let directory = root.join("standard");
@@ -3691,13 +3906,38 @@ fn build_native_standard_setup(project: SavedProject) -> Result<String, String> 
 }
 
 fn build_project(project: SavedProject) -> Result<String, String> {
-    prepare_project(project, false)
+    prepare_project(project, false, ProjectBuildOutput::Package)
 }
 
 /// BRK-STUDIO-REBUILD-002: Prepare a new package and only then, if requested,
 /// preserve the previous recognized output as a timestamped backup. Never delete
 /// or silently overwrite an unknown user directory.
-fn prepare_project(project: SavedProject, backup_stale_output: bool) -> Result<String, String> {
+fn prepare_project(
+    project: SavedProject,
+    backup_stale_output: bool,
+    output: ProjectBuildOutput,
+) -> Result<String, String> {
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("Setup Builder executable path could not be read: {error}"))?;
+    prepare_project_with_builder(project, backup_stale_output, output, &executable)
+}
+
+/// @dev-id TI-STUDIO-REBUILD-001
+/// @purpose Build fresh source bytes and the requested EXE before publishing.
+/// @reason Reusing a matching project record misses changes within source files.
+/// @contract Recognized old output is backed up only after the entire build and
+/// selected AV scan succeed. Unknown output and failed builds remain untouched.
+fn prepare_project_with_builder(
+    project: SavedProject,
+    backup_stale_output: bool,
+    output: ProjectBuildOutput,
+    executable: &Path,
+) -> Result<String, String> {
+    if output == ProjectBuildOutput::StandardSetup
+        && project.installer_kind != InstallerKind::Offline
+    {
+        return Err("Standart Kurulum yalnızca Tam Kurulum içindir.".to_owned());
+    }
     for step in 0..4 {
         validate_project_step(&project, step)?;
     }
@@ -3706,8 +3946,6 @@ fn prepare_project(project: SavedProject, backup_stale_output: bool) -> Result<S
     let version = SemanticVersion::parse(&project.version).map_err(|error| error.to_string())?;
     let source_directory = resolve_path(&project.source_directory)?;
     let output_parent = resolve_path(&project.output_directory)?;
-    let executable = std::env::current_exe()
-        .map_err(|error| format!("Setup Builder executable path could not be read: {error}"))?;
     validate_or_create_output_parent(&output_parent, true)?;
 
     let final_directory = output_parent.join(format!("{package_id}-{version}"));
@@ -3715,11 +3953,14 @@ fn prepare_project(project: SavedProject, backup_stale_output: bool) -> Result<S
         Ok(metadata) => {
             if !backup_stale_output {
                 return Err(format!(
-                    "Çıktı klasörü zaten var: {}. İsterseniz 2 Standart Kurulum EXE oluştur ile eski paketi güvenli yedekleyin.",
+                    "Çıktı klasörü zaten var: {}. Tam Kurulum için Çıktı klasörünü aç yanındaki Yeniden oluştur düğmesini kullanın; eski çıktı yedeklenir.",
                     final_directory.display()
                 ));
             }
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            if metadata.file_type().is_symlink()
+                || is_windows_reparse_point(&metadata)
+                || !metadata.is_dir()
+            {
                 return Err(
                     "Eski çıktı klasörü gerçek bir dizin değil; üzerine yazılmadı.".to_owned(),
                 );
@@ -3756,10 +3997,25 @@ fn prepare_project(project: SavedProject, backup_stale_output: bool) -> Result<S
         &package_id,
         &version,
         &source_directory,
-        &executable,
+        executable,
         &staging_directory,
         &final_directory.join("application.tzpkg"),
-    );
+    )
+    .and_then(|()| {
+        if output == ProjectBuildOutput::StandardSetup {
+            let standard = staging_directory.join("standard");
+            fs::create_dir(&standard)
+                .map_err(|error| format!("Standart Kurulum klasörü oluşturulamadı: {error}"))?;
+            create_unsigned_local_setup_with_wizard(
+                executable,
+                staging_directory.join("application.tzpkg"),
+                standard.join("TurkuazSetup.exe"),
+                &project.wizard,
+            )
+            .map_err(|error| format!("Standart Kurulum EXE oluşturulamadı: {error}"))?;
+        }
+        Ok(())
+    });
     if let Err(error) = result {
         let _ = fs::remove_dir_all(&staging_directory);
         return Err(error);
@@ -3812,12 +4068,21 @@ fn prepare_project(project: SavedProject, backup_stale_output: bool) -> Result<S
     } else {
         "\nAntivirüs taraması: kullanıcı tarafından kapatıldı.".to_owned()
     };
-    Ok(format!(
-        "Uygulama paketi hazır.\nÇıktı klasörü: {}\nDosyalar: application.tzpkg, release-manifest.draft.yaml, setup-theme.json ve project.tzproj.{}\nStandart Kurulum için 2 Standart Kurulum oluştur seçeneğini kullanın. Güvenilir yayın için 04 İmzalı dağıtım (gelişmiş) bölümündeki imza ve trust dosyaları gereklidir.",
-        final_directory.display(),
-        scan_status
-    ))
-    .map(|message| match previous_backup {
+    let message = if output == ProjectBuildOutput::StandardSetup {
+        format!(
+            "Kurulum yeniden oluşturuldu: {}.\nUygulama paketi güncel kaynak dosyalarından hazırlandı.{}\nİmzasız kurulum; yayıncı doğrulaması, güvenli güncelleme ve rollback içermez.",
+            final_directory.join("standard/TurkuazSetup.exe").display(),
+            scan_status
+        )
+    } else {
+        format!(
+            "Uygulama paketi hazır.\nÇıktı klasörü: {}\nDosyalar: application.tzpkg, release-manifest.draft.yaml, setup-theme.json ve project.tzproj.{}\n{}",
+            final_directory.display(),
+            scan_status,
+            studio_package_next_action(project.installer_kind)
+        )
+    };
+    Ok(match previous_backup {
         Some(backup) => format!(
             "{message}\nEski paket yedeklendi (silinmedi): {}",
             backup.display()
@@ -3940,6 +4205,136 @@ fn color(rgb: [u8; 3]) -> egui::Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rebuild_fixture() -> (TemporaryDirectoryGuard, SavedProject) {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("turkuaz-rebuild-{}-{nonce}", std::process::id()));
+        let source = root.join("source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("content.txt"), b"original source").unwrap();
+        let mut project = SavedProject::default();
+        project.package_id = "qa.rebuild".into();
+        project.source_directory = source.to_string_lossy().into_owned();
+        project.output_directory = root.join("output").to_string_lossy().into_owned();
+        project.install_target = root.join("application").to_string_lossy().into_owned();
+        project.av_scan.enabled = false;
+        (TemporaryDirectoryGuard(root), project)
+    }
+
+    #[test]
+    #[ignore = "requires TURKUAZ_STUDIO_TEST_CLI pointing to a built Windows CLI; run by CI"]
+    fn studio_rebuild_refreshes_source_and_preserves_previous_output_on_failure() {
+        let cli =
+            PathBuf::from(std::env::var_os("TURKUAZ_STUDIO_TEST_CLI").expect("built CLI path"));
+        assert!(regular_file_exists(&cli));
+        let (fixture, project) = rebuild_fixture();
+        let output = package_output_directory(&project).unwrap();
+        prepare_project_with_builder(
+            project.clone(),
+            false,
+            ProjectBuildOutput::StandardSetup,
+            &cli,
+        )
+        .expect("first package and EXE");
+        let old_exe = fs::read(output.join("standard/TurkuazSetup.exe")).unwrap();
+        fs::write(output.join("author-notes.txt"), b"keep user notes").unwrap();
+        fs::write(
+            Path::new(&project.source_directory).join("content.txt"),
+            b"updated source",
+        )
+        .unwrap();
+        assert!(
+            prepared_package_is_current(&project),
+            "unchanged settings reproduce stale-package case"
+        );
+
+        let message = prepare_project_with_builder(
+            project.clone(),
+            true,
+            ProjectBuildOutput::StandardSetup,
+            &cli,
+        )
+        .expect("fresh package and EXE");
+        assert!(message.contains("Eski paket yedeklendi"));
+        let backup = fs::read_dir(output.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains("-backup-")
+            })
+            .expect("previous output backup");
+        assert_eq!(
+            fs::read(backup.join("author-notes.txt")).unwrap(),
+            b"keep user notes"
+        );
+        assert_eq!(
+            fs::read(backup.join("standard/TurkuazSetup.exe")).unwrap(),
+            old_exe
+        );
+        let extracted = fixture.0.join("extracted");
+        turkuaz_installer_package_engine::install_unsigned_local_setup(
+            output.join("standard/TurkuazSetup.exe"),
+            &extracted,
+        )
+        .expect("extract rebuilt EXE");
+        assert_eq!(
+            fs::read(extracted.join("content.txt")).unwrap(),
+            b"updated source"
+        );
+
+        let current_exe = fs::read(output.join("standard/TurkuazSetup.exe")).unwrap();
+        let before: Vec<_> = fs::read_dir(output.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(
+            prepare_project_with_builder(
+                project,
+                true,
+                ProjectBuildOutput::StandardSetup,
+                &fixture.0.join("missing-builder.exe")
+            )
+            .is_err()
+        );
+        assert_eq!(
+            fs::read(output.join("standard/TurkuazSetup.exe")).unwrap(),
+            current_exe
+        );
+        let after: Vec<_> = fs::read_dir(output.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            before.len(),
+            after.len(),
+            "failed build must not leave staging or another backup"
+        );
+    }
+
+    #[test]
+    fn studio_rebuild_rejects_unknown_output_without_modifying_it() {
+        let (fixture, project) = rebuild_fixture();
+        let output = package_output_directory(&project).unwrap();
+        fs::create_dir_all(&output).unwrap();
+        fs::write(output.join("user.txt"), b"untouched").unwrap();
+        let error = prepare_project_with_builder(
+            project,
+            true,
+            ProjectBuildOutput::StandardSetup,
+            &fixture.0.join("unused-builder.exe"),
+        )
+        .unwrap_err();
+        assert!(error.contains("Eski çıktı tanınmıyor"));
+        assert_eq!(fs::read(output.join("user.txt")).unwrap(), b"untouched");
+        assert_eq!(fs::read_dir(output.parent().unwrap()).unwrap().count(), 1);
+    }
 
     #[test]
     fn retired_installer_compiler_field_is_read_once_and_never_saved() {
@@ -4376,8 +4771,22 @@ mod tests {
     fn accent_picker_hex_parsing_is_strict_and_roundtrips() {
         assert_eq!(parse_rgb_hex("#127984"), Some([18, 121, 132]));
         assert_eq!(parse_rgb_hex("#FF7a00"), Some([255, 122, 0]));
-        for invalid in ["", "red", "#fff", "#gg1122", "#12345678"] {
-            assert_eq!(parse_rgb_hex(invalid), None);
+        assert_eq!(parse_rgb_hex("  #aBcDeF  "), Some([171, 205, 239]));
+        for invalid in [
+            "",
+            "red",
+            "#fff",
+            "#gg1122",
+            "#12345678",
+            "#aéabc",
+            "#abcéa",
+            "#abcdeé",
+            "#a😀a",
+            "#１２",
+            "#+1abcd",
+            "#12 456",
+        ] {
+            assert_eq!(parse_rgb_hex(invalid), None, "{invalid:?}");
         }
         let project = SavedProject::default();
         assert_eq!(default_theme_accent(&project).len(), 3);
@@ -4486,7 +4895,7 @@ mod tests {
                     });
                     egui::SidePanel::left("test-studio-navigation")
                         .resizable(false)
-                        .default_width(220.0)
+                        .default_width(STUDIO_NAV_WIDTH)
                         .show(context, |ui| {
                             ui.label("Proje bölümleri");
                         });
@@ -4527,12 +4936,298 @@ mod tests {
     }
 
     #[test]
-    fn studio_palettes_keep_separate_light_and_dark_surfaces() {
-        let light = studio_palette(false);
-        let dark = studio_palette(true);
-        assert_ne!(light.canvas, dark.canvas);
-        assert_ne!(light.surface, dark.surface);
-        assert_ne!(light.accent, dark.accent);
+    fn studio_compact_navigation_preserves_section_identity() {
+        assert!(studio_uses_compact_navigation(STUDIO_MIN_SIZE[0]));
+        assert!(studio_uses_compact_navigation(1099.0));
+        assert!(!studio_uses_compact_navigation(1100.0));
+        assert!(!studio_uses_compact_navigation(STUDIO_DEFAULT_SIZE[0]));
+        let offline = studio_section_labels(InstallerKind::Offline);
+        let web = studio_section_labels(InstallerKind::Web);
+        assert_eq!(&offline[..3], &web[..3]);
+        assert_ne!(offline[3], web[3]);
+    }
+
+    #[test]
+    fn studio_inspector_limits_preserve_workspace_at_narrow_sizes() {
+        for available in [800.0, 820.0, 880.0, 1040.0, 1290.0, 1440.0] {
+            let (preferred, maximum) = studio_designer_inspector_widths(available);
+            assert!(preferred >= 300.0 && preferred <= maximum);
+            assert!(available - maximum >= 500.0);
+
+            let (preferred, maximum) = studio_inspector_widths(available, 350.0, 450.0, 290.0);
+            assert!(preferred >= 290.0 && preferred <= maximum);
+            assert!(available - maximum >= 500.0);
+        }
+        assert_eq!(studio_designer_inspector_widths(760.0), (300.0, 300.0));
+        assert_eq!(
+            studio_inspector_widths(760.0, 350.0, 450.0, 290.0),
+            (290.0, 290.0)
+        );
+    }
+
+    #[test]
+    fn studio_palette_reads_current_visuals() {
+        let context = egui::Context::default();
+        for dark in [false, true] {
+            context.set_theme(if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            configure_studio_style(&context);
+            let _ = context.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let palette = studio_palette(ui);
+                    assert_eq!(palette.surface, ui.visuals().window_fill);
+                    assert_eq!(palette.border, ui.visuals().window_stroke.color);
+                    assert_eq!(palette.accent, setup_appearance::primary_text(ui));
+                });
+            });
+        }
+    }
+
+    /// @dev-id TI-STUDIO-CHROME-001
+    /// @contract Render the production shell, not a second test-only UI.
+    /// No project, package, or preference writes without user input.
+    #[test]
+    fn studio_compact_shell_preserves_project_in_three_themes() {
+        for appearance in Appearance::fixed_themes() {
+            for size in [STUDIO_MIN_SIZE, [1100.0, 700.0], STUDIO_DEFAULT_SIZE] {
+                let context = egui::Context::default();
+                configure_studio_style(&context);
+                let mut app = BuilderApp {
+                    appearance,
+                    ..BuilderApp::default()
+                };
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
+                    ..Default::default()
+                };
+                for kind in [InstallerKind::Offline, InstallerKind::Web] {
+                    app.create_new_project(kind);
+                    let before = serde_json::to_value(&app.project).unwrap();
+                    for section in 0..4 {
+                        app.open_editor(section);
+                        // Model OS DPI changes on an existing window, then
+                        // return to its original scale. Sizes remain logical points.
+                        for scale in [1.0, 1.25, 1.5, 2.0, 1.0] {
+                            input
+                                .viewports
+                                .get_mut(&egui::ViewportId::ROOT)
+                                .expect("root viewport")
+                                .native_pixels_per_point = Some(scale);
+                            let output = context.run(input.clone(), |ctx| {
+                                assert_eq!(ctx.pixels_per_point(), scale);
+                                app.show(ctx);
+                            });
+                            assert!(!output.shapes.is_empty(), "{kind:?}, section {section}");
+                            assert_eq!(serde_json::to_value(&app.project).unwrap(), before);
+                            assert_eq!(app.active_step, section);
+                            assert!(app.dialog_open);
+                            assert_eq!(app.appearance, appearance);
+                            assert!(!app.background_task_active());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn studio_project_command_guards_and_picker_geometry() {
+        for command in [
+            ProjectCommand::Open,
+            ProjectCommand::Save,
+            ProjectCommand::SaveAs,
+        ] {
+            assert!(!command.allowed(true, true));
+            assert!(!command.allowed(true, false));
+            assert!(command.allowed(false, true));
+            assert_eq!(
+                command.allowed(false, false),
+                command == ProjectCommand::Open
+            );
+        }
+        assert_ne!(
+            ProjectCommand::Save.shortcut(),
+            ProjectCommand::SaveAs.shortcut()
+        );
+        assert_eq!(path_picker_width(400.0, 8.0), 280.0);
+        assert_eq!(path_picker_width(280.0, 8.0), 160.0);
+        assert_eq!(path_picker_width(279.0, 8.0), 279.0);
+        assert_eq!(path_picker_width(250.0, 8.0), 250.0);
+        assert_eq!(path_picker_width(110.0, 8.0), 110.0);
+    }
+
+    #[test]
+    fn studio_shortcuts_route_actual_key_events_without_side_effects() {
+        for command in [
+            ProjectCommand::Open,
+            ProjectCommand::Save,
+            ProjectCommand::SaveAs,
+        ] {
+            for blocked in [false, true] {
+                for workspace_open in [false, true] {
+                    let context = egui::Context::default();
+                    let shortcut = command.shortcut();
+                    let modifiers = egui::Modifiers {
+                        ctrl: true,
+                        ..shortcut.modifiers
+                    };
+                    let input = egui::RawInput {
+                        modifiers,
+                        events: vec![egui::Event::Key {
+                            key: shortcut.logical_key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        }],
+                        ..Default::default()
+                    };
+                    let _ = context.run(input, |ctx| {
+                        let expected = command.allowed(blocked, workspace_open).then_some(command);
+                        assert_eq!(
+                            take_project_shortcut(ctx, blocked, workspace_open),
+                            expected
+                        );
+                        assert_eq!(take_project_shortcut(ctx, blocked, workspace_open), None);
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn studio_path_controls_preserve_value_in_narrow_forms() {
+        for width in [110.0, 180.0, 250.0, 279.0, 280.0, 400.0] {
+            let context = egui::Context::default();
+            configure_studio_style(&context);
+            let mut path = "bin/fixture.exe".to_owned();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 240.0),
+                )),
+                ..Default::default()
+            };
+            let output = context.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(!path_picker_row_with_action(
+                        ui,
+                        &mut path,
+                        "EXE seç…",
+                        false
+                    ));
+                    assert!(!path_picker_row(ui, &mut path));
+                });
+            });
+            assert!(!output.shapes.is_empty());
+            assert_eq!(path, "bin/fixture.exe");
+        }
+    }
+
+    #[test]
+    fn studio_background_operations_preserve_the_active_receiver_and_project() {
+        for kind in [InstallerKind::Offline, InstallerKind::Web] {
+            for checking_source in [false, true] {
+                let mut app = BuilderApp::default();
+                app.create_new_project(kind);
+                let before = serde_json::to_value(&app.project).unwrap();
+                let (build_tx, build_rx) = mpsc::channel();
+                let (check_tx, check_rx) = mpsc::channel();
+                if checking_source {
+                    app.source_check_receiver = Some(check_rx);
+                } else {
+                    app.build_receiver = Some(build_rx);
+                }
+
+                assert!(app.project_commands_blocked());
+                app.start_build();
+                app.start_standard_build(false);
+                app.start_standard_build(true);
+                app.start_distribution();
+                app.start_web_build();
+                app.start_source_check();
+                app.request_new_project(InstallerKind::Offline);
+                app.request_open_project();
+
+                assert_eq!(serde_json::to_value(&app.project).unwrap(), before);
+                assert!(app.pending_new_kind.is_none());
+                assert!(!app.pending_open_requested);
+                assert!(app.status.is_none());
+                assert_eq!(app.build_receiver.is_some(), !checking_source);
+                assert_eq!(app.source_check_receiver.is_some(), checking_source);
+
+                if checking_source {
+                    drop(check_tx);
+                    app.poll_source_check();
+                } else {
+                    app.open_editor(3);
+                    assert_eq!(app.active_step, 0);
+                    assert!(app.dialog_open);
+                    build_tx.send(Ok("fixture".to_owned())).unwrap();
+                    app.poll_build();
+                    assert_eq!(app.status, Some((true, "fixture".to_owned())));
+                }
+                assert!(!app.background_task_active());
+                assert!(!app.project_commands_blocked());
+            }
+        }
+    }
+
+    #[test]
+    fn studio_package_completion_guidance_matches_project_kind() {
+        let offline = studio_package_next_action(InstallerKind::Offline);
+        let web = studio_package_next_action(InstallerKind::Web);
+        assert!(offline.contains("2 Standart Kurulum EXE oluştur"));
+        assert!(!offline.contains("Çevrimiçi yükleyici oluştur"));
+        assert!(web.contains("2 Çevrimiçi yükleyici oluştur"));
+        assert!(!web.contains("Standart Kurulum"));
+        for guidance in [offline, web] {
+            assert!(guidance.contains("imza"));
+            assert!(guidance.contains("yayıncı güven dosya"));
+        }
+    }
+
+    #[test]
+    fn studio_footer_reports_only_the_selected_project_output() {
+        for kind in [InstallerKind::Offline, InstallerKind::Web] {
+            for standard_present in [false, true] {
+                assert_eq!(
+                    studio_footer_output_hint(kind, false, standard_present),
+                    "Paket hazırlanmadı veya proje ayarları değişti."
+                );
+            }
+        }
+        assert_eq!(
+            studio_footer_output_hint(InstallerKind::Offline, true, false),
+            "Paket kaydı eşleşiyor; Standart Kurulum oluşturabilirsiniz."
+        );
+        assert_eq!(
+            studio_footer_output_hint(InstallerKind::Offline, true, true),
+            "Standart Kurulum EXE dosyası mevcut; kurulum testi doğrulanmadı."
+        );
+        for standard_present in [false, true] {
+            assert_eq!(
+                studio_footer_output_hint(InstallerKind::Web, true, standard_present),
+                "Paket kaydı eşleşiyor; Çevrimiçi Kurulum oluşturabilirsiniz."
+            );
+        }
+    }
+
+    #[test]
+    fn studio_output_status_never_equates_presence_with_verification() {
+        for (present, matched, expected) in [
+            (false, false, StudioPackageState::Missing),
+            (false, true, StudioPackageState::Missing),
+            (true, false, StudioPackageState::Stale),
+            (true, true, StudioPackageState::Matched),
+        ] {
+            let state = StudioPackageState::from_presence(present, matched);
+            assert_eq!(state, expected);
+            assert!(!state.label().contains("doğrulandı"));
+        }
     }
 
     #[test]
@@ -4544,8 +5239,8 @@ mod tests {
             let style = context.style_of(theme);
             let title = egui::TextStyle::Name("PageTitle".into()).resolve(&style);
             let product = egui::TextStyle::Name("ProductName".into()).resolve(&style);
-            assert_eq!(title.size, 29.0);
-            assert_eq!(product.size, 27.0);
+            assert_eq!(title.size, 26.0);
+            assert_eq!(product.size, 22.0);
         }
     }
 }

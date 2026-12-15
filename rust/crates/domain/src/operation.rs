@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/domain/src/operation.rs
 // Amac: Installer operation journal ve event contract enumlarini tanimlamak
 // Modul - Rust Domain
-// Version: 0.1.0
+// Version: 0.1.1
 // Aciklama: C# enum sayisal degerlerini journal uyumlulugu icin korur
 // Bagimli Oldugu Katman: Model
 
@@ -14,6 +14,8 @@ pub enum InstallerOperationType {
     Repair = 2,
     Rollback = 3,
     Uninstall = 4,
+    // Reserved for the retention transaction; existing enum values stay stable.
+    RetentionCleanup = 5,
 }
 
 /// Checkpoints persisted by the crash and reboot recovery journal.

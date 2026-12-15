@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/manifest-pipeline/src/lib.rs
 // Amac: Bounded input, package trust policy ve detached CMS verification'i sirasiyla calistirmak
 // Modul - Rust Library
-// Version: 0.1.0
+// Version: 0.1.2
 // Aciklama: Imza dogrulanmadan UTF-8 decode veya YAML parse icin icerik dondurmez
 // Bagimli Oldugu Katman: Application
 
@@ -26,6 +26,7 @@ pub enum VerifiedManifestError {
     MissingTrustPolicy,
     Verification(ManifestVerificationError),
     ManifestParse(ManifestParseError),
+    PackageIdentityMismatch,
 }
 
 impl fmt::Display for VerifiedManifestError {
@@ -37,6 +38,8 @@ impl fmt::Display for VerifiedManifestError {
                 .write_str("No manifest signer trust policy is configured for this package."),
             Self::Verification(error) => write!(formatter, "{error}"),
             Self::ManifestParse(error) => write!(formatter, "{error}"),
+            Self::PackageIdentityMismatch => formatter
+                .write_str("Signed manifest package ID does not match the requested package."),
         }
     }
 }
@@ -48,7 +51,7 @@ impl Error for VerifiedManifestError {
             Self::TrustStore(error) => Some(error),
             Self::Verification(error) => Some(error),
             Self::ManifestParse(error) => Some(error),
-            Self::MissingTrustPolicy => None,
+            Self::MissingTrustPolicy | Self::PackageIdentityMismatch => None,
         }
     }
 }
@@ -119,5 +122,35 @@ where
     )
     .await?;
 
-    parse_manifest(&yaml).map_err(VerifiedManifestError::ManifestParse)
+    parse_verified_release(&yaml, requested_package_id)
+}
+
+// A valid signature for a publisher shared by two packages is not proof
+// that the signed document describes the package the caller requested.
+fn parse_verified_release(
+    yaml: &str,
+    requested_package_id: &PackageId,
+) -> Result<PackageRelease, VerifiedManifestError> {
+    let release = parse_manifest(yaml).map_err(VerifiedManifestError::ManifestParse)?;
+    if release.package_id() != requested_package_id {
+        return Err(VerifiedManifestError::PackageIdentityMismatch);
+    }
+    Ok(release)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verified_document_must_describe_the_requested_package() {
+        let yaml = include_str!("../../../../examples/community-manifest.yml");
+        let requested = PackageId::parse("example-app").unwrap();
+        assert!(parse_verified_release(yaml, &requested).is_ok());
+        let other = PackageId::parse("another-app").unwrap();
+        assert!(matches!(
+            parse_verified_release(yaml, &other),
+            Err(VerifiedManifestError::PackageIdentityMismatch)
+        ));
+    }
 }

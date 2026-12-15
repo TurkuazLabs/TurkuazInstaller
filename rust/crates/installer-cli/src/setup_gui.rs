@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_gui.rs
 // Amac: Self-extracting Turkuaz setup icin Windows masaustu kurulum sihirbazini sunmak
 // Modul - Rust GUI Module
-// Version: 0.3.2
+// Version: 0.3.9
 // Aciklama: GUI'den install, update, repair, rollback ve onayli uninstall islemlerini yonetir
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -18,40 +18,13 @@ use std::{
 
 use eframe::egui;
 use turkuaz_installer_domain::package_id::PackageId;
-use turkuaz_installer_package_engine::{
-    SetupThemeConfig, SetupThemePalette, read_embedded_setup_theme,
-};
+use turkuaz_installer_package_engine::{SetupThemeConfig, read_embedded_setup_theme};
 use url::Url;
 
-use crate::web_setup::{self, WebSetupConfig};
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum AppearancePreference {
-    #[default]
-    System,
-    Light,
-    Dark,
-}
-
-impl AppearancePreference {
-    const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::System => "Sistem",
-            Self::Light => "Açık",
-            Self::Dark => "Koyu",
-        }
-    }
-
-    const fn preference(self) -> egui::ThemePreference {
-        match self {
-            Self::System => egui::ThemePreference::System,
-            Self::Light => egui::ThemePreference::Light,
-            Self::Dark => egui::ThemePreference::Dark,
-        }
-    }
-}
+use crate::{
+    setup_appearance::{self, Appearance},
+    web_setup::{self, WebSetupConfig},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SetupOperation {
@@ -178,7 +151,7 @@ struct SetupApp {
     target: String,
     data_root: String,
     operation: SetupOperation,
-    appearance: AppearancePreference,
+    appearance: Appearance,
     setup_theme: SetupThemeConfig,
     result_receiver: Option<Receiver<Result<String, String>>>,
     cancel_sender: Option<Sender<()>>,
@@ -220,7 +193,7 @@ impl Default for SetupApp {
                 .to_string_lossy()
                 .into_owned(),
             operation: SetupOperation::Install,
-            appearance: AppearancePreference::System,
+            appearance: Appearance::default(),
             setup_theme: SetupThemeConfig::default(),
             result_receiver: None,
             cancel_sender: None,
@@ -267,8 +240,8 @@ fn run_with_startup_notice(notice: Option<(bool, String)>) -> eframe::Result {
     );
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([900.0, 680.0])
-            .with_min_inner_size([740.0, 560.0])
+            .with_inner_size(crate::setup_window_layout::DEFAULT_INNER_SIZE)
+            .with_min_inner_size(crate::setup_window_layout::MIN_SIGNED_INNER_SIZE)
             .with_title(window_title.clone()),
         ..Default::default()
     };
@@ -278,6 +251,7 @@ fn run_with_startup_notice(notice: Option<(bool, String)>) -> eframe::Result {
         Box::new(move |creation_context| {
             let mut app = SetupApp {
                 setup_theme,
+                appearance: setup_appearance::load(),
                 ..SetupApp::default()
             };
             match web_result {
@@ -299,10 +273,12 @@ fn run_with_startup_notice(notice: Option<(bool, String)>) -> eframe::Result {
                 }
                 Ok(None) => {}
             }
-            creation_context
-                .egui_ctx
-                .set_theme(app.appearance.preference());
-            apply_setup_palette(&creation_context.egui_ctx, &app.setup_theme);
+            crate::setup_window_layout::configure_compact_style(&creation_context.egui_ctx);
+            setup_appearance::apply(
+                &creation_context.egui_ctx,
+                app.appearance,
+                Some(&app.setup_theme),
+            );
             if let Some((succeeded, message)) = notice {
                 if !app.recovery_blocked {
                     app.recovery_blocked = !succeeded;
@@ -317,6 +293,7 @@ fn run_with_startup_notice(notice: Option<(bool, String)>) -> eframe::Result {
 impl eframe::App for SetupApp {
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker();
+        setup_appearance::apply(context, self.appearance, Some(&self.setup_theme));
         let is_working = self.result_receiver.is_some();
 
         if is_working && context.input(|input| input.viewport().close_requested()) {
@@ -327,52 +304,90 @@ impl eframe::App for SetupApp {
         let mut next_requested = false;
         let mut back_requested = false;
         let mut close_requested = false;
-        let mut appearance_changed = false;
+
+        // Reserve navigation space outside CentralPanel before scroll layout.
+        // This keeps Devam et/Ileri/Geri/Vazgec visible on Windows DPI scaling.
+        egui::TopBottomPanel::bottom("setup_navigation_footer")
+            .resizable(false)
+            .show(context, |ui| {
+                ui.add_space(crate::setup_window_layout::GAP_XS);
+                ui.separator();
+                ui.add_space(crate::setup_window_layout::GAP_XS);
+
+                ui.horizontal(|ui| {
+                    if is_working {
+                        ui.label("Kurulum sürüyor");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("İşlemi iptal et").clicked() {
+                                self.request_cancel();
+                            }
+                        });
+                    } else {
+                        if ui.button("Vazgeç").clicked() {
+                            close_requested = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let completed_successfully = self.operation_completed;
+                            let primary_label = if self.step == 0 {
+                                "Devam et"
+                            } else if self.step < 3 {
+                                "İleri"
+                            } else if completed_successfully {
+                                "Tamamlandı"
+                            } else {
+                                self.operation.action_label()
+                            };
+                            let primary_enabled = !self.recovery_blocked
+                                && !completed_successfully
+                                && (self.step < 3
+                                    || self.operation != SetupOperation::Uninstall
+                                    || self.uninstall_confirmed);
+                            if ui
+                                .add_enabled(
+                                    primary_enabled,
+                                    crate::setup_window_layout::primary_action(
+                                        ui,
+                                        primary_label,
+                                        110.0,
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                if self.step < 3 {
+                                    next_requested = true;
+                                } else {
+                                    start_requested = true;
+                                }
+                            }
+                            if self.step > 0 && ui.button("Geri").clicked() {
+                                back_requested = true;
+                            }
+                        });
+                    }
+                });
+            });
 
         egui::CentralPanel::default().show(context, |ui| {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("T")
-                        .size(28.0)
-                        .strong()
-                        .color(egui_color(self.setup_theme.palette(context.style().visuals.dark_mode).accent)),
-                );
+            ui.horizontal_wrapped(|ui| {
+                crate::setup_window_layout::package_mark(ui);
                 ui.vertical(|ui| {
                     ui.heading(self.setup_theme.brand_name());
                     ui.label(self.setup_theme.subtitle());
                 });
-                ui.with_layout(
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        let previous_appearance = self.appearance;
-                        egui::ComboBox::from_id_salt("setup-appearance")
-                            .selected_text(self.appearance.label())
-                            .width(94.0)
-                            .show_ui(ui, |ui| {
-                                for appearance in AppearancePreference::ALL {
-                                    ui.selectable_value(
-                                        &mut self.appearance,
-                                        appearance,
-                                        appearance.label(),
-                                    );
-                                }
-                            });
-                        appearance_changed = previous_appearance != self.appearance;
-                        ui.label("Görünüm");
-                        ui.separator();
-                        ui.label(if self.install_source == InstallSource::Online {
-                            "Çevrimiçi kurulum"
-                        } else {
-                            "Tam Kurulum"
-                        });
-                    },
-                );
             });
-
-            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(if self.install_source == InstallSource::Online {
+                    "Çevrimiçi kurulum"
+                } else {
+                    "Tam Kurulum"
+                });
+                ui.separator();
+                ui.label("Görünüm");
+                setup_appearance::choose(ui, &mut self.appearance, false);
+            });
             ui.separator();
-            ui.add_space(8.0);
+            ui.add_space(crate::setup_window_layout::GAP_XS);
 
             const STEPS: [&str; 4] = ["İşlem", "Paket ve doğrulama", "Konumlar", "Son kontrol"];
             ui.horizontal_wrapped(|ui| {
@@ -385,7 +400,7 @@ impl eframe::App for SetupApp {
                         "○"
                     };
                     let color = if index <= self.step {
-                        egui_color(self.setup_theme.palette(context.style().visuals.dark_mode).accent)
+                        setup_appearance::primary_text(ui)
                     } else {
                         ui.visuals().weak_text_color()
                     };
@@ -396,11 +411,17 @@ impl eframe::App for SetupApp {
                 }
             });
 
+            crate::setup_window_layout::step_track(
+                ui,
+                self.step + 1,
+                STEPS.len(),
+                setup_appearance::primary(ui),
+            );
             ui.add_space(8.0);
             if self.recovery_blocked {
                 ui.group(|ui| {
                     ui.colored_label(
-                        egui::Color32::from_rgb(180, 55, 45),
+                        setup_appearance::error(ui),
                         egui::RichText::new("Kurtarma gerekiyor").strong(),
                     );
                     ui.label(
@@ -447,21 +468,33 @@ impl eframe::App for SetupApp {
                                 ui.add_space(8.0);
 
                                 for operation in SetupOperation::ALL {
-                                    ui.group(|ui| {
-                                        if ui
-                                            .selectable_label(
-                                                self.operation == operation,
-                                                egui::RichText::new(operation.label()).strong(),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.operation = operation;
-                                            self.uninstall_confirmed = false;
-                                            self.status = None;
-                                            self.operation_completed = false;
-                                        }
-                                        ui.small(operation.description());
-                                    });
+                                    let selected = self.operation == operation;
+                                    let stroke = if selected {
+                                        egui::Stroke::new(
+                                            1.0,
+                                            setup_appearance::primary(ui),
+                                        )
+                                    } else {
+                                        ui.visuals().widgets.inactive.bg_stroke
+                                    };
+                                    egui::Frame::group(ui.style())
+                                        .stroke(stroke)
+                                        .inner_margin(egui::Margin::same(8))
+                                        .show(ui, |ui| {
+                                            if ui
+                                                .selectable_label(
+                                                    self.operation == operation,
+                                                    egui::RichText::new(operation.label()).strong(),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.operation = operation;
+                                                self.uninstall_confirmed = false;
+                                                self.status = None;
+                                                self.operation_completed = false;
+                                            }
+                                            ui.small(operation.description());
+                                        });
                                     ui.add_space(4.0);
                                 }
                             }
@@ -643,7 +676,7 @@ impl eframe::App for SetupApp {
                                 if self.operation == SetupOperation::Uninstall {
                                     ui.group(|ui| {
                                         ui.colored_label(
-                                            egui::Color32::from_rgb(170, 92, 22),
+                                            setup_appearance::warning(ui),
                                             egui::RichText::new("Kaldırma onayı").strong(),
                                         );
                                         ui.label(
@@ -663,7 +696,7 @@ impl eframe::App for SetupApp {
                                 } else {
                                     ui.group(|ui| {
                                         ui.colored_label(
-                                            egui_color(self.setup_theme.palette(context.style().visuals.dark_mode).accent),
+                                            setup_appearance::primary_text(ui),
                                             egui::RichText::new("Güvenlik denetimi").strong(),
                                         );
                                         ui.label(
@@ -680,9 +713,9 @@ impl eframe::App for SetupApp {
                         ui.group(|ui| {
                             ui.colored_label(
                                 if *succeeded {
-                                    egui::Color32::from_rgb(35, 135, 75)
+                                    setup_appearance::success(ui)
                                 } else {
-                                    egui::Color32::from_rgb(180, 45, 45)
+                                    setup_appearance::error(ui)
                                 },
                                 egui::RichText::new(if *succeeded {
                                     "İşlem tamamlandı"
@@ -696,69 +729,7 @@ impl eframe::App for SetupApp {
                     }
                 });
 
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(6.0);
-
-            ui.horizontal(|ui| {
-                if is_working {
-                    ui.label("Kurulum sürüyor");
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            if ui.button("İşlemi iptal et").clicked() {
-                                self.request_cancel();
-                            }
-                        },
-                    );
-                } else {
-                    if ui.button("Vazgeç").clicked() {
-                        close_requested = true;
-                    }
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            let completed_successfully = self.operation_completed;
-                            let primary_label = if self.step == 0 {
-                                "Devam et"
-                            } else if self.step < 3 {
-                                "İleri"
-                            } else if completed_successfully {
-                                "Tamamlandı"
-                            } else {
-                                self.operation.action_label()
-                            };
-                            let primary_enabled = !self.recovery_blocked
-                                && !completed_successfully
-                                && (self.step < 3
-                                    || self.operation != SetupOperation::Uninstall
-                                    || self.uninstall_confirmed);
-                            if ui
-                                .add_enabled(
-                                    primary_enabled,
-                                    egui::Button::new(primary_label),
-                                )
-                                .clicked()
-                            {
-                                if self.step < 3 {
-                                    next_requested = true;
-                                } else {
-                                    start_requested = true;
-                                }
-                            }
-                            if self.step > 0 && ui.button("Geri").clicked() {
-                                back_requested = true;
-                            }
-                        },
-                    );
-                }
-            });
         });
-
-        if appearance_changed {
-            context.set_theme(self.appearance.preference());
-        }
-        apply_setup_palette(context, &self.setup_theme);
 
         if back_requested {
             self.retreat_step();
@@ -776,53 +747,6 @@ impl eframe::App for SetupApp {
             context.request_repaint_after(Duration::from_millis(120));
         }
     }
-}
-
-fn egui_color(color: [u8; 3]) -> egui::Color32 {
-    egui::Color32::from_rgb(color[0], color[1], color[2])
-}
-
-fn apply_setup_palette(context: &egui::Context, theme: &SetupThemeConfig) {
-    let dark = context.style().visuals.dark_mode;
-    let palette: SetupThemePalette = theme.palette(dark);
-    let accent = egui_color(palette.accent);
-    let text = egui_color(palette.text);
-    let button_text = if relative_luminance(palette.accent) > 0.179 {
-        egui::Color32::BLACK
-    } else {
-        egui::Color32::WHITE
-    };
-    context.style_mut(|style| {
-        let visuals = &mut style.visuals;
-        visuals.panel_fill = egui_color(palette.background);
-        visuals.window_fill = egui_color(palette.surface);
-        visuals.faint_bg_color = egui_color(palette.surface);
-        visuals.extreme_bg_color = egui_color(palette.surface);
-        visuals.code_bg_color = egui_color(palette.surface);
-        visuals.override_text_color = Some(text);
-        visuals.hyperlink_color = accent;
-        visuals.selection.bg_fill = accent;
-        visuals.widgets.noninteractive.bg_fill = egui_color(palette.surface);
-        visuals.widgets.noninteractive.fg_stroke.color = text;
-        visuals.widgets.inactive.bg_fill = egui_color(palette.surface);
-        visuals.widgets.inactive.fg_stroke.color = text;
-        visuals.widgets.hovered.bg_fill = accent;
-        visuals.widgets.hovered.fg_stroke.color = button_text;
-        visuals.widgets.active.bg_fill = accent;
-        visuals.widgets.active.fg_stroke.color = button_text;
-    });
-}
-
-fn relative_luminance(color: [u8; 3]) -> f32 {
-    let channel = |value: u8| {
-        let value = f32::from(value) / 255.0;
-        if value <= 0.04045 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * channel(color[0]) + 0.7152 * channel(color[1]) + 0.0722 * channel(color[2])
 }
 
 fn draw_folder_row(ui: &mut egui::Ui, label: &str, value: &mut String, title: &str) -> bool {
