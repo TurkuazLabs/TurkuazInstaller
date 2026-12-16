@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/rust-migration.yml
 # Amac: Asamali Rust gecisindeki kodu release olusturmadan derleme seviyesinde dogrulamak
 # Modul - GitHub Actions YAML
-# Version: 0.3.33
+# Version: 0.3.34
 # Aciklama: RC artifact icindeki scriptlerin kaynak/hash ve bozulma reddi testleri
 # Bagimli Oldugu Katman: Tool | Repo
 
@@ -50,7 +50,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Guard Rust single-primary installer and retirement of old toolchains
         run: |
@@ -77,7 +79,9 @@ jobs:
     timeout-minutes: 35
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Compile Windows workspace including authoring GUI tests
         run: cargo check --locked --manifest-path rust/Cargo.toml --workspace --all-targets --features turkuaz-installer-cli/setup-authoring-gui
@@ -98,7 +102,7 @@ jobs:
         run: Copy-Item -LiteralPath rust/target/release/turkuaz-installer.exe -Destination "rust/target/release/turkuaz-installer-v$env:RUST_CLI_VERSION-windows-x64.exe"
 
       - name: Upload development CLI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: turkuaz-installer-cli-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: rust/target/release/turkuaz-installer-v${{ env.RUST_CLI_VERSION }}-windows-x64.exe
@@ -132,7 +136,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Clean WebSetup rebuild failed." }
 
       - name: Upload unsigned WebSetup demonstration
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: turkuaz-web-setup-test-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: ${{ runner.temp }}/TurkuazWebSetup-test.exe
@@ -144,7 +148,7 @@ jobs:
         run: Copy-Item -LiteralPath rust/target/release/turkuaz-installer.exe -Destination "rust/target/release/turkuaz-setup-gui-stub-v$env:RUST_CLI_VERSION-windows-x64.exe"
 
       - name: Upload GUI setup stub artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: turkuaz-setup-gui-stub-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: rust/target/release/turkuaz-setup-gui-stub-v${{ env.RUST_CLI_VERSION }}-windows-x64.exe
@@ -322,7 +326,7 @@ jobs:
         run: Copy-Item -LiteralPath rust/target/release/turkuaz-installer.exe -Destination "rust/target/release/turkuaz-setup-builder-v$env:RUST_CLI_VERSION-windows-x64.exe"
 
       - name: Upload setup authoring GUI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: turkuaz-setup-builder-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: rust/target/release/turkuaz-setup-builder-v${{ env.RUST_CLI_VERSION }}-windows-x64.exe
@@ -365,7 +369,7 @@ jobs:
           }
 
       - name: Upload test-only example setup
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: turkuaz-example-test-setup-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: ${{ runner.temp }}/turkuaz-example-test-setup/**
@@ -400,7 +404,7 @@ jobs:
           if ($names.Count -ne 4) { throw 'RC verifier kit must contain exactly four files.' }
 
       - name: Upload test-only SHA-256 inventory
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: turkuaz-test-artifact-inventory-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: ${{ runner.temp }}/turkuaz-rc-verifier-package/**
@@ -410,7 +414,7 @@ jobs:
       - name: Download test artifact ZIPs for roundtrip verification
         id: rc_roundtrip_download
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: turkuaz-*-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: ${{ runner.temp }}/turkuaz-test-artifacts-roundtrip
@@ -446,7 +450,7 @@ jobs:
 
       - name: Retry failed or incomplete artifact download once
         if: steps.rc_roundtrip_completeness.outputs.retry == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: turkuaz-*-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: ${{ runner.temp }}/turkuaz-test-artifacts-roundtrip
