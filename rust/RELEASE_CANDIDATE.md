@@ -2,14 +2,76 @@
 Dosya Yolu: REPO_ROOT/rust/RELEASE_CANDIDATE.md
 Amac: Community Rust surum adayi icin kanit, artifact ve yayin kapilarini tek yerde izlemek
 Modul - Markdown
-Version: 0.1.9
+Version: 0.1.10
 Aciklama: RC indirme butunlugu ve manuel Windows UAT raporu kanitlari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
 
 # TurkuazInstaller v0.2.24 - surum adayi hazirligi
 
-**2026-12-09 uzlastirma notu:** Bu belgenin asagidaki CI ve artifact kayitlari #76 dalinin tarihsel kanitlaridir. #78 P0 adayi bunlari main ve #77 ile uzlastirir. Eski artifact'larin erisilebilir oldugu varsayilmaz. Yeni SHA icin ayri CI ve Windows UAT gereklidir. GitHub Release yoktur.
+## Aktif RC1 - 2026-12-16
+
+[v0.2.24-rc.1](https://github.com/TurkuazLabs/TurkuazInstaller/releases/tag/v0.2.24-rc.1) yayimlandi (pre-release, TEST-ONLY, Windows x64).
+Tag, main ve basarili [CI #49631714998](https://github.com/TurkuazLabs/TurkuazInstaller/actions/runs/49631714998) kaynak commit'i:
+`02836a513aa2a08ed06707b6dee87465b13d0250`.
+Linux rust-workspace ve Windows rust-windows SUCCESS. Windows job'i native
+setup, signed offline lifecycle, Studio regresyonlari ve alti artifact'in
+roundtrip kontrolunu gecti. Retry download adimi gerekmedigi icin SKIPPED.
+Release kaydi 11 dosyanin hash kontrolunu bildirir; bu, production imza
+veya bagimsiz provenance kaniti degildir.
+
+### RC1 Windows kabul on kontrolu
+
+Temiz Windows 10 ve 11 x64 VM'lerinde ayri snapshot ve test kullanicisi
+kullanin. Release sayfasindan alti ZIP'i bos bir klasore indirin.
+Expand-Archive oncesi Get-FileHash -Algorithm SHA256 ile her ZIP'i
+asagidaki GitHub release asset digest degerleriyle karsilastirin.
+Eksik, farkli veya eslesmeyen dosya varsa durun. Bu degerler GitHub
+metadata'sindan alinmistir; gercek yayinci imzasi degildir.
+
+| ZIP | SHA-256 |
+| --- | --- |
+| `turkuaz-example-test-setup-v0.2.24-windows-x64.zip` | `930f7b1f42a9ee96047054f4a219a8fa87bbf9b2ca6fc6f36897c8285262d9e4` |
+| `turkuaz-installer-cli-v0.2.24-windows-x64.zip` | `17c65a6fff040fa409581d41d83e104efffe5421032a1e0e227d0a0a4e3a237e` |
+| `turkuaz-setup-builder-v0.2.24-windows-x64.zip` | `43af596c7835f2a975b15b3c3275ee99a29ace5e7fa58f8acaf1895e6ea3f6cd` |
+| `turkuaz-setup-gui-stub-v0.2.24-windows-x64.zip` | `d6fa9478e0c236f792bd0f325c0dbe7008222ae9f9d9addb99ec9943def4638e` |
+| `turkuaz-test-artifact-inventory-v0.2.24-windows-x64.zip` | `b46b85aa3e293f653bdb1692ac0df7d5933a670e33a6c7fc2308662de8f19ff1` |
+| `turkuaz-web-setup-test-v0.2.24-windows-x64.zip` | `29281a8ee67c565033b47554215d1d0643f9e0ad21f7b590fd5d8ae4a76d8765` |
+
+Alttaki tarihsel extraction orneginin yalniz klasor acma adimlarini
+kullanin: her ZIP kendi BaseName klasorune cikarilmalidir.
+Scriptleri calistirmadan once uc PowerShell dosyasini RC1 tag'indeki
+[rust/scripts](https://github.com/TurkuazLabs/TurkuazInstaller/tree/v0.2.24-rc.1/rust/scripts)
+kaynaklari ile bagimsiz karsilastirin. Windows PowerShell 5.1 oturumunda
+asagidaki komutlari kullanin; Execution Policy'yi bypass etmeyin.
+
+```powershell
+$unpacked = 'C:\Turkuaz-RC\unpacked' # VM icindeki gercek dizine uyarlayin
+$kit = Join-Path $unpacked 'turkuaz-test-artifact-inventory-v0.2.24-windows-x64'
+$sha = '02836a513aa2a08ed06707b6dee87465b13d0250'
+& (Join-Path $kit 'windows-rc-verify-download.ps1') `
+    -ArtifactRoot $unpacked -Version '0.2.24' `
+    -SourceCommit $sha -ExpectedCheckoutCommit $sha
+& (Join-Path $kit 'windows-rc-uat-report.ps1') `
+    -ArtifactRoot $unpacked -Version '0.2.24' `
+    -SourceCommit $sha -ExpectedCheckoutCommit $sha `
+    -RunUrl 'https://github.com/TurkuazLabs/TurkuazInstaller/actions/runs/49631714998' `
+    -OutputPath 'C:\Turkuaz-RC\rc1-uat-evidence.json'
+```
+
+Cikti parent dizini mevcut olmali; rapor dosyasi onceden var olmamali.
+Raporun 12 manuel test satiri NOT_RUN baslar. Windows 10/11 icin
+ayri rapor tutun, [SMOKE_TEST.md](SMOKE_TEST.md) ve
+[Issue #41](https://github.com/TurkuazLabs/TurkuazInstaller/issues/41)
+ile gercek senaryo sonuclarini kaydedin. Test edilmeyen satiri PASS
+yapmayin; gercek sertifika, SmartScreen ve pilot kapilari aciktir.
+
+## Tarihsel RC kaniti (Kasim 2026)
+
+Asagidaki eski SHA, PR, CI ve saklama tarihleri yalniz tarihsel kayittir.
+RC1 indirme/dogrulama icin yukaridaki aktif bolum kullanilmalidir.
+
+**2026-12-09 uzlastirma notu (tarihsel):** Bu belgenin asagidaki CI ve artifact kayitlari #76 dalinin tarihsel kanitlaridir. #78 P0 adayi bunlari main ve #77 ile uzlastirir. Eski artifact'larin erisilebilir oldugu varsayilmaz. Yeni SHA icin ayri CI ve Windows UAT gereklidir. GitHub Release yoktur.
 
 **Durum (2026-11-18):** TEST / RC DEGERLENDIRMESI. Bu dosya GitHub
 Release, imzali son kullanici surumu veya yayin onayi degildir.
