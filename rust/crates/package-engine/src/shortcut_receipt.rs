@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/shortcut_receipt.rs
 // Amac: Signed Windows kisayol kayitlarini release ve manifest action ile baglamak
 // Modul - Rust Package Evidence
-// Version: 0.1.11
+// Version: 0.1.12
 // Aciklama: Bounded JSON ve salt okunur mevcut durum siniflandirmasi
 // Bagimli Oldugu Katman: Service | Security
 
@@ -1243,6 +1243,60 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        drop(folder);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // @dev-id TI-SHORTCUT-DISPOSITION-REGRESSION-001
+    #[cfg(windows)]
+    #[test]
+    fn readonly_recorded_shortcut_is_preserved_until_attribute_is_restored() {
+        let root = std::env::temp_dir().join(format!("ti-link-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let folder = crate::pin_shortcut_folder(&root).unwrap();
+        let action = WindowsShortcutIntegration::new(
+            "launch",
+            "Turkuaz",
+            WindowsShortcutLocation::Desktop,
+            "app.exe",
+        )
+        .unwrap();
+        let path = root.join("Turkuaz.lnk");
+        let digest = ArtifactDigest::parse_sha256(&"a".repeat(64)).unwrap();
+        fs::write(&path, b"fixture link").unwrap();
+        let original = pin_shortcut_observation(&root, &action).unwrap().unwrap();
+        let record = original.record(&action, &digest).unwrap();
+        drop(original);
+
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        let result = match prepare_recorded_shortcut_removal(&folder, &action, &record) {
+            Ok(Some(prepared)) => prepared.remove(),
+            Ok(None) => panic!("recorded read-only shortcut was unexpectedly absent"),
+            Err(error) => Err(error),
+        };
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"fixture link");
+        assert!(fs::metadata(&path).unwrap().permissions().readonly());
+        let observation = pin_shortcut_observation(&root, &action).unwrap().unwrap();
+        assert_eq!(
+            observation.classify(Some(&record)),
+            ShortcutStatus::RecordedObjectMatch
+        );
+        drop(observation);
+
+        // Only the test fixture owner changes its own attribute. Production
+        // removal must never clear external restrictions or fall back to paths.
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).unwrap();
+        prepare_recorded_shortcut_removal(&folder, &action, &record)
+            .unwrap()
+            .unwrap()
+            .remove()
+            .unwrap();
+        assert!(!path.exists());
         drop(folder);
         fs::remove_dir_all(root).unwrap();
     }
