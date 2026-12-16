@@ -32,7 +32,8 @@ pub use integration_preflight::{IntegrationTargetEvidence, inspect_integration_t
 #[cfg(windows)]
 pub use integration_preflight::{
     PinnedIntegrationTarget, PreparedProtocolRegistration, pin_published_integration_target,
-    preflight_new_protocol_registration, prepare_protocol_registration, protocol_reservation_marker,
+    preflight_new_protocol_registration, prepare_protocol_registration,
+    protocol_reservation_marker,
 };
 pub use local_install_receipt::{
     LOCAL_INSTALL_RECEIPT_FILE_NAME, LOCAL_INSTALL_RUNNING_APPLICATION_ERROR,

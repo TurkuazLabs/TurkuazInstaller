@@ -198,8 +198,7 @@ fn protocol_registry_key_exists(
     let mut key = std::ptr::null_mut();
     // SAFETY: the path is NUL-terminated and the output handle is writable.
     // Only query access is requested; no registry key is created or changed.
-    let status =
-        unsafe { RegOpenKeyExW(hive, wide.as_ptr(), 0, KEY_QUERY_VALUE | view, &mut key) };
+    let status = unsafe { RegOpenKeyExW(hive, wide.as_ptr(), 0, KEY_QUERY_VALUE | view, &mut key) };
     match status {
         ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(false),
         ERROR_SUCCESS => {
@@ -389,7 +388,9 @@ pub fn protocol_reservation_marker(
                         == prepared.target().evidence().relative_path
             })
     {
-        return Err(invalid("protocol reservation release or operation mismatch"));
+        return Err(invalid(
+            "protocol reservation release or operation mismatch",
+        ));
     }
     let user = crate::current_user_sid_sha256()?;
     let version = release.version().to_string();
