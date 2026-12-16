@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/setup_bundle.rs
 // Amac: Imzali release girdileriyle tasinabilir .tzsetup paketini guvenli olusturup acmak
 // Modul - Rust Setup Bundle
-// Version: 0.2.0
+// Version: 0.2.1
 // Aciklama: Manifest, detached imza ve dogrulanmis tzpkg payloadini sabit isimli ZIP bundle'a koyar
 // Bagimli Oldugu Katman: Service | Tool
 
@@ -399,6 +399,9 @@ fn collect_entry_indices(
             "setup bundle must contain four legacy entries or five themed entries",
         ));
     }
+    archive
+        .validate_header_consistency()
+        .map_err(SetupBundleError::Archive)?;
     let allowed = [
         BUNDLE_METADATA_ENTRY,
         RELEASE_MANIFEST_ENTRY,
@@ -409,7 +412,10 @@ fn collect_entry_indices(
     let mut indices = HashMap::new();
     for index in 0..archive.len() {
         let entry = archive.by_index(index).map_err(SetupBundleError::Archive)?;
-        let name = entry.name().to_owned();
+        let name = entry
+            .name()
+            .map_err(SetupBundleError::Archive)?
+            .into_owned();
         let is_directory = entry.is_dir();
         let has_unsafe_type = entry.unix_mode().is_some_and(|mode| {
             let file_type = mode & 0o170000;
