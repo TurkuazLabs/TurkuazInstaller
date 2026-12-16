@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/dependency-audit-combined-candidate.yml
 # Amac: Issue 83 icin ayri PR'lardaki guvenlik yamalarini birlikte taramak
 # Modul - GitHub Actions YAML
-# Version: 0.1.0
+# Version: 0.1.1
 # Aciklama: Read-only SCA, exact scanner digest ve rapor artifacti
 # Bagimli Oldugu Katman: Tool | Security
 
@@ -20,7 +20,11 @@ permissions:
 jobs:
   audit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: [combined, yank-repair]
     steps:
       - name: Checkout candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -60,6 +64,34 @@ jobs:
               if [p["version"] for p in lock["package"] if p["name"] == name] != [version]:
                   raise SystemExit(f"Unexpected combined version: {name}")
           PY
+
+      - name: Resolve compatible replacements for yanked records
+        if: matrix.candidate == 'yank-repair'
+        shell: bash
+        run: |
+          set -euo pipefail
+          reports="$RUNNER_TEMP/dependency-audit"
+          cp rust/Cargo.lock "$reports/before-yank-repair.lock"
+          # Let Cargo select compatible registry versions; never invent checksums.
+          cargo update --manifest-path rust/Cargo.toml -p serde -p owned_ttf_parser -p pin-project-lite
+          python3 - <<'PY'
+          import pathlib
+          import tomllib
+
+          lock = tomllib.loads(pathlib.Path("rust/Cargo.lock").read_text())
+          protected = {"serde_json": "1.0.157", "url": "2.5.9", "form_urlencoded": "1.2.3", "zip": "9.9.0"}
+          removed = {"owned_ttf_parser": "0.25.1", "pin-project-lite": "0.2.17", "serde": "1.0.229", "serde_core": "1.0.229", "serde_derive": "1.0.229"}
+          for name, version in protected.items():
+              if [p["version"] for p in lock["package"] if p["name"] == name] != [version]:
+                  raise SystemExit(f"Protected version changed: {name}")
+          for package in lock["package"]:
+              if removed.get(package["name"]) == package["version"]:
+                  raise SystemExit(f"Yanked version still locked: {package['name']}")
+          PY
+          git diff --check
+          cp rust/Cargo.lock "$reports/Cargo.lock"
+          git diff --binary > "$reports/combined.patch"
+          git diff --stat
 
       - name: Obtain digest-verified cargo-audit
         shell: bash
@@ -101,7 +133,7 @@ jobs:
           # using --no-fetch to keep the recorded advisory revision stable.
           CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse cargo fetch --locked --manifest-path rust/Cargo.toml 2>&1 | tee "$reports/cargo-fetch.log"
           cargo metadata --locked --manifest-path rust/Cargo.toml --format-version 1 > "$reports/cargo-metadata.json"
-          cargo tree --locked --manifest-path rust/Cargo.toml -i ttf-parser > "$reports/font-dependency-tree.txt"
+          cargo tree --locked --manifest-path rust/Cargo.toml --target all --all-features -i ttf-parser > "$reports/font-dependency-tree.txt"
           sha256sum --check "$reports/lockfile-sha256.txt"
           status=0
           "$RUNNER_TEMP/cargo-audit" audit --file rust/Cargo.lock --db "$database" --no-fetch --json --deny warnings > "$reports/audit.json" 2> "$reports/scanner-stderr.txt" || status=$?
@@ -138,7 +170,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: combined-dependency-audit
+          name: combined-dependency-audit-${{ matrix.candidate }}
           path: ${{ runner.temp }}/dependency-audit/
           if-no-files-found: error
           retention-days: 14
