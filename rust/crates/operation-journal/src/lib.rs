@@ -625,12 +625,12 @@ impl JsonOperationJournalRepository {
         plan: &ProtocolReservationPlan,
     ) -> Result<(), JournalError> {
         validate_protocol_reservation(entry, plan)?;
-        let mut previous = self
-            .read_document(&entry.package_id)
-            .await?
-            .ok_or(JournalError::InvalidEntry(
-                "protocol reservation requires an install journal",
-            ))?;
+        let mut previous =
+            self.read_document(&entry.package_id)
+                .await?
+                .ok_or(JournalError::InvalidEntry(
+                    "protocol reservation requires an install journal",
+                ))?;
         let old_plan = previous.protocol_reservation_plan.take();
         let old = previous.into_entry()?;
         let same_identity = old.operation == entry.operation

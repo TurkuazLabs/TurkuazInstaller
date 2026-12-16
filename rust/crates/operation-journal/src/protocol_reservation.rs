@@ -128,11 +128,9 @@ impl ProtocolReservationPlan {
         {
             return Err(invalid("protocol reservation identity is invalid"));
         }
-        let action = WindowsProtocolIntegration::new(
-            &intent.scheme,
-            &intent.executable_relative_path,
-        )
-        .map_err(|_| invalid("protocol reservation action is invalid"))?;
+        let action =
+            WindowsProtocolIntegration::new(&intent.scheme, &intent.executable_relative_path)
+                .map_err(|_| invalid("protocol reservation action is invalid"))?;
         if action.scheme() != intent.scheme
             || action.executable_relative_path() != intent.executable_relative_path
         {
