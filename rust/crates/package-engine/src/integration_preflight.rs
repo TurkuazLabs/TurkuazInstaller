@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/integration_preflight.rs
 // Amac: Signed Windows integration EXE hedeflerini payload icinde salt okunur dogrulamak
 // Modul - Rust Package Service
-// Version: 0.1.5
+// Version: 0.1.6
 // Aciklama: Protokol hedef kaniti ve sahiplik rezervasyonu; handler yayini kapali
 // Bagimli Oldugu Katman: Service | Security
 
@@ -350,7 +350,31 @@ pub fn prepare_protocol_registration(
     if protocol.executable_relative_path() != expected.relative_path {
         return Err(invalid("protocol target does not match staged evidence"));
     }
-    let target = pin_published_integration_target(root, expected)?;
+    use crate::local_install_receipt::windows_file_identity;
+
+    // Windows may expose a short or verbatim path even for a normal local
+    // installation. Resolve the already pinned root, not a manifest command,
+    // and retain a second set of pins for the exact canonical DOS spelling.
+    let original = pin_published_integration_target(root, expected)?;
+    let canonical = fs::canonicalize(root).map_err(PackageEngineError::Io)?;
+    let canonical = canonical
+        .to_str()
+        .ok_or(invalid("protocol root path must be Unicode"))?;
+    let ordinary = canonical.strip_prefix(r"\\?\").unwrap_or(canonical);
+    let bytes = ordinary.as_bytes();
+    if bytes.len() < 4
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || bytes[2] != b'\\'
+    {
+        return Err(invalid("protocol root is not an ordinary drive path"));
+    }
+    let target = pin_published_integration_target(Path::new(ordinary), expected)?;
+    if target.root_object_id() != original.root_object_id()
+        || windows_file_identity(&target._file)? != windows_file_identity(&original._file)?
+    {
+        return Err(invalid("canonical protocol target identity changed"));
+    }
     let executable = target
         .path()
         .to_str()
@@ -745,6 +769,18 @@ mod tests {
         assert!(fs::write(root.join("bin/app.exe"), b"changed").is_err());
         drop(prepared);
         assert_eq!(fs::read(root.join("bin/app.exe")).unwrap(), b"fixture");
+
+        // canonicalize on Windows returns a verbatim spelling. It is accepted
+        // only through verified preparation, never as a raw shell command.
+        let canonical = fs::canonicalize(&root).unwrap();
+        let canonical_prepared =
+            prepare_protocol_registration(&canonical, &protocol, &evidence[0]).unwrap();
+        assert_eq!(canonical_prepared.target().evidence(), &evidence[0]);
+        assert_eq!(
+            canonical_prepared.command(),
+            protocol_command(canonical_prepared.target().path().to_str().unwrap()).unwrap()
+        );
+        drop(canonical_prepared);
         preflight_new_protocol_registration(&protocol).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
