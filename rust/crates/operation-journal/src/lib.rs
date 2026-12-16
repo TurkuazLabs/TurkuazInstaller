@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.17
+// Version: 0.4.19
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -23,10 +23,15 @@ use turkuaz_installer_domain::{
 };
 use uuid::Uuid;
 
+mod protocol_reservation;
 mod retention;
 mod shortcut_maintenance;
 mod shortcut_plan;
 mod shortcut_removal;
+pub use protocol_reservation::{
+    ProtocolReservationIdentity, ProtocolReservationIntent, ProtocolReservationPlan,
+    ProtocolReservationState,
+};
 pub use retention::{RetentionCleanupPlan, RetentionFile, RetentionIdentity};
 pub use shortcut_maintenance::{
     MaintenanceEvidence, MaintenanceLinkState, MaintenanceStep, ShortcutMaintenancePlan,
@@ -141,6 +146,21 @@ impl JsonOperationJournalRepository {
     /// @contract Returns None when no journal exists; rejects corrupt or mismatched package data.
     /// @depends Tokio filesystem and the Community domain operation types.
     pub async fn get(&self, package_id: &PackageId) -> Result<Option<JournalEntry>, JournalError> {
+        let Some(document) = self.read_document(package_id).await? else {
+            return Ok(None);
+        };
+        if document.protocol_reservation_plan.is_some() {
+            return Err(JournalError::InvalidEntry(
+                "protocol reservation requires dedicated recovery",
+            ));
+        }
+        Ok(Some(document.into_entry()?))
+    }
+
+    async fn read_document(
+        &self,
+        package_id: &PackageId,
+    ) -> Result<Option<JournalDocument>, JournalError> {
         let path = self.path_for(package_id);
         let file = match fs::File::open(&path).await {
             Ok(file) => file,
@@ -168,13 +188,12 @@ impl JsonOperationJournalRepository {
 
         let document: JournalDocument =
             serde_json::from_slice(&bytes).map_err(JournalError::Json)?;
-        let entry = document.into_entry()?;
-        if &entry.package_id != package_id {
+        if document.package_id != package_id.as_str() {
             return Err(JournalError::InvalidEntry(
                 "journal package ID does not match its file name",
             ));
         }
-        Ok(Some(entry))
+        Ok(Some(document))
     }
 
     /// @dev-id TIZ-OP-JOURNAL-012
@@ -578,9 +597,86 @@ impl JsonOperationJournalRepository {
             .map_err(JournalError::Io)
     }
 
+    /// @dev-id TI-PROTOCOL-JOURNAL-001
+    /// Read the reserved snapshot, not authorization to resume. The caller
+    /// must reconstruct signed identity and independently inspect live state.
+    pub async fn get_protocol_reservation(
+        &self,
+        package_id: &PackageId,
+    ) -> Result<Option<(JournalEntry, ProtocolReservationPlan)>, JournalError> {
+        let Some(mut document) = self.read_document(package_id).await? else {
+            return Ok(None);
+        };
+        let Some(plan) = document.protocol_reservation_plan.take() else {
+            return Ok(None);
+        };
+        let entry = document.into_entry()?;
+        validate_protocol_reservation(&entry, &plan)?;
+        Ok(Some((entry, plan)))
+    }
+
+    /// @dev-id TI-PROTOCOL-JOURNAL-002
+    /// Caller holds the package lock. Persist only an initial plan or one
+    /// exact forward transition in the existing canonical package journal.
+    /// No registry write or journal retirement is performed here.
+    pub async fn save_protocol_reservation(
+        &self,
+        entry: &JournalEntry,
+        plan: &ProtocolReservationPlan,
+    ) -> Result<(), JournalError> {
+        validate_protocol_reservation(entry, plan)?;
+        let mut previous =
+            self.read_document(&entry.package_id)
+                .await?
+                .ok_or(JournalError::InvalidEntry(
+                    "protocol reservation requires an install journal",
+                ))?;
+        let old_plan = previous.protocol_reservation_plan.take();
+        let old = previous.into_entry()?;
+        let same_identity = old.operation == entry.operation
+            && old.operation_id == entry.operation_id
+            && old.package_id == entry.package_id
+            && old.version == entry.version
+            && old.target_path == entry.target_path
+            && old.started_at_utc == entry.started_at_utc
+            && old.updated_at_utc <= entry.updated_at_utc
+            && old.failure.is_none()
+            && old.pending_prerequisite_id.is_none()
+            && old.retention_plan.is_none()
+            && old.shortcut_plan.is_none()
+            && old.shortcut_removal_plan.is_none()
+            && old.shortcut_maintenance_plan.is_none();
+        let valid_transition = match (old.phase, old_plan) {
+            (InstallerOperationPhase::Applying, None) => {
+                plan.state() == ProtocolReservationState::Planned
+            }
+            (InstallerOperationPhase::ApplyingIntegrations, Some(previous)) => {
+                validate_protocol_reservation(&old, &previous)?;
+                plan.follows(&previous)
+            }
+            _ => false,
+        };
+        if !same_identity || !valid_transition {
+            return Err(JournalError::InvalidEntry(
+                "protocol reservation conflicts with durable state",
+            ));
+        }
+        let mut document = JournalDocument::from_entry(entry);
+        document.protocol_reservation_plan = Some(plan.clone());
+        self.write_document(&entry.package_id, &document).await
+    }
+
     async fn save_document(&self, entry: &JournalEntry) -> Result<(), JournalError> {
-        let document = JournalDocument::from_entry(entry);
-        let bytes = serde_json::to_vec_pretty(&document).map_err(JournalError::Json)?;
+        self.write_document(&entry.package_id, &JournalDocument::from_entry(entry))
+            .await
+    }
+
+    async fn write_document(
+        &self,
+        package_id: &PackageId,
+        document: &JournalDocument,
+    ) -> Result<(), JournalError> {
+        let bytes = serde_json::to_vec_pretty(document).map_err(JournalError::Json)?;
         if bytes.len() as u64 > MAX_JOURNAL_BYTES {
             return Err(JournalError::InvalidEntry(
                 "journal exceeds the 1 MiB limit",
@@ -590,7 +686,7 @@ impl JsonOperationJournalRepository {
             .await
             .map_err(JournalError::Io)?;
 
-        let path = self.path_for(&entry.package_id);
+        let path = self.path_for(package_id);
         let temporary_path = path.with_extension(format!("tmp-{}", Uuid::new_v4()));
 
         let write_result = async {
@@ -731,6 +827,8 @@ struct JournalDocument {
     shortcut_removal_plan: Option<ShortcutRemovalPlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shortcut_maintenance_plan: Option<ShortcutMaintenancePlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protocol_reservation_plan: Option<ProtocolReservationPlan>,
 }
 
 impl JournalDocument {
@@ -750,10 +848,16 @@ impl JournalDocument {
             shortcut_plan: entry.shortcut_plan.clone(),
             shortcut_removal_plan: entry.shortcut_removal_plan.clone(),
             shortcut_maintenance_plan: entry.shortcut_maintenance_plan.clone(),
+            protocol_reservation_plan: None,
         }
     }
 
     fn into_entry(self) -> Result<JournalEntry, JournalError> {
+        if self.protocol_reservation_plan.is_some() {
+            return Err(JournalError::InvalidEntry(
+                "protocol reservation requires dedicated recovery",
+            ));
+        }
         let entry = JournalEntry {
             operation_id: self.operation_id,
             package_id: PackageId::parse(&self.package_id)
@@ -777,6 +881,32 @@ impl JournalDocument {
         validate_shortcut_maintenance_entry(&entry)?;
         Ok(entry)
     }
+}
+
+fn validate_protocol_reservation(
+    entry: &JournalEntry,
+    plan: &ProtocolReservationPlan,
+) -> Result<(), JournalError> {
+    plan.validate()?;
+    let identity = plan.identity();
+    if entry.operation != InstallerOperationType::Install
+        || entry.phase != InstallerOperationPhase::ApplyingIntegrations
+        || entry.operation_id != identity.operation_id
+        || entry.package_id.as_str() != identity.package_id
+        || entry.version.as_deref() != Some(identity.version.as_str())
+        || entry.target_path.trim().is_empty()
+        || entry.failure.is_some()
+        || entry.pending_prerequisite_id.is_some()
+        || entry.retention_plan.is_some()
+        || entry.shortcut_plan.is_some()
+        || entry.shortcut_removal_plan.is_some()
+        || entry.shortcut_maintenance_plan.is_some()
+    {
+        return Err(JournalError::InvalidEntry(
+            "invalid protocol reservation journal identity",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_shortcut_entry(entry: &JournalEntry) -> Result<(), JournalError> {
@@ -964,6 +1094,107 @@ mod tests {
             shortcut_removal_plan: None,
             shortcut_maintenance_plan: None,
         }
+    }
+
+    // @dev-id TI-PROTOCOL-JOURNAL-TEST-001
+    #[test]
+    fn protocol_reservation_persists_and_blocks_legacy_writers() {
+        let root = temporary_directory();
+        let reopen = || {
+            JsonOperationJournalRepository::new(
+                JsonOperationJournalRepositoryOptions::new(&root).unwrap(),
+            )
+        };
+        block_on(async {
+            let mut entry = sample_entry("ci.protocol");
+            entry.phase = InstallerOperationPhase::Applying;
+            reopen().save(&entry).await.unwrap();
+            let ordinary = entry.clone();
+            entry.phase = InstallerOperationPhase::ApplyingIntegrations;
+            let mut plan = ProtocolReservationPlan::new(
+                ProtocolReservationIdentity {
+                    package_id: entry.package_id.to_string(),
+                    version: entry.version.clone().unwrap(),
+                    operation_id: entry.operation_id,
+                    artifact_sha256: "a".repeat(64),
+                    manifest_sha256: "b".repeat(64),
+                    trust_policy_sha256: "c".repeat(64),
+                    user_sid_sha256: "d".repeat(64),
+                    publication_root_id: format!("{}:{}", "1".repeat(16), "2".repeat(32)),
+                },
+                ProtocolReservationIntent {
+                    scheme: "tz-example".to_owned(),
+                    executable_relative_path: "bin/app.exe".to_owned(),
+                    target_sha256: "e".repeat(64),
+                    target_size_bytes: 100,
+                    reservation_marker: "f".repeat(64),
+                },
+            )
+            .unwrap();
+            let initial = plan.clone();
+            let path = root.join("ci.protocol.json");
+            let original = std::fs::read(&path).unwrap();
+            plan.begin().unwrap();
+            assert!(
+                reopen()
+                    .save_protocol_reservation(&entry, &plan)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            reopen()
+                .save_protocol_reservation(&entry, &initial)
+                .await
+                .unwrap();
+            let planned = std::fs::read(&path).unwrap();
+            assert!(reopen().get(&entry.package_id).await.is_err());
+            assert!(reopen().list().await.is_err());
+            assert!(reopen().save(&ordinary).await.is_err());
+            assert!(reopen().delete(&entry.package_id).await.is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), planned);
+            reopen()
+                .save_protocol_reservation(&entry, &plan)
+                .await
+                .unwrap();
+            let (stored, pending) = reopen()
+                .get_protocol_reservation(&entry.package_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.operation_id, entry.operation_id);
+            assert_eq!(pending, plan);
+            assert_eq!(pending.state(), ProtocolReservationState::Pending);
+            let marker = plan.intent().reservation_marker.clone();
+            plan.confirm(&marker).unwrap();
+            reopen()
+                .save_protocol_reservation(&stored, &plan)
+                .await
+                .unwrap();
+            let confirmed = std::fs::read(&path).unwrap();
+            assert!(
+                reopen()
+                    .save_protocol_reservation(&stored, &pending)
+                    .await
+                    .is_err()
+            );
+            let mut changed = stored.clone();
+            changed.target_path.push_str("-other");
+            assert!(
+                reopen()
+                    .save_protocol_reservation(&changed, &plan)
+                    .await
+                    .is_err()
+            );
+            assert!(reopen().delete(&entry.package_id).await.is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), confirmed);
+            let (_, final_plan) = reopen()
+                .get_protocol_reservation(&entry.package_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(final_plan.state(), ProtocolReservationState::Confirmed);
+        });
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
