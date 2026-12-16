@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
 // Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
 // Modul - Rust Repository Contract
-// Version: 0.1.14
+// Version: 0.1.15
 // Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -1078,10 +1078,8 @@ pub(super) mod tests {
         assert!(invalid_progress.validate().is_err());
     }
 
-    #[test]
-    fn cleanup_reservation_binds_only_complete_payload_prefix() {
-        let mut plan = scoped_fixture();
-        let cleanup = ScopedCleanupEvidence {
+    pub(crate) fn scoped_cleanup_fixture() -> ScopedCleanupEvidence {
+        ScopedCleanupEvidence {
             root_id: object("8"),
             metadata: [
                 ("active.json", "9"),
@@ -1108,7 +1106,13 @@ pub(super) mod tests {
                 object_id: object(id),
             })
             .collect(),
-        };
+        }
+    }
+
+    #[test]
+    fn cleanup_reservation_binds_only_complete_payload_prefix() {
+        let mut plan = scoped_fixture();
+        let cleanup = scoped_cleanup_fixture();
         assert!(plan.reserve_scoped_cleanup(cleanup.clone()).is_err());
         plan.begin_scoped_link().unwrap();
         plan.confirm_scoped_link().unwrap();
