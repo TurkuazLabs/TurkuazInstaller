@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/zip9-migration-candidate.yml
 # Amac: ZIP 9.x API ve header consistency gecisini gercek Cargo ile denemek
 # Modul - Temporary GitHub Actions YAML
-# Version: 0.1.0
+# Version: 0.1.1
 # Aciklama: Test-only migration candidate; merge oncesi kaldirilir
 # Bagimli Oldugu Katman: Tool | Security
 
@@ -34,7 +34,7 @@ jobs:
           python3 - <<'PY'
           import json
           import pathlib
-          changes = json.loads(r'''{"rust/crates/package-engine/Cargo.toml":[["# Version: 0.3.6","# Version: 0.3.7"],["zip = { version = \"6\", default-features = false, features = [\"deflate\"] }","zip = { version = \"9.0.5\", default-features = false, features = [\"deflate\"] }"]],"rust/crates/package-engine/src/lib.rs":[["// Version: 1.0.31","// Version: 1.0.32"],["    let (metadata_index, entry_point) =\n        read_and_validate_package_metadata(&mut archive, expected_package_id, expected_version)?;\n    if archive.len() > limits.maximum_entries {","    if archive.len() > limits.maximum_entries {"],["    let mut entries = Vec::with_capacity(archive.len());","    archive\n        .validate_header_consistency()\n        .map_err(PackageEngineError::Archive)?;\n    let (metadata_index, entry_point) =\n        read_and_validate_package_metadata(&mut archive, expected_package_id, expected_version)?;\n    let mut entries = Vec::with_capacity(archive.len());"],["        let raw_name = entry.name();","        let raw_name = entry.name().map_err(PackageEngineError::Archive)?;"]],"rust/crates/package-engine/src/setup_bundle.rs":[["// Version: 0.2.0","// Version: 0.2.1"],["    let allowed = [\n        BUNDLE_METADATA_ENTRY,","    archive\n        .validate_header_consistency()\n        .map_err(SetupBundleError::Archive)?;\n    let allowed = [\n        BUNDLE_METADATA_ENTRY,"],["        let name = entry.name().to_owned();","        let name = entry.name().map_err(SetupBundleError::Archive)?.into_owned();"]],"rust/crates/package-engine/src/unsigned_setup.rs":[["// Version: 0.3.2","// Version: 0.3.3"],["    let mut zip = ZipArchive::new(file).map_err(PackageEngineError::Archive)?;\n    let mut entry = zip","    let mut zip = ZipArchive::new(file).map_err(PackageEngineError::Archive)?;\n    if zip.len() > PackageExtractionLimits::default().maximum_entries {\n        return Err(invalid(\"unsigned local package entry count exceeds the limit\"));\n    }\n    zip.validate_header_consistency()\n        .map_err(PackageEngineError::Archive)?;\n    let mut entry = zip"]]}''')
+          changes = json.loads(r'''{"rust/crates/package-engine/Cargo.toml":[["# Version: 0.3.6","# Version: 0.3.7"],["zip = { version = \"6\", default-features = false, features = [\"deflate\"] }","zip = { version = \"=9.9.0\", default-features = false, features = [\"deflate\"] }"]],"rust/crates/package-engine/src/lib.rs":[["// Version: 1.0.31","// Version: 1.0.32"],["    let (metadata_index, entry_point) =\n        read_and_validate_package_metadata(&mut archive, expected_package_id, expected_version)?;\n    if archive.len() > limits.maximum_entries {","    if archive.len() > limits.maximum_entries {"],["    let mut entries = Vec::with_capacity(archive.len());","    archive\n        .validate_header_consistency()\n        .map_err(PackageEngineError::Archive)?;\n    let (metadata_index, entry_point) =\n        read_and_validate_package_metadata(&mut archive, expected_package_id, expected_version)?;\n    let mut entries = Vec::with_capacity(archive.len());"],["        let raw_name = entry.name();","        let raw_name = entry.name().map_err(PackageEngineError::Archive)?;"]],"rust/crates/package-engine/src/setup_bundle.rs":[["// Version: 0.2.0","// Version: 0.2.1"],["    let allowed = [\n        BUNDLE_METADATA_ENTRY,","    archive\n        .validate_header_consistency()\n        .map_err(SetupBundleError::Archive)?;\n    let allowed = [\n        BUNDLE_METADATA_ENTRY,"],["        let name = entry.name().to_owned();","        let name = entry.name().map_err(SetupBundleError::Archive)?.into_owned();"]],"rust/crates/package-engine/src/unsigned_setup.rs":[["// Version: 0.3.2","// Version: 0.3.3"],["    let mut zip = ZipArchive::new(file).map_err(PackageEngineError::Archive)?;\n    let mut entry = zip","    let mut zip = ZipArchive::new(file).map_err(PackageEngineError::Archive)?;\n    if zip.len() > PackageExtractionLimits::default().maximum_entries {\n        return Err(invalid(\"unsigned local package entry count exceeds the limit\"));\n    }\n    zip.validate_header_consistency()\n        .map_err(PackageEngineError::Archive)?;\n    let mut entry = zip"]]}''')
           for name, replacements in changes.items():
               path = pathlib.Path(name)
               text = path.read_text(encoding="utf-8")
@@ -70,7 +70,7 @@ jobs:
           }
           ''')
           PY
-          cargo update --manifest-path rust/Cargo.toml -p zip --precise 9.0.5
+          cargo update --manifest-path rust/Cargo.toml -p zip --precise 9.9.0
           cargo fmt --manifest-path rust/Cargo.toml --all
           git diff --check
           python3 - <<'PY'
@@ -82,11 +82,12 @@ jobs:
           if actual != expected:
               raise SystemExit(f"Unexpected changed paths: {actual}")
           lock = tomllib.loads(pathlib.Path("rust/Cargo.lock").read_text())
-          if [p["version"] for p in lock["package"] if p["name"] == "zip"] != ["9.0.5"]:
+          if [p["version"] for p in lock["package"] if p["name"] == "zip"] != ["9.9.0"]:
               raise SystemExit("Unexpected ZIP resolution")
           PY
           cargo tree --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-package-engine -e features -i zip
           git diff --stat
+          git diff --binary
           mkdir -p "$RUNNER_TEMP/zip9-candidate"
           git diff --binary > "$RUNNER_TEMP/zip9-candidate/migration.patch"
           git rev-parse HEAD > "$RUNNER_TEMP/zip9-candidate/checkout-sha.txt"
