@@ -362,11 +362,7 @@ pub fn prepare_protocol_registration(
         .ok_or(invalid("protocol root path must be Unicode"))?;
     let ordinary = canonical.strip_prefix(r"\\?\").unwrap_or(canonical);
     let bytes = ordinary.as_bytes();
-    if bytes.len() < 4
-        || !bytes[0].is_ascii_alphabetic()
-        || bytes[1] != b':'
-        || bytes[2] != b'\\'
-    {
+    if bytes.len() < 4 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
         return Err(invalid("protocol root is not an ordinary drive path"));
     }
     let target = pin_published_integration_target(Path::new(ordinary), expected)?;
