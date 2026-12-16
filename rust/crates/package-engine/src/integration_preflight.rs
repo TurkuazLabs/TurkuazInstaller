@@ -1,8 +1,8 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/integration_preflight.rs
 // Amac: Signed Windows integration EXE hedeflerini payload icinde salt okunur dogrulamak
 // Modul - Rust Package Service
-// Version: 0.1.3
-// Aciklama: Bos hedef ve Windows hard-link reddi; salt okunur SHA-256 kaniti
+// Version: 0.1.4
+// Aciklama: Salt okunur hedef kaniti, protokol cakisma ve komut hazirligi
 // Bagimli Oldugu Katman: Service | Security
 
 use std::{
@@ -312,6 +312,100 @@ pub fn pin_published_integration_target(
     })
 }
 
+/// Read-only protocol preparation. Retain the verified executable and its
+/// ancestors until the caller finishes using this evidence. This does not
+/// establish registry ownership or authorize registry changes.
+#[cfg(windows)]
+pub struct PreparedProtocolRegistration {
+    scheme: String,
+    command: String,
+    target: PinnedIntegrationTarget,
+}
+
+#[cfg(windows)]
+impl PreparedProtocolRegistration {
+    pub fn scheme(&self) -> &str {
+        &self.scheme
+    }
+
+    pub fn command(&self) -> &str {
+        &self.command
+    }
+
+    pub fn target(&self) -> &PinnedIntegrationTarget {
+        &self.target
+    }
+}
+
+/// @dev-id TI-PROTOCOL-COMMAND-001
+/// Bind a typed protocol action to the exact verified publication target.
+/// No manifest-provided command or argument string is accepted. The handler
+/// itself must validate untrusted URI input and reject unexpected arguments;
+/// quoting the Windows shell placeholder alone cannot enforce that contract.
+#[cfg(windows)]
+pub fn prepare_protocol_registration(
+    root: &Path,
+    protocol: &turkuaz_installer_domain::integrations::WindowsProtocolIntegration,
+    expected: &IntegrationTargetEvidence,
+) -> Result<PreparedProtocolRegistration, PackageEngineError> {
+    if protocol.executable_relative_path() != expected.relative_path {
+        return Err(invalid("protocol target does not match staged evidence"));
+    }
+    let target = pin_published_integration_target(root, expected)?;
+    let executable = target
+        .path()
+        .to_str()
+        .ok_or(invalid("protocol executable path must be Unicode"))?;
+    let command = protocol_command(executable)?;
+    preflight_new_protocol_registration(protocol)?;
+    Ok(PreparedProtocolRegistration {
+        scheme: protocol.scheme().to_owned(),
+        command,
+        target,
+    })
+}
+
+#[cfg(any(windows, test))]
+fn protocol_command(executable: &str) -> Result<String, PackageEngineError> {
+    // Only ordinary absolute local drive paths. Reject device/UNC paths,
+    // relative paths, percent substitutions, and ambiguous path syntax.
+    let bytes = executable.as_bytes();
+    if bytes.len() < 4
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || bytes[2] != b'\\'
+        || executable.contains(['%', '/', '~'])
+        || executable.chars().any(char::is_control)
+        || !executable.to_ascii_lowercase().ends_with(".exe")
+    {
+        return Err(invalid("unsafe protocol executable path"));
+    }
+    let relative = executable[3..].replace('\\', "/");
+    validate_archive_path(&relative)?;
+    if relative.split('/').any(|segment| {
+        segment.starts_with(' ')
+            || matches!(
+                segment
+                    .split('.')
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_uppercase()
+                    .as_str(),
+                "CONIN$" | "CONOUT$"
+            )
+    }) {
+        return Err(invalid("ambiguous protocol executable path"));
+    }
+
+    // REG_SZ command template, not a shell script. The only placeholder is
+    // the operating system's URI argument; the executable is always quoted.
+    let command = format!("\"{executable}\" \"%1\"");
+    if command.encode_utf16().count() >= 32_767 {
+        return Err(invalid("protocol command exceeds Windows command limit"));
+    }
+    Ok(command)
+}
+
 // Resolve exact stored names rather than accepting case-folded aliases or
 // filesystem short names. No mutation. A later live-handle adapter is required
 // to close path/open races in an installed publication.
@@ -447,6 +541,66 @@ mod tests {
 
         preflight_new_protocol_registration(&protocol).unwrap();
         preflight_new_protocol_registration(&protocol).unwrap();
+    }
+
+    #[test]
+    fn protocol_command_uses_only_quoted_executable_and_fixed_uri_placeholder() {
+        assert_eq!(
+            protocol_command(r"C:\Program Files\Turkuaz\Uygulama.EXE").unwrap(),
+            r#""C:\Program Files\Turkuaz\Uygulama.EXE" "%1""#
+        );
+        assert_eq!(
+            protocol_command(r"D:\Türkçe klasör\uygulama.exe").unwrap(),
+            r#""D:\Türkçe klasör\uygulama.exe" "%1""#
+        );
+        for path in [
+            r"bin\app.exe",
+            r"C:app.exe",
+            r"\\server\share\app.exe",
+            r"\\?\C:\app.exe",
+            r"C:\bin\..\app.exe",
+            r"C:\bin.\app.exe",
+            r"C:\bin\ app.exe",
+            r"C:\bin\app%1.exe",
+            r"C:\bin\app%PATH%.exe",
+            r"C:\PROGRA~1\app.exe",
+            r"C:\bin\app.exe:stream",
+            r"C:\bin\CONIN$.exe",
+            r#"C:\bin\app".exe"#,
+            "C:\\bin\\app\n.exe",
+            r"C:\bin\app.cmd",
+        ] {
+            assert!(protocol_command(path).is_err(), "{path:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn protocol_preparation_binds_exact_target_and_retains_verified_handle() {
+        let root = fixture();
+        let id = Uuid::new_v4().simple().to_string();
+        let scheme = format!("tz-{}", &id[..24]);
+        let protocol = WindowsProtocolIntegration::new(&scheme, "bin/app.exe").unwrap();
+        let evidence = inspect_policy(&root, &policy("bin/app.exe")).unwrap();
+        let mut wrong = evidence[0].clone();
+        wrong.relative_path = "bin/APP.exe".to_owned();
+        assert!(prepare_protocol_registration(&root, &protocol, &wrong).is_err());
+        let mut wrong = evidence[0].clone();
+        wrong.sha256 = "0".repeat(64);
+        assert!(prepare_protocol_registration(&root, &protocol, &wrong).is_err());
+
+        let prepared = prepare_protocol_registration(&root, &protocol, &evidence[0]).unwrap();
+        assert_eq!(prepared.scheme(), scheme);
+        assert_eq!(prepared.target().evidence(), &evidence[0]);
+        assert_eq!(
+            prepared.command(),
+            protocol_command(prepared.target().path().to_str().unwrap()).unwrap()
+        );
+        assert!(fs::write(root.join("bin/app.exe"), b"changed").is_err());
+        drop(prepared);
+        assert_eq!(fs::read(root.join("bin/app.exe")).unwrap(), b"fixture");
+        preflight_new_protocol_registration(&protocol).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
