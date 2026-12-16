@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/integration_preflight.rs
 // Amac: Signed Windows integration EXE hedeflerini payload icinde salt okunur dogrulamak
 // Modul - Rust Package Service
-// Version: 0.1.2
+// Version: 0.1.3
 // Aciklama: Bos hedef ve Windows hard-link reddi; salt okunur SHA-256 kaniti
 // Bagimli Oldugu Katman: Service | Security
 
@@ -147,6 +147,75 @@ fn inspect_policy(
         );
     }
     Ok(targets.into_values().collect())
+}
+
+/// @dev-id TI-PROTOCOL-PREFLIGHT-001
+/// Check for existing protocol/class registrations before a new HKCU install.
+/// This is a read-only conflict check, not a reservation or ownership proof.
+/// A future writer must recheck under its operation lock and refuse existing
+/// keys atomically; this does not enable protocol actions in the workflow.
+#[cfg(windows)]
+pub fn preflight_new_protocol_registration(
+    protocol: &turkuaz_installer_domain::integrations::WindowsProtocolIntegration,
+) -> Result<(), PackageEngineError> {
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+    };
+
+    let classes = format!(r"Software\Classes\{}", protocol.scheme());
+    let association = format!(
+        r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\{}",
+        protocol.scheme()
+    );
+    for view in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
+        for (hive, path) in [
+            (HKEY_CURRENT_USER, classes.as_str()),
+            (HKEY_LOCAL_MACHINE, classes.as_str()),
+            (HKEY_CURRENT_USER, association.as_str()),
+        ] {
+            if protocol_registry_key_exists(hive, path, view)? {
+                return Err(invalid(
+                    "protocol registration conflicts with an existing key",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn protocol_registry_key_exists(
+    hive: windows_sys::Win32::System::Registry::HKEY,
+    path: &str,
+    view: windows_sys::Win32::System::Registry::REG_SAM_FLAGS,
+) -> Result<bool, PackageEngineError> {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS},
+        System::Registry::{KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW},
+    };
+
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut key = std::ptr::null_mut();
+    // SAFETY: the path is NUL-terminated and the output handle is writable.
+    // Only query access is requested; no registry key is created or changed.
+    let status =
+        unsafe { RegOpenKeyExW(hive, wide.as_ptr(), 0, KEY_QUERY_VALUE | view, &mut key) };
+    match status {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(false),
+        ERROR_SUCCESS => {
+            // SAFETY: the successful open returned an owned registry handle.
+            let closed = unsafe { RegCloseKey(key) };
+            if closed != ERROR_SUCCESS {
+                return Err(PackageEngineError::Io(io::Error::from_raw_os_error(
+                    closed as i32,
+                )));
+            }
+            Ok(true)
+        }
+        error => Err(PackageEngineError::Io(io::Error::from_raw_os_error(
+            error as i32,
+        ))),
+    }
 }
 
 /// Windows evidence for a published integration target, retaining read-only
@@ -358,6 +427,26 @@ mod tests {
         assert_eq!(pin.evidence(), &evidence[0]);
         drop(pin);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    // @dev-id TI-PROTOCOL-PREFLIGHT-TEST-001
+    #[cfg(windows)]
+    #[test]
+    fn existing_http_registration_is_never_claimed_by_new_protocol() {
+        let protocol = WindowsProtocolIntegration::new("http", "bin/app.exe").unwrap();
+        assert!(preflight_new_protocol_registration(&protocol).is_err());
+    }
+
+    // @dev-id TI-PROTOCOL-PREFLIGHT-TEST-002
+    #[cfg(windows)]
+    #[test]
+    fn unused_protocol_probe_does_not_create_registration() {
+        let id = Uuid::new_v4().simple().to_string();
+        let scheme = format!("tz-{}", &id[..24]);
+        let protocol = WindowsProtocolIntegration::new(&scheme, "bin/app.exe").unwrap();
+
+        preflight_new_protocol_registration(&protocol).unwrap();
+        preflight_new_protocol_registration(&protocol).unwrap();
     }
 
     #[cfg(unix)]
