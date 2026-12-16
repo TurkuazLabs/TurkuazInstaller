@@ -2,12 +2,21 @@
 Dosya Yolu: REPO_ROOT/rust/RUST_READINESS.md
 Amac: Community Rust test kaniti ve production kabul eksiklerini ayri izlemek
 Modul - Markdown
-Version: 1.2.58
+Version: 1.2.59
 Aciklama: v0.2.24 RC kaniti, yerel installer ve production kabul kapilari
 Bagimli Oldugu Katman: Documentation | QA | Release
 -->
 
 # Rust Installer - Kanitlanmis durum ve production sinirlari
+
+## Aktif durum - 16 Aralik 2026
+
+`02836a513aa2a08ed06707b6dee87465b13d0250` main ve [RC1 tag](https://github.com/TurkuazLabs/TurkuazInstaller/releases/tag/v0.2.24-rc.1) ile eslesir.
+[CI #49631714998](https://github.com/TurkuazLabs/TurkuazInstaller/actions/runs/49631714998) Linux/Windows SUCCESS. Alti Windows x64 ZIP'i test pre-release olarak yayimlandi.
+Guncel paket kimligi ve Windows kabul komutlari [RELEASE_CANDIDATE.md](RELEASE_CANDIDATE.md)
+belgesindedir. Manuel Windows 10/11 UAT, gercek yayinci imzasi, security
+review, pilot ve production adapter kabul kapilari acik kalir.
+Asagidaki eski CI kayitlari kendi commit'lerine ait tarihsel kanittir.
 
 Bu belgenin tarihsel referansi **4 Kasim 2026** tarihinde `ed2724609e311f6d31aefbfab9a0ec497179ed81`
 revizyonunda [CI #41913467340](https://github.com/TurkuazLabs/TurkuazInstaller/actions/runs/41913467340)

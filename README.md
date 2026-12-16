@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/README.md
 Amac: TurkuazInstaller Community Rust projesi, kurulum ve dogrulama giris sayfasi
 Modul - Markdown
-Version: 2.3.2
+Version: 2.3.3
 Aciklama: Aktif Rust uygulamasi, v0.2.24 RC kaniti ve production sinirlari
 Bagimli Oldugu Katman: Documentation
 -->
@@ -35,9 +35,10 @@ olusturulur. Community kodu private Pro deposuna bagli degildir.
 
 ### Studio'da standart kurulum hazirlama
 
-1. Windows icin hazirlanmis **test artifact** ZIP'ini
-   [GitHub Actions](https://github.com/TurkuazLabs/TurkuazInstaller/actions)
-   sayfasindaki basarili `Rust Migration CI` calismasindan indirin.
+1. Windows x64 icin [v0.2.24-rc.1 test on surumunu](https://github.com/TurkuazLabs/TurkuazInstaller/releases/tag/v0.2.24-rc.1)
+   indirin. Setup Studio, `turkuaz-setup-builder-v0.2.24-windows-x64.zip`
+   icindedir. Izole Windows VM'de calistirmadan once alti ZIP'i ve
+   envanteri [RC dogrulama adimlari](rust/RELEASE_CANDIDATE.md) ile kontrol edin.
 2. Studio'da **Tam Kurulum** projesi acin; urun kimligini, surumu,
    uygulama dosyalarini ve varsa ana EXE'yi belirleyin.
 3. **03 Kurulum tasarimi** bolumunde kuruluma ait sayfalari ve
@@ -75,6 +76,12 @@ cargo build --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --
 ```
 
 ## Dogrulama: CI ile production kabulu ayni degil
+
+**16 Aralik 2026 RC1:** `main`, RC1 tag'i ve [Linux/Windows CI #49631714998](https://github.com/TurkuazLabs/TurkuazInstaller/actions/runs/49631714998)
+`02836a513aa2a08ed06707b6dee87465b13d0250` commit'inde eslesiyor. Iki CI job'i SUCCESS;
+6 Windows x64 ZIP'i test amacli GitHub pre-release olarak yayimlandi.
+Gercek Windows 10/11 manuel UAT, production yayinci imzasi ve pilot
+henuz kabul edilmedi. Asagidaki eski CI kayitlari tarihsel kanittir.
 
 **4 Kasim 2026 kod referansi:** `ed2724609e311f6d31aefbfab9a0ec497179ed81`
 icin [Linux ve Windows CI #41913467340](https://github.com/TurkuazLabs/TurkuazInstaller/actions/runs/41913467340)
