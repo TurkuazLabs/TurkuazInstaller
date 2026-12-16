@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_shortcuts.rs
 // Amac: Yerel Rust setup icin kullaniciya ait Windows kisayollari olusturmak
 // Modul - Rust Windows Shell Adapter
-// Version: 0.1.69
+// Version: 0.1.70
 // Aciklama: Urun adi + Kaldir kisayolu, eski LNK uyumu ve yabanci kisayol korumasi
 // Bagimli Oldugu Katman: Adapter | Security
 
@@ -3435,8 +3435,16 @@ mod tests {
                         )
                     });
                     prepared.remove().unwrap_or_else(|error| {
+                        use std::os::windows::fs::MetadataExt;
+
+                        // Diagnostic observation only, after the failed handle
+                        // operation. Never use this path for deletion or retry.
+                        let link_path = folder.path().join(format!("{}.lnk", action.name()));
+                        let attributes = fs::symlink_metadata(link_path)
+                            .map(|metadata| metadata.file_attributes())
+                            .map_err(|error| error.raw_os_error());
                         panic!(
-                            "boundary {boundary:?}, action {} ({index}): verified handle disposition failed: {error:?}",
+                            "boundary {boundary:?}, action {} ({index}): verified handle disposition failed: {error:?}; post-failure attributes: {attributes:?}",
                             action.id()
                         )
                     });

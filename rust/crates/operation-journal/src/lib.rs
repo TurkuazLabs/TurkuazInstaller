@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/lib.rs
 // Amac: Install workflow recovery icin operation checkpointlerini kalici JSON journalda saklamak
 // Modul - Rust Library
-// Version: 0.4.17
+// Version: 0.4.18
 // Aciklama: Bounded journal, Windows write-through replace ve Unix dizin sync
 // Bagimli Oldugu Katman: Repo
 
@@ -1452,6 +1452,174 @@ mod tests {
                     .await
                     .is_err()
             );
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // @dev-id TI-SCOPED-REMOVAL-RECOVERY-001
+    #[test]
+    fn scoped_cleanup_and_receipt_recover_from_each_durable_checkpoint() {
+        let root = temporary_directory();
+        let reopen = || {
+            JsonOperationJournalRepository::new(
+                JsonOperationJournalRepositoryOptions::new(&root).unwrap(),
+            )
+        };
+        block_on(async {
+            let mut entry = sample_entry("ci.scoped-cleanup");
+            entry.operation = InstallerOperationType::Uninstall;
+            entry.phase = InstallerOperationPhase::ApplyingIntegrations;
+            entry.shortcut_removal_plan = Some(shortcut_removal::tests::scoped_fixture());
+            reopen()
+                .save_shortcut_removal_checkpoint(&entry)
+                .await
+                .unwrap();
+
+            // Reopen the repository after each transition instead of retaining
+            // the in-memory plan. No payload or Windows object is mutated here.
+            for advance in [
+                ShortcutRemovalPlan::begin_scoped_link,
+                ShortcutRemovalPlan::confirm_scoped_link,
+                ShortcutRemovalPlan::begin_scoped_quarantine,
+                ShortcutRemovalPlan::confirm_scoped_quarantine,
+                ShortcutRemovalPlan::begin_scoped_state_removal,
+                ShortcutRemovalPlan::confirm_scoped_state_removal,
+                ShortcutRemovalPlan::begin_scoped_payload_file,
+                ShortcutRemovalPlan::confirm_scoped_payload_file,
+                ShortcutRemovalPlan::begin_scoped_payload_file,
+                ShortcutRemovalPlan::confirm_scoped_payload_file,
+            ] {
+                let repository = reopen();
+                entry = repository.get(&entry.package_id).await.unwrap().unwrap();
+                advance(entry.shortcut_removal_plan.as_mut().unwrap()).unwrap();
+                repository
+                    .save_shortcut_removal_checkpoint(&entry)
+                    .await
+                    .unwrap();
+            }
+            entry = reopen().get(&entry.package_id).await.unwrap().unwrap();
+            entry
+                .shortcut_removal_plan
+                .as_mut()
+                .unwrap()
+                .reserve_scoped_cleanup(shortcut_removal::tests::scoped_cleanup_fixture())
+                .unwrap();
+            reopen()
+                .save_shortcut_removal_checkpoint(&entry)
+                .await
+                .unwrap();
+
+            let path = root.join("ci.scoped-cleanup.json");
+            for index in 0..8 {
+                let repository = reopen();
+                let before = repository.get(&entry.package_id).await.unwrap().unwrap();
+                let mut pending = before.clone();
+                pending
+                    .shortcut_removal_plan
+                    .as_mut()
+                    .unwrap()
+                    .begin_scoped_cleanup_step()
+                    .unwrap();
+                let mut confirmed = pending.clone();
+                confirmed
+                    .shortcut_removal_plan
+                    .as_mut()
+                    .unwrap()
+                    .confirm_scoped_cleanup_step()
+                    .unwrap();
+
+                let bytes = std::fs::read(&path).unwrap();
+                assert!(
+                    repository
+                        .save_shortcut_removal_checkpoint(&confirmed)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), bytes);
+                repository
+                    .save_shortcut_removal_checkpoint(&pending)
+                    .await
+                    .unwrap();
+
+                let repository = reopen();
+                let stored = repository.get(&entry.package_id).await.unwrap().unwrap();
+                assert_eq!(stored.shortcut_removal_plan, pending.shortcut_removal_plan);
+                assert!(
+                    stored
+                        .shortcut_removal_plan
+                        .as_ref()
+                        .unwrap()
+                        .scoped_cleanup_pending()
+                );
+                assert!(
+                    repository
+                        .finish_shortcut_removal_checkpoint(&stored)
+                        .await
+                        .is_err()
+                );
+                repository
+                    .save_shortcut_removal_checkpoint(&confirmed)
+                    .await
+                    .unwrap();
+
+                let repository = reopen();
+                let bytes = std::fs::read(&path).unwrap();
+                assert!(
+                    repository
+                        .save_shortcut_removal_checkpoint(&pending)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), bytes);
+                let stored = repository.get(&entry.package_id).await.unwrap().unwrap();
+                let plan = stored.shortcut_removal_plan.as_ref().unwrap();
+                assert_eq!(plan.scoped_cleanup_confirmed(), index + 1);
+                assert!(!plan.scoped_cleanup_pending());
+                assert!(!plan.is_complete());
+            }
+
+            for advance in [
+                ShortcutRemovalPlan::confirm_scoped_cleanup_boundary,
+                ShortcutRemovalPlan::begin_scoped_receipt_removal,
+                ShortcutRemovalPlan::confirm_scoped_receipt_removal,
+            ] {
+                let repository = reopen();
+                entry = repository.get(&entry.package_id).await.unwrap().unwrap();
+                assert!(
+                    repository
+                        .finish_shortcut_removal_checkpoint(&entry)
+                        .await
+                        .is_err()
+                );
+                advance(entry.shortcut_removal_plan.as_mut().unwrap()).unwrap();
+                repository
+                    .save_shortcut_removal_checkpoint(&entry)
+                    .await
+                    .unwrap();
+            }
+            let repository = reopen();
+            let completed = repository.get(&entry.package_id).await.unwrap().unwrap();
+            assert!(
+                completed
+                    .shortcut_removal_plan
+                    .as_ref()
+                    .unwrap()
+                    .is_complete()
+            );
+            let mut wrong_operation = completed.clone();
+            wrong_operation.operation_id = Uuid::new_v4();
+            assert!(
+                repository
+                    .finish_shortcut_removal_checkpoint(&wrong_operation)
+                    .await
+                    .is_err()
+            );
+            assert!(path.is_file());
+            repository
+                .finish_shortcut_removal_checkpoint(&completed)
+                .await
+                .unwrap();
+            assert!(reopen().get(&entry.package_id).await.unwrap().is_none());
         });
         std::fs::remove_dir_all(root).unwrap();
     }

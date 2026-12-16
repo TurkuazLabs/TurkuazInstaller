@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/local_install_receipt.rs
 // Amac: Imzasiz yerel kurulumun sahip oldugu payload dosyalarini guvenli kaydetmek ve kaldirmak
 // Modul - Rust Package Lifecycle Service
-// Version: 0.1.24
+// Version: 0.1.25
 // Aciklama: Windows DELETE yetkisi on kontrolu ve handle ile envanter silme
 // Bagimli Oldugu Katman: Service | Security
 
@@ -1252,6 +1252,73 @@ mod tests {
         assert!(uninstall_local_install(&target, "other.package").is_err());
         assert!(target.join(RECORD_NAME).exists());
         fs::remove_dir_all(base).expect("cleanup");
+    }
+
+    // @dev-id TI-LOCAL-UNINSTALL-RETRY-001
+    #[test]
+    fn local_uninstall_rejects_late_same_size_change_before_removing_any_file() {
+        let base = std::env::temp_dir().join(format!("turkuaz-retry-{}", Uuid::new_v4()));
+        let target = base.join("installed");
+        fs::create_dir_all(target.join("bin")).unwrap();
+        let early = target.join("bin/a.txt");
+        let late = target.join("bin/z.txt");
+        fs::write(&early, b"first").unwrap();
+        fs::write(&late, b"valid").unwrap();
+        write_local_install_record(&target, "qa.retry", "1.0.0").unwrap();
+        let receipt = target.join(RECORD_NAME);
+        let original_receipt = fs::read(&receipt).unwrap();
+        let user = target.join("bin/user.txt");
+        fs::write(&user, b"user data").unwrap();
+        fs::write(&late, b"other").unwrap();
+
+        assert!(uninstall_local_install(&target, "qa.retry").is_err());
+        assert_eq!(fs::read(&early).unwrap(), b"first");
+        assert_eq!(fs::read(&late).unwrap(), b"other");
+        assert_eq!(fs::read(&user).unwrap(), b"user data");
+        assert_eq!(fs::read(&receipt).unwrap(), original_receipt);
+
+        fs::write(&late, b"valid").unwrap();
+        let summary = uninstall_local_install(&target, "qa.retry").unwrap();
+        assert_eq!(summary.removed_files, 2);
+        assert!(summary.retained_unknown_files);
+        assert!(!early.exists());
+        assert!(!late.exists());
+        assert!(!receipt.exists());
+        assert_eq!(fs::read(&user).unwrap(), b"user data");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    // @dev-id TI-LOCAL-UNINSTALL-RETRY-002
+    #[test]
+    fn local_uninstall_retries_missing_payload_without_removing_user_data() {
+        let base = std::env::temp_dir().join(format!("turkuaz-retry-{}", Uuid::new_v4()));
+        let target = base.join("installed");
+        fs::create_dir_all(target.join("bin")).unwrap();
+        fs::create_dir_all(target.join("empty-after-removal")).unwrap();
+        let early = target.join("bin/a.txt");
+        let remaining = target.join("empty-after-removal/z.txt");
+        fs::write(&early, b"first").unwrap();
+        fs::write(&remaining, b"remaining").unwrap();
+        write_local_install_record(&target, "qa.retry", "1.0.0").unwrap();
+        let user = target.join("bin/user.txt");
+        fs::write(&user, b"user data").unwrap();
+
+        // Model an interrupted payload deletion before receipt disposition.
+        // This is a filesystem fixture, not a simulated power-loss test.
+        fs::remove_file(&early).unwrap();
+        let summary = uninstall_local_install(&target, "qa.retry").unwrap();
+        assert_eq!(summary.removed_files, 1);
+        assert!(summary.retained_unknown_files);
+        assert!(!early.exists());
+        assert!(!remaining.exists());
+        assert!(!target.join("empty-after-removal").exists());
+        assert!(!target.join(RECORD_NAME).exists());
+        assert_eq!(fs::read(&user).unwrap(), b"user data");
+
+        // Without a receipt a second call must not treat user data as owned.
+        assert!(uninstall_local_install(&target, "qa.retry").is_err());
+        assert_eq!(fs::read(&user).unwrap(), b"user data");
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[cfg(windows)]
