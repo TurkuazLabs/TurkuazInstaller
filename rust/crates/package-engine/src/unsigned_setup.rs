@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/unsigned_setup.rs
 // Amac: NSIS olmadan yalniz yerel standart kurulum icin .tzpkg gomulu EXE uretmek
 // Modul - Rust Package Engine
-// Version: 0.3.2
+// Version: 0.3.3
 // Aciklama: Imzasiz yerel EXE butunluk kontrolu; imzali release/trust asla atlanmaz
 // Bagimli Oldugu Katman: Service | Tool
 
@@ -342,6 +342,13 @@ pub struct UnsignedLocalIdentity {
 fn read_identity(package: &Path) -> Result<UnsignedLocalIdentity, PackageEngineError> {
     let file = fs::File::open(package).map_err(PackageEngineError::Io)?;
     let mut zip = ZipArchive::new(file).map_err(PackageEngineError::Archive)?;
+    if zip.len() > PackageExtractionLimits::default().maximum_entries {
+        return Err(invalid(
+            "unsigned local package entry count exceeds the limit",
+        ));
+    }
+    zip.validate_header_consistency()
+        .map_err(PackageEngineError::Archive)?;
     let mut entry = zip
         .by_name(PACKAGE_METADATA_ENTRY)
         .map_err(PackageEngineError::Archive)?;
