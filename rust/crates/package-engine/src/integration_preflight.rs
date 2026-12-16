@@ -1,8 +1,8 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/integration_preflight.rs
 // Amac: Signed Windows integration EXE hedeflerini payload icinde salt okunur dogrulamak
 // Modul - Rust Package Service
-// Version: 0.1.4
-// Aciklama: Salt okunur hedef kaniti, protokol cakisma ve komut hazirligi
+// Version: 0.1.5
+// Aciklama: Protokol hedef kaniti ve sahiplik rezervasyonu; handler yayini kapali
 // Bagimli Oldugu Katman: Service | Security
 
 use std::{
@@ -365,6 +365,151 @@ pub fn prepare_protocol_registration(
     })
 }
 
+/// @dev-id TI-PROTOCOL-OWNER-001
+/// Build an exact marker for a future durable registration intent. The
+/// caller must independently verify the signed manifest and trust policy;
+/// a marker is a correlation value, not authentication or authorization.
+#[cfg(windows)]
+pub fn protocol_reservation_marker(
+    prepared: &PreparedProtocolRegistration,
+    release: &PackageRelease,
+    operation: uuid::Uuid,
+    manifest: &turkuaz_installer_domain::artifact_digest::ArtifactDigest,
+    trust_policy: &turkuaz_installer_domain::artifact_digest::ArtifactDigest,
+) -> Result<String, PackageEngineError> {
+    if operation.is_nil()
+        || !release
+            .install()
+            .windows_integration()
+            .protocols()
+            .iter()
+            .any(|action| {
+                action.scheme() == prepared.scheme()
+                    && action.executable_relative_path()
+                        == prepared.target().evidence().relative_path
+            })
+    {
+        return Err(invalid("protocol reservation release or operation mismatch"));
+    }
+    let user = crate::current_user_sid_sha256()?;
+    let version = release.version().to_string();
+    let operation = operation.to_string();
+    let size = prepared.target().evidence().size_bytes.to_string();
+    let mut hash = Sha256::new();
+    for field in [
+        "turkuaz-protocol-reservation-v1",
+        release.package_id().as_str(),
+        version.as_str(),
+        release.artifact().digest().as_str(),
+        manifest.as_str(),
+        trust_policy.as_str(),
+        operation.as_str(),
+        user.as_str(),
+        prepared.scheme(),
+        prepared.target().root_object_id(),
+        prepared.target().evidence().relative_path.as_str(),
+        prepared.target().evidence().sha256.as_str(),
+        size.as_str(),
+        prepared.command(),
+    ] {
+        // Length framing prevents two different field sequences from aliasing.
+        hash.update((field.len() as u64).to_le_bytes());
+        hash.update(field.as_bytes());
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+// The reservation primitive is deliberately test-only until the signed
+// workflow has a durable protocol intent and a trusted HKCU parent handle.
+// Never create a command/default/URL Protocol value at this boundary.
+#[cfg(all(windows, test))]
+fn reserve_protocol_key(
+    parent: windows_sys::Win32::System::Registry::HKEY,
+    protocol: &turkuaz_installer_domain::integrations::WindowsProtocolIntegration,
+    marker: &str,
+) -> Result<(), PackageEngineError> {
+    use windows_sys::Win32::{
+        Foundation::ERROR_SUCCESS,
+        System::Registry::{
+            KEY_QUERY_VALUE, KEY_SET_VALUE, REG_CREATED_NEW_KEY, REG_OPTION_VOLATILE, REG_SZ,
+            RegCloseKey, RegCreateKeyExW, RegSetValueExW,
+        },
+    };
+
+    if marker.len() != 64
+        || !marker
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    {
+        return Err(invalid("invalid protocol reservation marker"));
+    }
+    let name: Vec<u16> = protocol
+        .scheme()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut key = std::ptr::null_mut();
+    let mut disposition = 0;
+    // SAFETY: the test owns the live parent handle; the typed scheme is a
+    // single NUL-terminated segment, and both output pointers are writable.
+    let status = unsafe {
+        RegCreateKeyExW(
+            parent,
+            name.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_VOLATILE,
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            std::ptr::null(),
+            &mut key,
+            &mut disposition,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(PackageEngineError::Io(io::Error::from_raw_os_error(
+            status as i32,
+        )));
+    }
+    let result = if disposition == REG_CREATED_NEW_KEY {
+        let name: Vec<u16> = "TurkuazInstallerReservation"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let value: Vec<u16> = marker.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: both strings are NUL-terminated; the byte length includes
+        // the terminator and is bounded by the validated marker length.
+        let status = unsafe {
+            RegSetValueExW(
+                key,
+                name.as_ptr(),
+                0,
+                REG_SZ,
+                value.as_ptr().cast(),
+                (value.len() * 2) as u32,
+            )
+        };
+        if status == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            // Fail closed: never delete a possibly modified key on failure.
+            Err(PackageEngineError::Io(io::Error::from_raw_os_error(
+                status as i32,
+            )))
+        }
+    } else {
+        Err(invalid("protocol reservation already exists"))
+    };
+    // SAFETY: a successful create/open returned an owned handle.
+    let closed = unsafe { RegCloseKey(key) };
+    result?;
+    if closed != ERROR_SUCCESS {
+        return Err(PackageEngineError::Io(io::Error::from_raw_os_error(
+            closed as i32,
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(any(windows, test))]
 fn protocol_command(executable: &str) -> Result<String, PackageEngineError> {
     // Only ordinary absolute local drive paths. Reject device/UNC paths,
@@ -601,6 +746,105 @@ mod tests {
         assert_eq!(fs::read(root.join("bin/app.exe")).unwrap(), b"fixture");
         preflight_new_protocol_registration(&protocol).unwrap();
         fs::remove_dir_all(root).unwrap();
+    }
+
+    // A volatile, uniquely named HKCU fixture, NOT Software\Classes.
+    // Never register an active URI handler, even in the hosted test.
+    #[cfg(windows)]
+    #[test]
+    fn protocol_reservation_refuses_existing_key_and_preserves_marker() {
+        use windows_sys::Win32::{
+            Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+            System::Registry::{
+                HKEY_CURRENT_USER, KEY_ALL_ACCESS, KEY_QUERY_VALUE, REG_CREATED_NEW_KEY,
+                REG_OPTION_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteKeyW,
+                RegOpenKeyExW, RegQueryValueExW,
+            },
+        };
+
+        let name = format!(r"Software\TurkuazInstaller-QA-{}", Uuid::new_v4());
+        let wide = |value: &str| {
+            value
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect::<Vec<_>>()
+        };
+        let path = wide(&name);
+        let mut parent = std::ptr::null_mut();
+        let mut disposition = 0;
+        assert_eq!(
+            unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    path.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    REG_OPTION_VOLATILE,
+                    KEY_ALL_ACCESS,
+                    std::ptr::null(),
+                    &mut parent,
+                    &mut disposition,
+                )
+            },
+            ERROR_SUCCESS
+        );
+        assert_eq!(disposition, REG_CREATED_NEW_KEY);
+        let protocol = WindowsProtocolIntegration::new("tz-test", "bin/app.exe").unwrap();
+        assert!(reserve_protocol_key(parent, &protocol, "bad").is_err());
+        reserve_protocol_key(parent, &protocol, &"a".repeat(64)).unwrap();
+        assert!(reserve_protocol_key(parent, &protocol, &"b".repeat(64)).is_err());
+
+        let child = wide(protocol.scheme());
+        let mut key = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { RegOpenKeyExW(parent, child.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) },
+            ERROR_SUCCESS
+        );
+        let marker_name = wide("TurkuazInstallerReservation");
+        let mut kind = 0;
+        let mut value = [0_u16; 65];
+        let mut bytes = (value.len() * 2) as u32;
+        assert_eq!(
+            unsafe {
+                RegQueryValueExW(
+                    key,
+                    marker_name.as_ptr(),
+                    std::ptr::null(),
+                    &mut kind,
+                    value.as_mut_ptr().cast(),
+                    &mut bytes,
+                )
+            },
+            ERROR_SUCCESS
+        );
+        assert_eq!(kind, REG_SZ);
+        assert_eq!(bytes, 130);
+        assert_eq!(value.as_slice(), wide(&"a".repeat(64)).as_slice());
+
+        let url_protocol = wide("URL Protocol");
+        assert_eq!(
+            unsafe {
+                RegQueryValueExW(
+                    key,
+                    url_protocol.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            ERROR_FILE_NOT_FOUND
+        );
+        assert_eq!(unsafe { RegCloseKey(key) }, ERROR_SUCCESS);
+        assert_eq!(
+            unsafe { RegDeleteKeyW(parent, child.as_ptr()) },
+            ERROR_SUCCESS
+        );
+        assert_eq!(unsafe { RegCloseKey(parent) }, ERROR_SUCCESS);
+        assert_eq!(
+            unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, path.as_ptr()) },
+            ERROR_SUCCESS
+        );
     }
 
     #[cfg(unix)]
