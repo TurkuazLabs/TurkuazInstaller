@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/dependency-audit.yml
 # Amac: Rust bagimliliklarinin kilitli surumlerini RustSec ile dogrulamak
 # Modul - GitHub Actions YAML
-# Version: 0.1.0
+# Version: 0.1.1
 # Aciklama: Read-only SCA, exact scanner digest ve rapor artifacti
 # Bagimli Oldugu Katman: Tool | Security
 
@@ -72,9 +72,25 @@ jobs:
           git rev-parse HEAD > "$reports/source-sha.txt"
           sha256sum rust/Cargo.lock > "$reports/lockfile-sha256.txt"
           "$RUNNER_TEMP/cargo-audit" --version > "$reports/scanner-version.txt"
+          # Populate the local index for all locked target dependencies before
+          # using --no-fetch to keep the recorded advisory revision stable.
+          CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse cargo fetch --locked --manifest-path rust/Cargo.toml 2>&1 | tee "$reports/cargo-fetch.log"
+          sha256sum --check "$reports/lockfile-sha256.txt"
           status=0
-          "$RUNNER_TEMP/cargo-audit" audit --file rust/Cargo.lock --db "$database" --no-fetch --json --deny warnings > "$reports/audit.json" || status=$?
+          "$RUNNER_TEMP/cargo-audit" audit --file rust/Cargo.lock --db "$database" --no-fetch --json --deny warnings > "$reports/audit.json" 2> "$reports/scanner-stderr.txt" || status=$?
+          cat "$reports/scanner-stderr.txt"
           printf '%s\n' "$status" > "$reports/exit-code.txt"
+          # cargo-audit may log index lookup failures without a failing exit
+          # status. Unknown yank status must never be presented as a clean scan.
+          if grep -Ei "couldn.t (check if the package is yanked|open crates.io index|update crates.io index)" "$reports/scanner-stderr.txt"; then
+            printf '%s\n' 'INCOMPLETE_INDEX' > "$reports/scan-status.txt"
+            exit 1
+          fi
+          if [ "$(git -C "$database" rev-parse HEAD)" != "$(cat "$reports/advisory-db-sha.txt")" ]; then
+            printf '%s\n' 'DATABASE_CHANGED' > "$reports/scan-status.txt"
+            exit 1
+          fi
+          printf '%s\n' 'REPORT_GENERATED' > "$reports/scan-status.txt"
           python3 - "$reports/audit.json" <<'PY'
           import json
           import pathlib
@@ -82,6 +98,12 @@ jobs:
           report = json.loads(pathlib.Path(sys.argv[1]).read_text())
           print("Vulnerabilities:", report.get("vulnerabilities", {}).get("count", "UNKNOWN"))
           print("Warning groups:", list(report.get("warnings", {})))
+          for finding in report["vulnerabilities"]["list"]:
+              print(finding["advisory"]["id"], finding["package"]["name"], finding["package"]["version"])
+          for group, findings in report.get("warnings", {}).items():
+              for finding in findings:
+                  advisory = finding.get("advisory") or {}
+                  print(group, advisory.get("id", "NO_ADVISORY"), finding["package"]["name"], finding["package"]["version"])
           PY
           exit "$status"
 
