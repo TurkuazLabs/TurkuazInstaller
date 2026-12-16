@@ -1,8 +1,8 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/integration_preflight.rs
 // Amac: Signed Windows integration EXE hedeflerini payload icinde salt okunur dogrulamak
 // Modul - Rust Package Service
-// Version: 0.1.1
-// Aciklama: Tam path, normal dosya ve SHA-256 kaniti; yazma yetkisi vermez
+// Version: 0.1.2
+// Aciklama: Bos hedef ve Windows hard-link reddi; salt okunur SHA-256 kaniti
 // Bagimli Oldugu Katman: Service | Security
 
 use std::{
@@ -97,11 +97,33 @@ fn inspect_policy(
             continue;
         }
         let path = resolve_exact_file(root, relative)?;
-        let mut file = fs::File::open(&path).map_err(PackageEngineError::Io)?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+            };
+
+            options
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        let mut file = options.open(&path).map_err(PackageEngineError::Io)?;
         let metadata = file.metadata().map_err(PackageEngineError::Io)?;
-        if !metadata.is_file() || is_link(&metadata) || metadata.len() > MAX_TARGET_BYTES {
+        if !metadata.is_file()
+            || is_link(&metadata)
+            || metadata.len() == 0
+            || metadata.len() > MAX_TARGET_BYTES
+        {
             return Err(invalid("integration target file is invalid or oversized"));
         }
+        // Match the published-target contract before deployment activation.
+        // The later live pin must still independently verify the publication.
+        #[cfg(windows)]
+        crate::local_install_receipt::require_single_windows_link(&file)?;
         let expected = metadata.len();
         total_bytes = total_bytes
             .checked_add(expected)
@@ -298,6 +320,43 @@ mod tests {
         assert!(inspect_policy(&root, &policy("missing.exe")).is_err());
         fs::create_dir(root.join("folder.exe")).unwrap();
         assert!(inspect_policy(&root, &policy("folder.exe")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // @dev-id TI-INTEGRATION-PREFLIGHT-EMPTY-001
+    #[test]
+    fn empty_executable_is_rejected_without_changing_stage() {
+        let root = fixture();
+        let target = root.join("bin/app.exe");
+        fs::write(&target, b"").unwrap();
+        assert!(inspect_policy(&root, &policy("bin/app.exe")).is_err());
+        assert_eq!(fs::metadata(&target).unwrap().len(), 0);
+
+        fs::write(&target, b"fixture").unwrap();
+        let evidence = inspect_policy(&root, &policy("bin/app.exe")).unwrap();
+        assert_eq!(evidence[0].size_bytes, 7);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // @dev-id TI-INTEGRATION-PREFLIGHT-LINK-001
+    #[cfg(windows)]
+    #[test]
+    fn staged_hard_link_is_rejected_before_published_target_pin() {
+        let root = fixture();
+        let target = root.join("bin/app.exe");
+        let alias = root.join("alias.exe");
+        fs::hard_link(&target, &alias).unwrap();
+
+        assert!(inspect_policy(&root, &policy("bin/app.exe")).is_err());
+        assert!(inspect_policy(&root, &policy("alias.exe")).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"fixture");
+        assert_eq!(fs::read(&alias).unwrap(), b"fixture");
+
+        fs::remove_file(&alias).unwrap();
+        let evidence = inspect_policy(&root, &policy("bin/app.exe")).unwrap();
+        let pin = pin_published_integration_target(&root, &evidence[0]).unwrap();
+        assert_eq!(pin.evidence(), &evidence[0]);
+        drop(pin);
         fs::remove_dir_all(root).unwrap();
     }
 
