@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_plan.rs
 // Amac: Ilk signed kisayol yayimlamasi icin kalici niyet ve sonuc kaniti
 // Modul - Rust Repository Contract
-// Version: 0.1.4
+// Version: 0.1.5
 // Aciklama: Monoton action ilerlemesi, belirsiz kesinti ve receipt siniri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -176,10 +176,10 @@ impl ShortcutCreationPlan {
         if bytes.is_empty() || bytes.len() > 128 * 1024 {
             return Err(invalid("shortcut receipt size is invalid"));
         }
-        if let Some(expected) = self.receipt_sha256.as_deref() {
-            if expected != format!("{:x}", Sha256::digest(bytes)) {
-                return Err(invalid("shortcut receipt digest mismatch"));
-            }
+        if let Some(expected) = self.receipt_sha256.as_deref()
+            && expected != format!("{:x}", Sha256::digest(bytes))
+        {
+            return Err(invalid("shortcut receipt digest mismatch"));
         }
         Ok(())
     }

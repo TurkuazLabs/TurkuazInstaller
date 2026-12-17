@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_removal.rs
 // Amac: Signed kisayol kaldirma niyetlerini ve kalici ilerlemeyi dogrulamak
 // Modul - Rust Repository Contract
-// Version: 0.1.14
+// Version: 0.1.15
 // Aciklama: Degismez sahiplik kaniti ve sirali mutation checkpointleri
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -618,10 +618,10 @@ impl ShortcutRemovalPlan {
                     "cleanup directory identity aliases existing evidence",
                 ));
             }
-            if let Some((parent, _)) = path.rsplit_once('/') {
-                if !seen.contains(parent) {
-                    return Err(invalid("cleanup directory parent missing"));
-                }
+            if let Some((parent, _)) = path.rsplit_once('/')
+                && !seen.contains(parent)
+            {
+                return Err(invalid("cleanup directory parent missing"));
             }
             seen.insert(path);
             last = Some(path);

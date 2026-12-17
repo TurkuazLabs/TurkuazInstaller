@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/setup_executable.rs
 // Amac: Imzali Turkuaz setup bundle'ini Windows CLI stub'ina guvenli bicimde eklemek ve cikarmak
 // Modul - Rust Setup Executable
-// Version: 0.3.1
+// Version: 0.3.2
 // Aciklama: Authenticode sertifika tablosundan onceki 8 bayt hizalama dolgusunda footer'i guvenle bulur
 // Bagimli Oldugu Katman: Service | Tool
 
@@ -634,7 +634,7 @@ fn setup_payload_end(
         SetupExecutableError::InvalidSetup("PE certificate table length overflows"),
     )?;
     if certificate_offset < optional_header_end
-        || certificate_offset % 8 != 0
+        || !certificate_offset.is_multiple_of(8)
         || certificate_size < 8
         || certificate_end != file_length
     {
