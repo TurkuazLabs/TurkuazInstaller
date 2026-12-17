@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/dependency-sbom.yml
 # Amac: Windows CLI ve GUI derleme profilleri icin CycloneDX bagimlilik SBOM'u
 # Modul - GitHub Actions YAML
-# Version: 0.1.0
+# Version: 0.1.1
 # Aciklama: Kaynak grafi kaniti; dagitim artifacti SBOM'u degildir
 # Bagimli Oldugu Katman: Tool | Security
 
@@ -83,7 +83,7 @@ jobs:
           esac
           printf '%s\n' "$PROFILE" > "$reports/profile.txt"
           printf '%s\n' 'x86_64-pc-windows-msvc' > "$reports/target.txt"
-          CARGO_NET_OFFLINE=true cargo cyclonedx --manifest-path rust/crates/installer-cli/Cargo.toml --no-default-features "${features[@]}" --target x86_64-pc-windows-msvc --describe binaries --format json --spec-version 1.5 --override-filename turkuaz-ci-sbom
+          CARGO_NET_OFFLINE=true cargo cyclonedx --manifest-path rust/crates/installer-cli/Cargo.toml --no-default-features "${features[@]}" --target x86_64-pc-windows-msvc --describe binaries --format json --spec-version 1.5
           sha256sum --check "$reports/lockfile-sha256.txt"
           git diff --exit-code
           python3 - <<'PY'
@@ -94,7 +94,7 @@ jobs:
           import tomllib
           root = pathlib.Path("rust/crates/installer-cli")
           reports = pathlib.Path(os.environ["RUNNER_TEMP"]) / "sbom"
-          files = list(root.glob("*turkuaz-ci-sbom*.json"))
+          files = list(root.glob("turkuaz-installer_bin.cdx.json"))
           if len(files) != 1:
               raise SystemExit(f"Expected one installer binary SBOM, found {len(files)}")
           bom = json.loads(files[0].read_text(encoding="utf-8"))
