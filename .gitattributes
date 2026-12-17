@@ -1,0 +1,8 @@
+# Dosya Yolu: REPO_ROOT/.gitattributes
+# Amac: Derleme ve SBOM icin Cargo lockfile bayt kimligini platformlar arasinda korumak
+# Modul - Git Attributes
+# Version: 0.1.0
+# Aciklama: Yalniz kilitli bagimlilik girdisinin LF checkout politikasini sabitler
+# Bagimli Oldugu Katman: Tool | Security
+
+/rust/Cargo.lock text eol=lf
