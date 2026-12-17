@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/windows_local_uninstall_gui.rs
 // Amac: Windows yuklu uygulamalar kaydindan cagirilabilen guvenli kaldirma sihirbazi
 // Modul - Rust Windows Uninstall Presentation
-// Version: 0.1.7
+// Version: 0.1.8
 // Aciklama: Acik uygulama uyarisi, kapatip yeniden dene ve korumali kaldirma
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -193,14 +193,16 @@ impl UninstallApp {
 }
 
 impl eframe::App for UninstallApp {
-    fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let context = &root_ui.ctx().clone();
         self.poll(context);
         setup_appearance::apply(context, self.appearance, None);
+        root_ui.reset_style();
         if self.worker.is_some() && context.input(|input| input.viewport().close_requested()) {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
 
-        egui::TopBottomPanel::top("uninstall_header").show(context, |ui| {
+        egui::TopBottomPanel::top("uninstall_header").show_inside(root_ui, |ui| {
             ui.add_space(GAP_SM);
             ui.heading(uninstall_display_label(self.record.display_name()));
             ui.horizontal_wrapped(|ui| {
@@ -215,7 +217,7 @@ impl eframe::App for UninstallApp {
             ui.add_space(GAP_XS);
             ui.separator();
         });
-        egui::TopBottomPanel::bottom("uninstall_actions").show(context, |ui| {
+        egui::TopBottomPanel::bottom("uninstall_actions").show_inside(root_ui, |ui| {
             ui.separator();
             ui.add_space(GAP_XS);
             // Limit the footer to a button row; the body needs the remaining height.
@@ -266,7 +268,7 @@ impl eframe::App for UninstallApp {
                 },
             );
         });
-        egui::CentralPanel::default().show(context, |ui| {
+        egui::CentralPanel::default().show_inside(root_ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("uninstall_page")
                 .auto_shrink([false, false])

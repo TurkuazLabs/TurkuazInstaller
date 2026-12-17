@@ -1,0 +1,112 @@
+# Dosya Yolu: REPO_ROOT/.github/workflows/font-backend-candidate.yml
+# Amac: Bakimsiz font motoru yerine desteklenen GUI backend adayini denemek
+# Modul - Temporary GitHub Actions YAML
+# Version: 0.1.0
+# Aciklama: Test-only candidate; merge oncesi kaldirilir
+# Bagimli Oldugu Katman: Tool | Security
+
+name: Font backend migration candidate (temporary)
+
+on:
+  pull_request:
+    branches:
+      - "security/sca-audit-20261217"
+    paths:
+      - ".github/workflows/font-backend-candidate.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  windows-candidate:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve supported font backend
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustc --version
+          cargo --version
+          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain unavailable' }
+          @'
+          import pathlib
+          p = pathlib.Path("rust/crates/installer-cli/Cargo.toml")
+          text = p.read_text(encoding="utf-8")
+          for old, new in [('# Version: 0.2.29', '# Version: 0.2.30'), ('eframe = { version = "0.33.3",', 'eframe = { version = "=0.34.3",')]:
+              if text.count(old) != 1:
+                  raise SystemExit("Manifest anchor changed")
+              text = text.replace(old, new)
+          p.write_bytes(text.encode("utf-8"))
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Manifest update failed' }
+          cargo update --manifest-path rust/Cargo.toml -p eframe --precise 0.34.3
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo resolution failed' }
+          @'
+          import pathlib
+          import subprocess
+          import tomllib
+          before = tomllib.loads(subprocess.check_output(["git", "show", "HEAD:rust/Cargo.lock"], text=True))
+          after = tomllib.loads(pathlib.Path("rust/Cargo.lock").read_text(encoding="utf-8"))
+          protected = {"serde_json": "1.0.157", "url": "2.5.9", "form_urlencoded": "1.2.3", "zip": "9.9.0", "serde": "1.0.230", "serde_core": "1.0.230", "serde_derive": "1.0.230", "pin-project-lite": "0.2.19", "eframe": "0.34.3"}
+          for name, version in protected.items():
+              if [p["version"] for p in after["package"] if p["name"] == name] != [version]:
+                  raise SystemExit(f"Unexpected protected version: {name}")
+          names = {p["name"] for p in after["package"]}
+          print("Font dependencies:", sorted(names & {"skrifa", "vello_cpu", "ttf-parser", "owned_ttf_parser", "ab_glyph"}))
+          def inventory(lock):
+              return {(p["name"], p["version"]) for p in lock["package"]}
+          for name, version in sorted(inventory(before) - inventory(after)):
+              print("Removed:", name, version)
+          for name, version in sorted(inventory(after) - inventory(before)):
+              print("Added:", name, version)
+          if not {"skrifa", "vello_cpu"} <= names:
+              raise SystemExit("Expected maintained backend missing")
+          expected = {"rust/Cargo.lock", "rust/crates/installer-cli/Cargo.toml"}
+          actual = set(subprocess.check_output(["git", "diff", "--name-only"], text=True).splitlines())
+          if actual != expected:
+              raise SystemExit(f"Unexpected changed paths: {actual}")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate validation failed' }
+          git diff --check
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid patch' }
+          $out = Join-Path $env:RUNNER_TEMP 'font-candidate'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          Copy-Item rust/Cargo.lock (Join-Path $out 'Cargo.lock')
+          Copy-Item rust/crates/installer-cli/Cargo.toml (Join-Path $out 'installer-cli.Cargo.toml')
+          git rev-parse HEAD | Set-Content -Encoding ascii (Join-Path $out 'checkout-sha.txt')
+          git diff --binary --output="$(Join-Path $out 'migration.patch')"
+          if ($LASTEXITCODE -ne 0) { throw 'Patch generation failed' }
+          Get-ChildItem -File $out | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content -Encoding ascii (Join-Path $out 'SHA256SUMS')
+
+      - name: Upload test-only dependency candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: font-backend-candidate
+          path: ${{ runner.temp }}/font-candidate/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Compile both Windows GUI feature sets
+        run: cargo check --locked --manifest-path rust/Cargo.toml --workspace --all-targets --features turkuaz-installer-cli/setup-gui,turkuaz-installer-cli/setup-authoring-gui
+
+      - name: Test Windows GUI and workspace
+        run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --all-targets --features turkuaz-installer-cli/setup-gui,turkuaz-installer-cli/setup-authoring-gui
+
+      - name: Verify retired font parser is absent
+        shell: pwsh
+        run: |
+          @'
+          import pathlib
+          import tomllib
+          lock = tomllib.loads(pathlib.Path("rust/Cargo.lock").read_text(encoding="utf-8"))
+          names = {p["name"] for p in lock["package"]}
+          if "ttf-parser" in names or "owned_ttf_parser" in names:
+              raise SystemExit("Legacy font parser remains in dependency graph")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Font retirement gate failed' }
