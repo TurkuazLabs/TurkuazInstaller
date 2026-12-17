@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/unsigned_local_gui.rs
 // Amac: Rust yerel standart kurulumunu cok asamali Windows sihirbazi ile sunmak
 // Modul - Rust GUI
-// Version: 0.5.19
+// Version: 0.5.20
 // Aciklama: Windows kaydini recycle sinirinda yeniden dogrulayan guvenli kurulum akisi
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -980,15 +980,17 @@ impl LocalInstaller {
 }
 
 impl LocalInstaller {
-    fn show(&mut self, ctx: &egui::Context) {
+    fn show(&mut self, root_ui: &mut egui::Ui) {
+        let ctx = &root_ui.ctx().clone();
         let language = self.language;
         self.poll(ctx);
         setup_appearance::apply(ctx, self.appearance, None);
+        root_ui.reset_style();
         if self.busy.is_some() && ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
 
-        egui::TopBottomPanel::top("local_setup_header").show(ctx, |ui| {
+        egui::TopBottomPanel::top("local_setup_header").show_inside(root_ui, |ui| {
             ui.add_space(GAP_SM);
             let title = self
                 .wizard
@@ -1048,7 +1050,7 @@ impl LocalInstaller {
 
         let footer = egui::TopBottomPanel::bottom("local_setup_footer")
             .default_height(INITIAL_ACTION_PANEL_HEIGHT);
-        footer.show(ctx, |ui| {
+        footer.show_inside(root_ui, |ui| {
             ui.separator();
             ui.add_space(GAP_XS);
             // @dev-id TI-WIZARD-LAYOUT-001
@@ -1168,7 +1170,7 @@ impl LocalInstaller {
         });
 
         // egui CentralPanel must come after all top/bottom panels.
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show_inside(root_ui, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt(("local_setup_page", self.step.page_id()))
                 .auto_shrink([false, false])
@@ -1181,8 +1183,8 @@ impl LocalInstaller {
 }
 
 impl eframe::App for LocalInstaller {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.show(ctx);
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.show(root_ui);
     }
 }
 
@@ -1336,7 +1338,7 @@ mod tests {
                     };
                     // Panels remember their size, so verify settled frames too.
                     for frame in 0..3 {
-                        let output = ctx.run(input.clone(), |ctx| app.show(ctx));
+                        let output = ctx.run_ui(input.clone(), |ui| app.show(ui));
                         for expected in [
                             language.text("Kurulum kapsamı", "Installation scope"),
                             language.text("Yalnızca bu kullanıcı", "Only for this user"),
@@ -1372,10 +1374,11 @@ mod tests {
                             egui::Event::MouseWheel {
                                 unit: egui::MouseWheelUnit::Point,
                                 delta: egui::vec2(0.0, -40.0),
+                                phase: egui::TouchPhase::Move,
                                 modifiers: egui::Modifiers::NONE,
                             },
                         ];
-                        let output = ctx.run(scroll_input, |ctx| app.show(ctx));
+                        let output = ctx.run_ui(scroll_input, |ui| app.show(ui));
                         browse_visible |=
                             visible_text(&output.shapes, language.text("Gözat…", "Browse…"));
                     }
@@ -1413,7 +1416,7 @@ mod tests {
                     ..Default::default()
                 };
                 for _ in 0..3 {
-                    let output = context.run(input.clone(), |ctx| app.show(ctx));
+                    let output = context.run_ui(input.clone(), |ui| app.show(ui));
                     for expected in [
                         language.text("Kurulacak paket", "Package to install"),
                         language.text("Kurulum klasörü", "Installation folder"),
@@ -1485,12 +1488,12 @@ mod tests {
             )),
             ..Default::default()
         };
-        let output = context.run(input.clone(), |context| app.show(context));
+        let output = context.run_ui(input.clone(), |ui| app.show(ui));
         assert!(visible_text(&output.shapes, "Masaüstü kısayolu oluştur"));
 
         app.desktop_shortcut = false;
         app.step = WizardStep::Review;
-        let output = context.run(input, |context| app.show(context));
+        let output = context.run_ui(input, |ui| app.show(ui));
         assert!(visible_text(&output.shapes, "Oluşturulmayacak"));
     }
 
