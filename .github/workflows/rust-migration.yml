@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/rust-migration.yml
 # Amac: Asamali Rust gecisindeki kodu release olusturmadan derleme seviyesinde dogrulamak
 # Modul - GitHub Actions YAML
-# Version: 0.3.37
+# Version: 0.3.38
 # Aciklama: RC artifact icindeki scriptlerin kaynak/hash ve bozulma reddi testleri
 # Bagimli Oldugu Katman: Tool | Repo
 
@@ -76,6 +76,64 @@ jobs:
 
       - name: Run Rust tests
         run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --all-targets
+
+  # @dev-id TI-RUST-MSRV-CI-001
+  # Candidate floor from locked dependency metadata; not a support declaration.
+  rust-msrv-candidate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            host: x86_64-unknown-linux-gnu
+          - os: windows-2025
+            host: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      MSRV_CANDIDATE: "1.92.0"
+      MSRV_HOST: ${{ matrix.host }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install and verify exact candidate toolchain
+        run: |
+          rustup toolchain install "$MSRV_CANDIDATE" --profile minimal
+          compiler="$(rustc "+$MSRV_CANDIDATE" -vV)"
+          printf '%s\n' "$compiler"
+          printf '%s\n' "$compiler" | grep -Fx "release: $MSRV_CANDIDATE"
+          printf '%s\n' "$compiler" | grep -Fx "host: $MSRV_HOST"
+          cargo "+$MSRV_CANDIDATE" --version
+          git rev-parse HEAD
+
+      - name: Check locked workspace and default targets
+        run: cargo "+$MSRV_CANDIDATE" check --locked --manifest-path rust/Cargo.toml --workspace --all-targets
+
+      - name: Test locked Linux workspace
+        if: runner.os == 'Linux'
+        run: cargo "+$MSRV_CANDIDATE" test --locked --manifest-path rust/Cargo.toml --workspace --all-targets
+
+      - name: Check Windows workspace with every feature
+        if: runner.os == 'Windows'
+        run: cargo "+$MSRV_CANDIDATE" check --locked --manifest-path rust/Cargo.toml --workspace --all-targets --all-features
+
+      - name: Test Windows setup GUI with candidate compiler
+        if: runner.os == 'Windows'
+        run: cargo "+$MSRV_CANDIDATE" test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --bin turkuaz-installer --features setup-gui web_installer_tests
+
+      - name: Test Windows authoring GUI with candidate compiler
+        if: runner.os == 'Windows'
+        run: cargo "+$MSRV_CANDIDATE" test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --bin turkuaz-installer --features setup-authoring-gui studio_typography_is_available_for_both_appearances
+
+      - name: Verify lockfile remained unchanged
+        if: always()
+        run: git diff --exit-code HEAD -- rust/Cargo.lock
 
   rust-windows:
     runs-on: windows-2025
