@@ -1,13 +1,14 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/dependency-sbom.yml
 # Amac: Windows CLI ve GUI derleme profilleri icin CycloneDX bagimlilik SBOM'u
 # Modul - GitHub Actions YAML
-# Version: 0.1.3
+# Version: 0.1.4
 # Aciklama: Kaynak grafi kaniti; dagitim artifacti SBOM'u degildir
 # Bagimli Oldugu Katman: Tool | Security
 
 name: Rust dependency SBOM
 
 on:
+  workflow_call: {}
   pull_request:
     branches:
       - main

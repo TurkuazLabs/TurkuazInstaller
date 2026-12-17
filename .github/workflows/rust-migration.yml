@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/rust-migration.yml
 # Amac: Asamali Rust gecisindeki kodu release olusturmadan derleme seviyesinde dogrulamak
 # Modul - GitHub Actions YAML
-# Version: 0.3.38
+# Version: 0.3.39
 # Aciklama: RC artifact icindeki scriptlerin kaynak/hash ve bozulma reddi testleri
 # Bagimli Oldugu Katman: Tool | Repo
 
@@ -15,6 +15,7 @@ on:
     paths:
       - "rust/**"
       - ".github/workflows/rust-migration.yml"
+      - ".github/workflows/dependency-sbom.yml"
       - ".gitattributes"
       - "README.md"
       - "docs/**"
@@ -29,6 +30,7 @@ on:
     paths:
       - "rust/**"
       - ".github/workflows/rust-migration.yml"
+      - ".github/workflows/dependency-sbom.yml"
       - ".gitattributes"
       - "packaging/**"
       - "README.md"
@@ -960,3 +962,84 @@ jobs:
           }
           if (!$rejected) { throw 'Modified downloaded RC verifier script was accepted.' }
           Write-Host 'Downloaded RC verifier script tampering was rejected.'
+
+  # @dev-id TI-SBOM-LINKAGE-CI-001
+  # Reuse the canonical generator in this run; never select another run's artifacts.
+  rust-sbom-for-linkage:
+    uses: ./.github/workflows/dependency-sbom.yml
+
+  rust-sbom-linkage:
+    needs: [rust-windows, rust-sbom-for-linkage]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download unsigned Windows build evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-ci-build-evidence
+          path: ${{ runner.temp }}/sbom-linkage-input/evidence
+
+      - name: Download Windows test artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: turkuaz-*-windows-x64
+          path: ${{ runner.temp }}/sbom-linkage-input/artifacts
+          merge-multiple: false
+
+      - name: Download same-run source SBOM profiles
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: rust-dependency-sbom-*
+          path: ${{ runner.temp }}/sbom-linkage-input/sbom
+          merge-multiple: false
+
+      - name: Verify three EXE and SBOM identities
+        shell: bash
+        env:
+          EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/sbom-linkage-input"
+          output="$RUNNER_TEMP/sbom-linkage-report"
+          mkdir "$output"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object --no-filters rust/Cargo.lock)" = "$(git rev-parse HEAD:rust/Cargo.lock)"
+          python3 rust/scripts/link_windows_sbom.py \
+            --evidence-dir "$root/evidence" \
+            --artifact-root "$root/artifacts" \
+            --sbom-root "$root/sbom" \
+            --output "$output/exe-sbom-linkage.json"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          report = json.loads((root / "sbom-linkage-report/exe-sbom-linkage.json").read_text())
+          record = json.loads((root / "sbom-linkage-input/evidence/build-evidence.json").read_text(encoding="utf-8-sig"))
+          inputs = record["inputs"]
+          lock = hashlib.sha256(Path("rust/Cargo.lock").read_bytes()).hexdigest()
+          expected = (os.environ["EXPECTED_SOURCE"], os.environ["GITHUB_SHA"], lock)
+          actual = (report["source_commit"], report["checkout_commit"], report["lockfile_sha256"])
+          if actual != expected or inputs["repository"] != os.environ["GITHUB_REPOSITORY"] or str(inputs["run_id"]) != os.environ["GITHUB_RUN_ID"]:
+              raise SystemExit("Build evidence differs from independent CI identity")
+          if {p["profile"] for p in report["profiles"]} != {"cli", "setup-gui", "setup-authoring-gui"} or len(report["profiles"]) != 3:
+              raise SystemExit("Unexpected linked profile set")
+          for profile in report["profiles"]:
+              print(profile["profile"], profile["executable_sha256"], profile["sbom_sha256"])
+          print("Three unsigned test EXEs linked to same-run source SBOM graphs.")
+          PY
+
+      - name: Upload unsigned EXE SBOM linkage evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-exe-sbom-linkage
+          path: ${{ runner.temp }}/sbom-linkage-report/exe-sbom-linkage.json
+          if-no-files-found: error
+          retention-days: 14
