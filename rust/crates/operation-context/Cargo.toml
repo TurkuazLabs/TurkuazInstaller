@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/crates/operation-context/Cargo.toml
 # Amac: Installer operation journal checkpoint yasam dongusunu koordine etmek
 # Modul - Cargo Package
-# Version: 0.1.1
+# Version: 0.1.2
 # Aciklama: Start, reboot resume, phase transition, completion, cancellation ve failure davranisini tasir
 # Bagimli Oldugu Katman: Service
 
@@ -9,7 +9,7 @@
 name = "turkuaz-installer-operation-context"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version.workspace = true
 publish = false
 
 [dependencies]

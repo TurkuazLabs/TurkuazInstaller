@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/crates/manifest-trust-store/Cargo.toml
 # Amac: Dis YAML manifest signer trust store'unu yuklemek
 # Modul - Cargo Package
-# Version: 0.1.0
+# Version: 0.1.1
 # Aciklama: Community installer disinda tutulan package-scoped CMS signer policy'sini okur
 # Bagimli Oldugu Katman: Infrastructure
 
@@ -9,7 +9,7 @@
 name = "turkuaz-installer-manifest-trust-store"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version.workspace = true
 publish = false
 
 [dependencies]

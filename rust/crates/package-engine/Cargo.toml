@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/crates/package-engine/Cargo.toml
 # Amac: Rust installerin kendi paket uygulama motoru icin crate bagimliliklarini tanimlamak
 # Modul - Cargo Manifest
-# Version: 0.3.7
+# Version: 0.3.8
 # Aciklama: Dogrulanmis Turkuaz ZIP paketlerini guvenli staging icin baglar
 # Bagimli Oldugu Katman: Service | Tool
 
@@ -9,7 +9,7 @@
 name = "turkuaz-installer-package-engine"
 version = "0.1.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version.workspace = true
 publish = false
 
 [dependencies]

@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/README.md
 Amac: TurkuazInstaller Community Rust projesi, kurulum ve dogrulama giris sayfasi
 Modul - Markdown
-Version: 2.3.2
+Version: 2.3.3
 Aciklama: Aktif Rust uygulamasi, v0.2.24 RC kaniti ve production sinirlari
 Bagimli Oldugu Katman: Documentation
 -->
@@ -58,7 +58,10 @@ gerekir. Test artifact'ini production installer olarak dagitmayin.
 
 ## Gelistirme (repo kokunden)
 
-Rust toolchain ve Cargo kurulu olmali. Komutlar `rust/Cargo.lock`
+Tam installer workspace icin minimum Rust ve Cargo surumu 1.92.0'dir.
+Otoritatif bildirim `rust/Cargo.toml` icindeki `workspace.package.rust-version`
+alanidir; tum crate'ler bu degeri devralir. Minimum surum CI'da Linux x64 ve
+Windows x64 uzerinde dogrulanir. Komutlar `rust/Cargo.lock`
 dosyasini kullanir:
 
 ```powershell

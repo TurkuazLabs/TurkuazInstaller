@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/crates/manifest-pipeline/Cargo.toml
 # Amac: Bounded manifest intake, out-of-band signer trust ve signature verify siralamasini birlestirmek
 # Modul - Cargo Package
-# Version: 0.1.0
+# Version: 0.1.1
 # Aciklama: Installer manifest bytes'larini parsera gecmeden once boyut, trust ve imza kontrollerinden gecirir
 # Bagimli Oldugu Katman: Application
 
@@ -9,7 +9,7 @@
 name = "turkuaz-installer-manifest-pipeline"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version.workspace = true
 publish = false
 
 [dependencies]

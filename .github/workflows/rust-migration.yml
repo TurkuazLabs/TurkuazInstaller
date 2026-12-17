@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/rust-migration.yml
 # Amac: Asamali Rust gecisindeki kodu release olusturmadan derleme seviyesinde dogrulamak
 # Modul - GitHub Actions YAML
-# Version: 0.3.39
+# Version: 0.3.40
 # Aciklama: RC artifact icindeki scriptlerin kaynak/hash ve bozulma reddi testleri
 # Bagimli Oldugu Katman: Tool | Repo
 
@@ -80,7 +80,7 @@ jobs:
         run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --all-targets
 
   # @dev-id TI-RUST-MSRV-CI-001
-  # Candidate floor from locked dependency metadata; not a support declaration.
+  # Enforce the workspace minimum verified on both native platforms.
   rust-msrv-candidate:
     strategy:
       fail-fast: false
@@ -93,7 +93,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
-      MSRV_CANDIDATE: "1.92.0"
       MSRV_HOST: ${{ matrix.host }}
     defaults:
       run:
@@ -103,6 +102,28 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+
+      - name: Read and validate the workspace minimum Rust policy
+        run: |
+          python - <<'PY' >> "$GITHUB_ENV"
+          import re
+          import tomllib
+          from pathlib import Path
+
+          root = Path("rust")
+          workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
+          version = workspace["package"]["rust-version"]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+              raise SystemExit("Expected an exact workspace Rust version")
+          members = workspace["members"]
+          if not members or len(members) != len(set(members)):
+              raise SystemExit("Invalid workspace member list")
+          for member in members:
+              package = tomllib.loads((root / member / "Cargo.toml").read_text(encoding="utf-8"))["package"]
+              if package.get("rust-version") != {"workspace": True}:
+                  raise SystemExit(f"Crate must inherit workspace Rust version: {member}")
+          print(f"MSRV_CANDIDATE={version}")
+          PY
 
       - name: Install and verify exact candidate toolchain
         run: |

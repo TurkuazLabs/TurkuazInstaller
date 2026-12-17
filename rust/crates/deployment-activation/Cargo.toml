@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/crates/deployment-activation/Cargo.toml
 # Amac: Hazirlanan uygulama payload'larini surumlu dizinlere yayinlamak ve etkin surumu atomik secmek
 # Modul - Cargo Package
-# Version: 0.2.0
+# Version: 0.2.1
 # Aciklama: Current pointer'i degistirmeden once immutable deployment kopyasi olusturur
 # Bagimli Oldugu Katman: Service | Infrastructure
 
@@ -9,7 +9,7 @@
 name = "turkuaz-installer-deployment-activation"
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version.workspace = true
 publish = false
 
 [dependencies]
