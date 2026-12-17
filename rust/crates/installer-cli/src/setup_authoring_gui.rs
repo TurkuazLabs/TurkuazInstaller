@@ -766,12 +766,8 @@ impl BuilderApp {
                     });
                 } else {
                     if self.show_project_inspector {
-                        let (default_width, maximum_width) = studio_inspector_widths(
-                            root_ui.available_width(),
-                            350.0,
-                            450.0,
-                            290.0,
-                        );
+                        let (default_width, maximum_width) =
+                            studio_inspector_widths(root_ui.available_width(), 350.0, 450.0, 290.0);
                         egui::SidePanel::right("setup-studio-section-inspector")
                             .resizable(true)
                             .default_width(default_width)
