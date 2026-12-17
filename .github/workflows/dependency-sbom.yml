@@ -1,0 +1,134 @@
+# Dosya Yolu: REPO_ROOT/.github/workflows/dependency-sbom.yml
+# Amac: Windows CLI ve GUI derleme profilleri icin CycloneDX bagimlilik SBOM'u
+# Modul - GitHub Actions YAML
+# Version: 0.1.3
+# Aciklama: Kaynak grafi kaniti; dagitim artifacti SBOM'u degildir
+# Bagimli Oldugu Katman: Tool | Security
+
+name: Rust dependency SBOM
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "rust/**/Cargo.toml"
+      - "rust/Cargo.lock"
+      - ".github/workflows/dependency-sbom.yml"
+      - ".gitattributes"
+      - ".github/workflows/rust-migration.yml"
+      - "rust/scripts/link_windows_sbom.py"
+      - "rust/scripts/test_link_windows_sbom.py"
+  push:
+    branches:
+      - main
+    paths:
+      - "rust/**/Cargo.toml"
+      - "rust/Cargo.lock"
+      - ".github/workflows/dependency-sbom.yml"
+      - ".gitattributes"
+      - ".github/workflows/rust-migration.yml"
+      - "rust/scripts/link_windows_sbom.py"
+      - "rust/scripts/test_link_windows_sbom.py"
+
+permissions:
+  contents: read
+
+jobs:
+  sbom:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [cli, setup-gui, setup-authoring-gui]
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Obtain verified CycloneDX generator
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/cargo-cyclonedx.tar.xz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --output "$archive" 'https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-0.5.10/cargo-cyclonedx-x86_64-unknown-linux-gnu.tar.xz'
+          printf '%s  %s\n' '2e4ef64a53c0a38d4b7d805c593b5f47ecd29821e98d81e484d03abaa0edb95f' "$archive" | sha256sum --check
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import tarfile
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          with tarfile.open(root / "cargo-cyclonedx.tar.xz", "r:xz") as archive:
+              members = [m for m in archive if pathlib.PurePosixPath(m.name).name == "cargo-cyclonedx"]
+              if len(members) != 1 or not members[0].isfile() or not 0 < members[0].size <= 128 * 1024 * 1024:
+                  raise SystemExit("Invalid generator archive")
+              binary = root / "cargo-cyclonedx"
+              with binary.open("xb") as output:
+                  output.write(archive.extractfile(members[0]).read())
+              binary.chmod(0o700)
+          PY
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Generate Windows x64 dependency SBOM
+        shell: bash
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euo pipefail
+          reports="$RUNNER_TEMP/sbom"
+          mkdir -p "$reports"
+          git rev-parse HEAD > "$reports/source-sha.txt"
+          test "$(git hash-object --no-filters rust/Cargo.lock)" = "$(git rev-parse HEAD:rust/Cargo.lock)"
+          sha256sum rust/Cargo.lock > "$reports/lockfile-sha256.txt"
+          cargo cyclonedx --version > "$reports/generator-version.txt"
+          cargo fetch --locked --manifest-path rust/Cargo.toml
+          features=()
+          case "$PROFILE" in
+            cli) ;;
+            setup-gui|setup-authoring-gui) features=(--features "$PROFILE") ;;
+            *) exit 1 ;;
+          esac
+          printf '%s\n' "$PROFILE" > "$reports/profile.txt"
+          printf '%s\n' 'x86_64-pc-windows-msvc' > "$reports/target.txt"
+          CARGO_NET_OFFLINE=true cargo cyclonedx --manifest-path rust/crates/installer-cli/Cargo.toml --no-default-features "${features[@]}" --target x86_64-pc-windows-msvc --describe binaries --format json --spec-version 1.5
+          sha256sum --check "$reports/lockfile-sha256.txt"
+          git diff --exit-code
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import shutil
+          import tomllib
+          root = pathlib.Path("rust/crates/installer-cli")
+          reports = pathlib.Path(os.environ["RUNNER_TEMP"]) / "sbom"
+          files = list(root.glob("turkuaz-installer_bin.cdx.json"))
+          if len(files) != 1:
+              raise SystemExit(f"Expected one installer binary SBOM, found {len(files)}")
+          bom = json.loads(files[0].read_text(encoding="utf-8"))
+          if bom.get("bomFormat") != "CycloneDX" or bom.get("specVersion") != "1.5":
+              raise SystemExit("Unexpected BOM format")
+          if bom["metadata"]["component"]["name"] != "turkuaz-installer":
+              raise SystemExit("Unexpected binary identity")
+          lock = tomllib.loads(pathlib.Path("rust/Cargo.lock").read_text(encoding="utf-8"))
+          locked = {(p["name"], p["version"]) for p in lock["package"]}
+          components = bom.get("components", [])
+          if not components or not bom.get("dependencies"):
+              raise SystemExit("Empty BOM graph")
+          for component in components:
+              if (component.get("name"), component.get("version")) not in locked:
+                  raise SystemExit(f"Component missing from lock: {component.get('name')}")
+          shutil.copyfile(files[0], reports / "installer.cdx.json")
+          print("SBOM components:", len(components))
+          PY
+          printf '%s\n' 'Source dependency graph only; not verified against a built or shipped binary.' > "$reports/scope.txt"
+          (cd "$reports"; sha256sum installer.cdx.json > SHA256SUMS)
+
+      - name: Upload profile SBOM evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rust-dependency-sbom-${{ matrix.profile }}
+          path: ${{ runner.temp }}/sbom/
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,156 @@
+# Dosya Yolu: REPO_ROOT/.github/workflows/dependency-license-inventory.yml
+# Amac: Kilitli Rust bagimliliklarinin lisans envanterini cikarmak
+# Modul - GitHub Actions YAML
+# Version: 0.1.1
+# Aciklama: Windows GUI/CLI ve tum ozellikler icin inceleme kaniti
+# Bagimli Oldugu Katman: Tool | Security
+
+name: Dependency license inventory
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "rust/**/Cargo.toml"
+      - "rust/Cargo.lock"
+      - ".github/workflows/dependency-license-inventory.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "rust/**/Cargo.toml"
+      - "rust/Cargo.lock"
+      - ".github/workflows/dependency-license-inventory.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  license-inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Capture locked dependency graphs
+        shell: bash
+        run: |
+          set -euo pipefail
+          reports="$RUNNER_TEMP/license-inventory"
+          mkdir -p "$reports"
+          git rev-parse HEAD > "$reports/source-sha.txt"
+          sha256sum rust/Cargo.lock > "$reports/lockfile-sha256.txt"
+          cargo --version > "$reports/cargo-version.txt"
+          cargo metadata --locked --manifest-path rust/Cargo.toml --all-features --format-version 1 > "$reports/all-features.json"
+          cargo metadata --locked --manifest-path rust/Cargo.toml --all-features --filter-platform x86_64-pc-windows-msvc --format-version 1 > "$reports/windows-x64.json"
+          sha256sum --check "$reports/lockfile-sha256.txt"
+          git diff --exit-code -- rust/Cargo.lock
+
+      - name: Build review inventory without approving licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import collections
+          import json
+          import os
+          import pathlib
+          import tomllib
+
+          reports = pathlib.Path(os.environ["RUNNER_TEMP"]) / "license-inventory"
+          lock = tomllib.loads(pathlib.Path("rust/Cargo.lock").read_text(encoding="utf-8"))
+          locked = {(p["name"], p["version"], p.get("source")): p for p in lock["package"]}
+          if len(locked) != len(lock["package"]):
+              raise SystemExit("Duplicate lock identity")
+          if not locked:
+              raise SystemExit("Empty lockfile")
+          seen = set()
+          result = {"schema_version": 1, "review_status": "NOT_APPROVED", "graphs": {}}
+          for name in ("all-features", "windows-x64"):
+              metadata = json.loads((reports / (name + ".json")).read_text(encoding="utf-8"))
+              packages = {p["id"]: p for p in metadata["packages"]}
+              nodes = metadata["resolve"]["nodes"]
+              if not nodes or not metadata["workspace_members"]:
+                  raise SystemExit("Empty dependency graph")
+              rows = []
+              for node in nodes:
+                  p = packages[node["id"]]
+                  key = (p["name"], p["version"], p.get("source"))
+                  if key not in locked:
+                      raise SystemExit(f"Graph package not locked: {key}")
+                  seen.add(key)
+                  rows.append({
+                      "name": p["name"],
+                      "version": p["version"],
+                      "source": p.get("source"),
+                      "checksum": locked[key].get("checksum"),
+                      "license_expression": p.get("license"),
+                      "license_file": p.get("license_file"),
+                      "rust_version": p.get("rust_version"),
+                      "workspace_member": p["id"] in metadata["workspace_members"],
+                      "features": sorted(node["features"]),
+                  })
+              rows.sort(key=lambda p: (p["name"], p["version"], p["source"] or ""))
+              result["graphs"][name] = {
+                  "packages": rows,
+                  "registry_license_counts": dict(collections.Counter(
+                      p["license_expression"] or "MISSING" for p in rows if p["source"]
+                  )),
+                  "missing_license_metadata": [
+                      p for p in rows if p["source"] and not p["license_expression"] and not p["license_file"]
+                  ],
+              }
+          result["lock_records_not_in_resolved_graphs"] = [
+              {"name": k[0], "version": k[1], "source": k[2], "checksum": locked[k].get("checksum")}
+              for k in sorted(locked.keys() - seen, key=lambda k: (k[0], k[1], k[2] or ""))
+          ]
+          result["lock_record_count"] = len(locked)
+          # Declared dependency requirements are a lower bound, not a
+          # tested minimum supported Rust version.
+          import re
+          def rust_version(value):
+              if not isinstance(value, str) or not re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?", value):
+                  raise SystemExit(f"Unexpected declared Rust version: {value}")
+              parts = tuple(map(int, value.split(".")))
+              return parts + (0,) * (3 - len(parts))
+          for name, graph in result["graphs"].items():
+              declared = [p for p in graph["packages"] if p["rust_version"] is not None]
+              if not declared:
+                  raise SystemExit("No declared compiler requirements")
+              highest = max(rust_version(p["rust_version"]) for p in declared)
+              graph["declared_rust_version_floor"] = ".".join(map(str, highest))
+              graph["highest_declared_rust_version_packages"] = [
+                  {"name": p["name"], "version": p["version"], "rust_version": p["rust_version"]}
+                  for p in declared if rust_version(p["rust_version"]) == highest
+              ]
+              graph["packages_without_rust_version"] = sum(
+                  p["rust_version"] is None for p in graph["packages"]
+              )
+              graph["minimum_supported_rust_verified"] = False
+              print(name, "declared Rust floor:", graph["declared_rust_version_floor"])
+              print(json.dumps(graph["highest_declared_rust_version_packages"], sort_keys=True))
+          result["limitations"] = [
+              "Manifest metadata is not a legal license determination.",
+              "Resolved build graph is not proof of shipped binary contents.",
+              "License texts, notices, bundled native libraries and distribution obligations require review.",
+              "This inventory is not an SPDX or CycloneDX SBOM.",
+          ]
+          (reports / "license-inventory.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          for name, graph in result["graphs"].items():
+              print(name, "packages:", len(graph["packages"]), "missing metadata:", len(graph["missing_license_metadata"]))
+              print(json.dumps(graph["registry_license_counts"], sort_keys=True))
+          print("Unresolved lock records:", len(result["lock_records_not_in_resolved_graphs"]))
+          PY
+
+      - name: Upload license review evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dependency-license-inventory
+          path: ${{ runner.temp }}/license-inventory/
+          if-no-files-found: error
+          retention-days: 14
