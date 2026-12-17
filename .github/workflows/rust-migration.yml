@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/rust-migration.yml
 # Amac: Asamali Rust gecisindeki kodu release olusturmadan derleme seviyesinde dogrulamak
 # Modul - GitHub Actions YAML
-# Version: 0.3.35
+# Version: 0.3.36
 # Aciklama: RC artifact icindeki scriptlerin kaynak/hash ve bozulma reddi testleri
 # Bagimli Oldugu Katman: Tool | Repo
 
@@ -58,6 +58,7 @@ jobs:
         run: |
           python3 rust/scripts/check_rust_primary_only.py
           python3 -m unittest discover -s rust/scripts -p 'test_rust_primary_only.py' -v
+          python3 -m unittest discover -s rust/scripts -p 'test_link_windows_sbom.py' -v
 
       - name: Report Rust toolchain
         run: rustc --version && cargo --version
