@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/package-engine/src/lib.rs
 // Amac: Verified Turkuaz package archive'larini uygulamadan once guvenli staging alanina cikarmak
 // Modul - Rust Library
-// Version: 1.0.31
+// Version: 1.0.33
 // Aciklama: ZIP-slip, Windows path collision, symlink, duplicate entry ve archive bomb sinirlarini uygular
 // Bagimli Oldugu Katman: Service | Tool
 
@@ -318,14 +318,17 @@ fn extract_archive_contents(
 ) -> Result<Option<String>, PackageEngineError> {
     let archive_file = fs::File::open(archive_path).map_err(PackageEngineError::Io)?;
     let mut archive = ZipArchive::new(archive_file).map_err(PackageEngineError::Archive)?;
-    let (metadata_index, entry_point) =
-        read_and_validate_package_metadata(&mut archive, expected_package_id, expected_version)?;
     if archive.len() > limits.maximum_entries {
         return Err(PackageEngineError::InvalidPackage(
             "package entry count exceeds the configured limit",
         ));
     }
 
+    archive
+        .validate_header_consistency()
+        .map_err(PackageEngineError::Archive)?;
+    let (metadata_index, entry_point) =
+        read_and_validate_package_metadata(&mut archive, expected_package_id, expected_version)?;
     let mut entries = Vec::with_capacity(archive.len());
     let mut entry_kinds = HashMap::<String, bool>::with_capacity(archive.len());
     let mut total_declared_bytes = 0_u64;
@@ -338,7 +341,7 @@ fn extract_archive_contents(
         let entry = archive
             .by_index(index)
             .map_err(PackageEngineError::Archive)?;
-        let raw_name = entry.name();
+        let raw_name = entry.name().map_err(PackageEngineError::Archive)?;
         if entry.enclosed_name().is_none() {
             return Err(PackageEngineError::InvalidPackage(
                 "package contains a path outside its archive root",
@@ -412,15 +415,14 @@ fn extract_archive_contents(
         ));
     }
     validate_entry_conflicts(&entry_kinds)?;
-    if let Some(entry_point) = entry_point.as_deref() {
-        if entry_kinds
+    if let Some(entry_point) = entry_point.as_deref()
+        && entry_kinds
             .get(&entry_point.to_lowercase())
             .is_none_or(|is_directory| *is_directory)
-        {
-            return Err(PackageEngineError::InvalidPackage(
-                "package entry point must name a regular payload file",
-            ));
-        }
+    {
+        return Err(PackageEngineError::InvalidPackage(
+            "package entry point must name a regular payload file",
+        ));
     }
     if entries.is_empty() {
         return Err(PackageEngineError::InvalidPackage(
@@ -617,4 +619,29 @@ fn validate_entry_conflicts(entry_kinds: &HashMap<String, bool>) -> Result<(), P
         }
     }
     Ok(())
+}
+#[cfg(test)]
+mod zip_header_consistency_tests {
+    use std::io::{Cursor, Write};
+
+    use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+    // @dev-id TI-ZIP-HEADER-CONSISTENCY-001
+    #[test]
+    fn inconsistent_local_header_name_is_rejected() {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .start_file("safe.txt", SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"fixture").unwrap();
+        let mut bytes = writer.finish().unwrap().into_inner();
+        let mut valid = ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+        valid.validate_header_consistency().unwrap();
+        assert_eq!(&bytes[..4], b"PK\x03\x04");
+        assert_eq!(&bytes[30..38], b"safe.txt");
+        bytes[30] = b'x';
+        if let Ok(mut inconsistent) = ZipArchive::new(Cursor::new(bytes)) {
+            assert!(inconsistent.validate_header_consistency().is_err());
+        }
+    }
 }

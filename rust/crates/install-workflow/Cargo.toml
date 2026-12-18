@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/Cargo.toml
 # Amac: Verified package staging, version activation ve installed-state kaydini install/update akisinda orkestre etmek
 # Modul - Cargo Package
-# Version: 0.1.0
+# Version: 0.1.1
 # Aciklama: Package lock, journal, package engine, versioned deployment ve installed state katmanlarini baglar
 # Bagimli Oldugu Katman: Service
 
@@ -9,7 +9,7 @@
 name = "turkuaz-installer-install-workflow"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version.workspace = true
 publish = false
 
 [dependencies]

@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/crates/manifest-verification/Cargo.toml
 # Amac: Detached CMS manifest signature verification bagimliliklarini tanimlamak
 # Modul - Cargo Package
-# Version: 0.1.0
+# Version: 0.1.1
 # Aciklama: Community manifest imzasini Windows CryptoAPI ile dogrular
 # Bagimli Oldugu Katman: Tool | Config
 
@@ -9,7 +9,7 @@
 name = "turkuaz-installer-manifest-verification"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version.workspace = true
 publish = false
 
 [dependencies]

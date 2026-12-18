@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/Cargo.toml
 # Amac: TurkuazInstaller Rust gecis workspace'ini tanimlamak
 # Modul - Cargo Workspace
-# Version: 1.0.2
+# Version: 1.0.3
 # Aciklama: Rust Community cekirdek ve GUI paketlerini derler
 # Bagimli Oldugu Katman: Tool | Config
 
@@ -27,6 +27,10 @@ members = [
     "crates/manifest-pipeline",
     "crates/manifest-parser",
 ]
+
+[workspace.package]
+# Verified Linux and Windows x64 minimum for the complete installer workspace.
+rust-version = "1.92.0"
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["io-util", "fs", "rt"] }

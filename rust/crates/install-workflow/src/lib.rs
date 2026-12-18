@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-workflow/src/lib.rs
 // Amac: Verified full package'i stage edip versioned deployment ve installed state akisina baglamak
 // Modul - Rust Library
-// Version: 0.3.14
+// Version: 0.3.15
 // Aciklama: Package-scoped lock altinda install/update state gecislerini orkestre eder
 // Bagimli Oldugu Katman: Service
 
@@ -501,15 +501,14 @@ impl InstallWorkflow {
         if release.version() != installed.version() {
             return Err(InstallWorkflowError::CurrentReleaseMismatch);
         }
-        if let Some(journal) = &self.options.journal {
-            if journal
+        if let Some(journal) = &self.options.journal
+            && journal
                 .get(&package_id)
                 .await
                 .map_err(|error| InstallWorkflowError::Io(io::Error::other(error.to_string())))?
                 .is_some()
-            {
-                return Err(InstallWorkflowError::RepairHasPendingOperation);
-            }
+        {
+            return Err(InstallWorkflowError::RepairHasPendingOperation);
         }
 
         let mut context = InstallerOperationContext::start_required(

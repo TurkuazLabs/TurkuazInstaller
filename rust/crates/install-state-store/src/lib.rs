@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/install-state-store/src/lib.rs
 // Amac: Kurulu package state kayitlarini kalici JSON dosyalarinda yonetmek
 // Modul - Rust Library
-// Version: 0.3.4
+// Version: 0.3.5
 // Aciklama: Bounded okuma, deterministik listeleme ve atomik state guncellemesi saglar
 // Bagimli Oldugu Katman: Repo
 
@@ -195,12 +195,13 @@ impl JsonInstallStateRepository {
                 "shortcut removal anchor reserves installed state",
             ));
         }
-        if let Some(previous) = self.get(state.package_id()).await? {
-            if previous.shortcut_evidence().is_some() && previous != *state {
-                return Err(InstallStateStoreError::InvalidState(
-                    "shortcut installation requires dedicated state transition",
-                ));
-            }
+        if let Some(previous) = self.get(state.package_id()).await?
+            && previous.shortcut_evidence().is_some()
+            && previous != *state
+        {
+            return Err(InstallStateStoreError::InvalidState(
+                "shortcut installation requires dedicated state transition",
+            ));
         }
         self.write_state_document(state).await
     }

@@ -1,0 +1,117 @@
+# Dosya Yolu: REPO_ROOT/.github/workflows/dependency-audit.yml
+# Amac: Rust bagimliliklarinin kilitli surumlerini RustSec ile dogrulamak
+# Modul - GitHub Actions YAML
+# Version: 0.1.1
+# Aciklama: Read-only SCA, exact scanner digest ve rapor artifacti
+# Bagimli Oldugu Katman: Tool | Security
+
+name: Rust dependency audit
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "rust/**/Cargo.toml"
+      - "rust/Cargo.lock"
+      - ".github/workflows/dependency-audit.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "rust/**/Cargo.toml"
+      - "rust/Cargo.lock"
+      - ".github/workflows/dependency-audit.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Obtain digest-verified cargo-audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/cargo-audit.tgz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --output "$archive" 'https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz'
+          printf '%s  %s\n' 'b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59' "$archive" | sha256sum --check
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import tarfile
+
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          with tarfile.open(root / "cargo-audit.tgz", "r:gz") as archive:
+              members = [m for m in archive if pathlib.PurePosixPath(m.name).name == "cargo-audit"]
+              if len(members) != 1 or not members[0].isfile() or not 0 < members[0].size <= 64 * 1024 * 1024:
+                  raise SystemExit("Invalid scanner archive")
+              binary = root / "cargo-audit"
+              with binary.open("xb") as output:
+                  output.write(archive.extractfile(members[0]).read())
+              binary.chmod(0o700)
+          PY
+          "$RUNNER_TEMP/cargo-audit" --version
+
+      - name: Audit locked dependencies with recorded database revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          reports="$RUNNER_TEMP/dependency-audit"
+          mkdir -p "$reports"
+          database="$RUNNER_TEMP/rustsec-db"
+          git clone --depth 1 https://github.com/RustSec/advisory-db.git "$database"
+          git -C "$database" rev-parse HEAD > "$reports/advisory-db-sha.txt"
+          git rev-parse HEAD > "$reports/source-sha.txt"
+          sha256sum rust/Cargo.lock > "$reports/lockfile-sha256.txt"
+          "$RUNNER_TEMP/cargo-audit" --version > "$reports/scanner-version.txt"
+          # Populate the local index for all locked target dependencies before
+          # using --no-fetch to keep the recorded advisory revision stable.
+          CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse cargo fetch --locked --manifest-path rust/Cargo.toml 2>&1 | tee "$reports/cargo-fetch.log"
+          sha256sum --check "$reports/lockfile-sha256.txt"
+          status=0
+          "$RUNNER_TEMP/cargo-audit" audit --file rust/Cargo.lock --db "$database" --no-fetch --json --deny warnings > "$reports/audit.json" 2> "$reports/scanner-stderr.txt" || status=$?
+          cat "$reports/scanner-stderr.txt"
+          printf '%s\n' "$status" > "$reports/exit-code.txt"
+          # cargo-audit may log index lookup failures without a failing exit
+          # status. Unknown yank status must never be presented as a clean scan.
+          if grep -Ei "couldn.t (check if the package is yanked|open crates.io index|update crates.io index)" "$reports/scanner-stderr.txt"; then
+            printf '%s\n' 'INCOMPLETE_INDEX' > "$reports/scan-status.txt"
+            exit 1
+          fi
+          if [ "$(git -C "$database" rev-parse HEAD)" != "$(cat "$reports/advisory-db-sha.txt")" ]; then
+            printf '%s\n' 'DATABASE_CHANGED' > "$reports/scan-status.txt"
+            exit 1
+          fi
+          printf '%s\n' 'REPORT_GENERATED' > "$reports/scan-status.txt"
+          python3 - "$reports/audit.json" <<'PY'
+          import json
+          import pathlib
+          import sys
+          report = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          print("Vulnerabilities:", report.get("vulnerabilities", {}).get("count", "UNKNOWN"))
+          print("Warning groups:", list(report.get("warnings", {})))
+          for finding in report["vulnerabilities"]["list"]:
+              print(finding["advisory"]["id"], finding["package"]["name"], finding["package"]["version"])
+          for group, findings in report.get("warnings", {}).items():
+              for finding in findings:
+                  advisory = finding.get("advisory") or {}
+                  print(group, advisory.get("id", "NO_ADVISORY"), finding["package"]["name"], finding["package"]["version"])
+          PY
+          exit "$status"
+
+      - name: Upload dependency audit evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rust-dependency-audit
+          path: ${{ runner.temp }}/dependency-audit/
+          if-no-files-found: error
+          retention-days: 14

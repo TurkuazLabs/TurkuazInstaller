@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_appearance.rs
 // Amac: Kurulum arayuzunde merkezi semantik renk ve tema cozumlemesi
 // Modul - Rust Presentation
-// Version: 0.1.12
+// Version: 0.1.13
 // Aciklama: DevStandards v3.6.0 95f9ea8361a83fe71d93b470db725437115c9476
 // Bagimli Oldugu Katman: View | Config
 
@@ -153,18 +153,20 @@ struct Palette {
     info: Rgb,
 }
 
-// Generated from the pinned three DTCG token documents; no runtime download.
+// Based on pinned DevStandards DTCG tokens; no runtime download.
+// Product-specific UAT decision: neutral light/dark chrome; reserve turquoise
+// brand colors for the Turkuaz theme. Authored setup and OS colors stay separate.
 const LIGHT: Palette = Palette {
-    background: [248, 250, 252],
+    background: [250, 250, 250],
     surface: [255, 255, 255],
-    surface_muted: [241, 245, 249],
-    text: [15, 23, 42],
-    text_muted: [71, 85, 105],
-    primary: [15, 118, 110],
+    surface_muted: [244, 244, 245],
+    text: [24, 24, 27],
+    text_muted: [82, 82, 91],
+    primary: [63, 63, 70],
     on_primary: [255, 255, 255],
-    accent: [13, 148, 136],
-    border: [100, 116, 139],
-    focus: [17, 94, 89],
+    accent: [82, 82, 91],
+    border: [113, 113, 122],
+    focus: [63, 63, 70],
     success: [22, 101, 52],
     warning: [146, 64, 14],
     error: [185, 28, 28],
@@ -172,16 +174,16 @@ const LIGHT: Palette = Palette {
 };
 
 const DARK: Palette = Palette {
-    background: [15, 23, 42],
-    surface: [30, 41, 59],
-    surface_muted: [51, 65, 85],
-    text: [248, 250, 252],
-    text_muted: [203, 213, 225],
-    primary: [94, 234, 212],
-    on_primary: [4, 47, 46],
-    accent: [45, 212, 191],
-    border: [148, 163, 184],
-    focus: [94, 234, 212],
+    background: [24, 24, 27],
+    surface: [39, 39, 42],
+    surface_muted: [63, 63, 70],
+    text: [250, 250, 250],
+    text_muted: [212, 212, 216],
+    primary: [228, 228, 231],
+    on_primary: [24, 24, 27],
+    accent: [161, 161, 170],
+    border: [161, 161, 170],
+    focus: [228, 228, 231],
     success: [134, 239, 172],
     warning: [253, 230, 138],
     error: [252, 165, 165],
@@ -654,6 +656,10 @@ mod gui {
         p
     }
 
+    /// @dev-id TI-APPEARANCE-STRONG-001
+    /// @purpose Keep emphasized labels and pressed controls readable.
+    /// @reason egui derives strong text from active widget ink, not selection ink.
+    /// @contract Primary and selected controls use the separate selection pair.
     fn paint_visuals(v: &mut egui::Visuals, p: Palette) {
         v.override_text_color = None;
         v.panel_fill = color(p.background);
@@ -683,9 +689,11 @@ mod gui {
         widgets.hovered.bg_fill = color(p.surface_muted);
         widgets.hovered.weak_bg_fill = color(p.surface_muted);
         widgets.hovered.bg_stroke = egui::Stroke::new(1.0, color(p.focus));
-        widgets.active.bg_fill = color(p.primary);
-        widgets.active.weak_bg_fill = color(p.primary);
-        widgets.active.fg_stroke.color = color(p.on_primary);
+        // egui 0.34 also uses active.fg_stroke for RichText::strong() on
+        // ordinary panels. Keep it readable there; explicit primary actions
+        // and selected widgets already use the separate selection pair.
+        widgets.active.bg_fill = color(p.surface_muted);
+        widgets.active.weak_bg_fill = color(p.surface_muted);
         widgets.active.bg_stroke = egui::Stroke::new(2.0, color(p.focus));
     }
 
@@ -758,6 +766,46 @@ mod gui {
             rgb(v.text_color()),
             [rgb(v.panel_fill), rgb(v.window_fill), rgb(v.faint_bg_color)],
         ))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn strong_text_is_readable_and_selection_keeps_its_own_ink() {
+            let native = accessibility_palette([0; 3], [255, 255, 0], [0, 255, 255], [0; 3]);
+            for p in [LIGHT, DARK, TURKUAZ, native] {
+                let mut style = egui::Style::default();
+                paint_visuals(&mut style.visuals, p);
+
+                // Exercise egui's actual RichText layout color resolution.
+                let mut job = egui::text::LayoutJob::default();
+                egui::RichText::new("Turkuaz Setup Studio")
+                    .strong()
+                    .append_to(
+                        &mut job,
+                        &style,
+                        egui::FontSelection::Default,
+                        egui::Align::Center,
+                    );
+                let ink = job.sections[0].format.color;
+                assert_eq!(ink, color(p.text));
+                let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
+                let v = &style.visuals;
+                for surface in [v.panel_fill, v.window_fill, v.faint_bg_color] {
+                    assert!(contrast(rgb(ink), rgb(surface)) >= 4.5);
+                }
+                let active = &v.widgets.active;
+                let active_ink = rgb(active.fg_stroke.color);
+                let active_fill = rgb(active.bg_fill);
+                assert!(contrast(active_ink, active_fill) >= 4.5);
+                let selection = &v.selection;
+                assert_eq!(selection.bg_fill, color(p.primary));
+                assert_eq!(selection.stroke.color, color(p.on_primary));
+                assert!(contrast(rgb(selection.stroke.color), rgb(selection.bg_fill)) >= 4.5);
+            }
+        }
     }
 }
 
@@ -968,6 +1016,30 @@ mod tests {
                 assert!(contrast(chosen, surface) >= 4.5);
             }
         }
+    }
+
+    #[test]
+    fn default_light_and_dark_chrome_are_neutral_and_turkuaz_stays_distinct() {
+        for p in [LIGHT, DARK] {
+            for rgb in [
+                p.background,
+                p.surface,
+                p.surface_muted,
+                p.text,
+                p.text_muted,
+                p.primary,
+                p.on_primary,
+                p.accent,
+                p.border,
+                p.focus,
+            ] {
+                let min = rgb.into_iter().min().unwrap();
+                let max = rgb.into_iter().max().unwrap();
+                assert!(max - min <= 10, "{rgb:?}");
+            }
+        }
+        assert_eq!(TURKUAZ.primary, [15, 118, 110]);
+        assert_eq!(TURKUAZ.accent, [13, 148, 136]);
     }
 
     #[test]

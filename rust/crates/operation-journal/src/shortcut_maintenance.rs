@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/operation-journal/src/shortcut_maintenance.rs
 // Amac: Signed kisayol guncelleme ve onarim icin sirali islem kontrati
 // Modul - Rust Repository Contract
-// Version: 0.1.9
+// Version: 0.1.10
 // Aciklama: Eski sahiplik, yeni release, payload ve sonuc kanitlarini baglar
 // Bagimli Oldugu Katman: Repo | Security
 
@@ -386,10 +386,10 @@ impl ShortcutMaintenancePlan {
         {
             return Err(invalid("maintenance outcomes do not match progress"));
         }
-        if let Some(digest) = &self.new_receipt_sha256 {
-            if !valid_digest(digest) || digest == self.old.receipt_sha256() {
-                return Err(invalid("invalid replacement receipt digest"));
-            }
+        if let Some(digest) = &self.new_receipt_sha256
+            && (!valid_digest(digest) || digest == self.old.receipt_sha256())
+        {
+            return Err(invalid("invalid replacement receipt digest"));
         }
         if let Some(root) = &self.publication_root_id {
             if !valid_object(root)

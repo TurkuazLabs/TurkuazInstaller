@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/crates/domain/Cargo.toml
 # Amac: Installer'in saf domain kurallarini Rust kutuphanesi olarak derlemek
 # Modul - Cargo Package
-# Version: 0.1.0
+# Version: 0.1.1
 # Aciklama: Windows API, ag, dosya sistemi veya UI bagimliligi olmayan temel tipler
 # Bagimli Oldugu Katman: Model
 
@@ -9,7 +9,7 @@
 name = "turkuaz-installer-domain"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version.workspace = true
 publish = false
 
 [dependencies]

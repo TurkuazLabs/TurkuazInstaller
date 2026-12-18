@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/crates/artifact-validation/Cargo.toml
 # Amac: Indirilen artifact icin integrity ve publisher imza kapilarini siralamak
 # Modul - Cargo Package
-# Version: 0.1.0
+# Version: 0.1.1
 # Aciklama: Yalniz dogrulanmis artifact icin VerifiedArtifact tokeni uretir
 # Bagimli Oldugu Katman: Service | Tool
 
@@ -9,7 +9,7 @@
 name = "turkuaz-installer-artifact-validation"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version.workspace = true
 publish = false
 
 [dependencies]

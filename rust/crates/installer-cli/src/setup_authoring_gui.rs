@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_authoring_gui.rs
 // Amac: Merkezi temali Turkuaz Studio ve tam boy kurulum tasarimi onizlemesi
 // Modul - Rust GUI Module
-// Version: 0.8.33
+// Version: 0.8.35
 // Aciklama: Tam boy Studio tasarimi, acilir bilgi panelleri ve Pro icin TurkuazLabs yonlendirmesi
 // Bagimli Oldugu Katman: View | Application
 
@@ -392,8 +392,8 @@ pub fn run() -> eframe::Result {
 }
 
 impl eframe::App for BuilderApp {
-    fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
-        self.show(context);
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.show(root_ui);
     }
 }
 
@@ -472,22 +472,24 @@ impl BuilderApp {
             || self.marketing_dialog.is_some()
     }
 
-    fn show(&mut self, context: &egui::Context) {
+    fn show(&mut self, root_ui: &mut egui::Ui) {
+        let context = &root_ui.ctx().clone();
         self.poll_build();
         self.poll_source_check();
         setup_appearance::apply(context, self.appearance, None);
+        root_ui.reset_style();
 
         let is_building = self.build_receiver.is_some();
         if is_building && context.input(|input| input.viewport().close_requested()) {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
 
-        let compact_navigation = studio_uses_compact_navigation(context.available_rect().width());
+        let compact_navigation = studio_uses_compact_navigation(root_ui.available_width());
         let mut project_command = None;
         let commands_blocked = self.project_commands_blocked();
         let mut web_build_requested = false;
 
-        egui::TopBottomPanel::top("setup-builder-header").show(context, |ui| {
+        egui::TopBottomPanel::top("setup-builder-header").show_inside(root_ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 package_mark(ui);
                 ui.vertical(|ui| {
@@ -552,7 +554,7 @@ impl BuilderApp {
                 && package_output_directory(&self.project).is_ok_and(|directory| {
                     regular_file_exists(&directory.join("standard/TurkuazSetup.exe"))
                 });
-            egui::TopBottomPanel::bottom("setup-builder-actions").show(context, |ui| {
+            egui::TopBottomPanel::bottom("setup-builder-actions").show_inside(root_ui, |ui| {
                 ui.separator();
                 // BRK-STUDIO-FOOTER-001: keep status and primary actions in
                 // separate rows so the long Turkish labels cannot collide
@@ -626,7 +628,7 @@ impl BuilderApp {
                 egui::SidePanel::left("setup-builder-menu")
                     .resizable(false)
                     .default_width(STUDIO_NAV_WIDTH)
-                    .show(context, |ui| {
+                    .show_inside(root_ui, |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("studio-navigation-scroll")
                             .show(ui, |ui| {
@@ -709,13 +711,13 @@ impl BuilderApp {
                 if self.active_step == 2 {
                     if self.show_designer_inspector {
                         let (default_width, maximum_width) =
-                            studio_designer_inspector_widths(context.available_rect().width());
+                            studio_designer_inspector_widths(root_ui.available_width());
                         egui::SidePanel::right("setup-designer-inspector")
                             .resizable(true)
                             .default_width(default_width)
                             .min_width(300.0)
                             .max_width(maximum_width)
-                            .show(context, |ui| {
+                            .show_inside(root_ui, |ui| {
                                 egui::ScrollArea::vertical()
                                     .id_salt("studio-designer-inspector-scroll")
                                     .show(ui, |ui| {
@@ -747,7 +749,7 @@ impl BuilderApp {
                                     });
                             });
                     }
-                    egui::CentralPanel::default().show(context, |ui| {
+                    egui::CentralPanel::default().show_inside(root_ui, |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("studio-designer-preview-scroll")
                             .show(ui, |ui| {
@@ -764,24 +766,20 @@ impl BuilderApp {
                     });
                 } else {
                     if self.show_project_inspector {
-                        let (default_width, maximum_width) = studio_inspector_widths(
-                            context.available_rect().width(),
-                            350.0,
-                            450.0,
-                            290.0,
-                        );
+                        let (default_width, maximum_width) =
+                            studio_inspector_widths(root_ui.available_width(), 350.0, 450.0, 290.0);
                         egui::SidePanel::right("setup-studio-section-inspector")
                             .resizable(true)
                             .default_width(default_width)
                             .min_width(290.0)
                             .max_width(maximum_width)
-                            .show(context, |ui| {
+                            .show_inside(root_ui, |ui| {
                                 egui::ScrollArea::vertical()
                                     .id_salt("studio-section-inspector-scroll")
                                     .show(ui, |ui| self.draw_section_inspector(ui));
                             });
                     }
-                    egui::CentralPanel::default().show(context, |ui| {
+                    egui::CentralPanel::default().show_inside(root_ui, |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("studio-section-workspace-scroll")
                             .show(ui, |ui| self.draw_section_workspace(ui, is_building));
@@ -791,18 +789,18 @@ impl BuilderApp {
                 egui::SidePanel::right("setup-builder-preview")
                     .resizable(false)
                     .default_width(310.0)
-                    .show(context, |ui| {
+                    .show_inside(root_ui, |ui| {
                         egui::ScrollArea::vertical()
                             .id_salt("studio-overview-preview-scroll")
                             .show(ui, |ui| self.draw_preview(ui));
                     });
 
-                egui::CentralPanel::default().show(context, |ui| {
+                egui::CentralPanel::default().show_inside(root_ui, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| self.draw_workspace(ui));
                 });
             }
         } else {
-            egui::CentralPanel::default().show(context, |ui| {
+            egui::CentralPanel::default().show_inside(root_ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.draw_welcome(ui));
             });
         }
@@ -3081,7 +3079,7 @@ fn navigation_item(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Resp
     let width = ui.available_width();
     ui.add_sized(
         [width, ACTION_HEIGHT],
-        egui::Button::selectable(selected, egui::RichText::new(label).size(15.0).strong())
+        egui::Button::selectable(selected, egui::RichText::new(label).size(15.0))
             .frame_when_inactive(selected),
     )
 }
@@ -5016,9 +5014,9 @@ mod tests {
                                 .get_mut(&egui::ViewportId::ROOT)
                                 .expect("root viewport")
                                 .native_pixels_per_point = Some(scale);
-                            let output = context.run(input.clone(), |ctx| {
-                                assert_eq!(ctx.pixels_per_point(), scale);
-                                app.show(ctx);
+                            let output = context.run_ui(input.clone(), |ui| {
+                                assert_eq!(ui.ctx().pixels_per_point(), scale);
+                                app.show(ui);
                             });
                             assert!(!output.shapes.is_empty(), "{kind:?}, section {section}");
                             assert_eq!(serde_json::to_value(&app.project).unwrap(), before);

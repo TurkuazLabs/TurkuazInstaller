@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/.github/workflows/rust-migration.yml
 # Amac: Asamali Rust gecisindeki kodu release olusturmadan derleme seviyesinde dogrulamak
 # Modul - GitHub Actions YAML
-# Version: 0.3.33
+# Version: 0.3.41
 # Aciklama: RC artifact icindeki scriptlerin kaynak/hash ve bozulma reddi testleri
 # Bagimli Oldugu Katman: Tool | Repo
 
@@ -15,6 +15,8 @@ on:
     paths:
       - "rust/**"
       - ".github/workflows/rust-migration.yml"
+      - ".github/workflows/dependency-sbom.yml"
+      - ".gitattributes"
       - "README.md"
       - "docs/**"
       - "SECURITY.md"
@@ -28,6 +30,8 @@ on:
     paths:
       - "rust/**"
       - ".github/workflows/rust-migration.yml"
+      - ".github/workflows/dependency-sbom.yml"
+      - ".gitattributes"
       - "packaging/**"
       - "README.md"
       - "docs/**"
@@ -50,12 +54,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Guard Rust single-primary installer and retirement of old toolchains
         run: |
           python3 rust/scripts/check_rust_primary_only.py
           python3 -m unittest discover -s rust/scripts -p 'test_rust_primary_only.py' -v
+          python3 -m unittest discover -s rust/scripts -p 'test_link_windows_sbom.py' -v
 
       - name: Report Rust toolchain
         run: rustc --version && cargo --version
@@ -72,12 +79,132 @@ jobs:
       - name: Run Rust tests
         run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --all-targets
 
+  # @dev-id TI-RUST-MSRV-CI-001
+  # Enforce the workspace minimum verified on both native platforms.
+  rust-msrv-candidate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            host: x86_64-unknown-linux-gnu
+          - os: windows-2025
+            host: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      MSRV_HOST: ${{ matrix.host }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Read and validate the workspace minimum Rust policy
+        run: |
+          python - <<'PY' >> "$GITHUB_ENV"
+          import re
+          import tomllib
+          from pathlib import Path
+
+          root = Path("rust")
+          workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
+          version = workspace["package"]["rust-version"]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+              raise SystemExit("Expected an exact workspace Rust version")
+          members = workspace["members"]
+          if not members or len(members) != len(set(members)):
+              raise SystemExit("Invalid workspace member list")
+          for member in members:
+              package = tomllib.loads((root / member / "Cargo.toml").read_text(encoding="utf-8"))["package"]
+              if package.get("rust-version") != {"workspace": True}:
+                  raise SystemExit(f"Crate must inherit workspace Rust version: {member}")
+          print(f"MSRV_CANDIDATE={version}")
+          PY
+
+      - name: Install and verify exact candidate toolchain
+        run: |
+          rustup toolchain install "$MSRV_CANDIDATE" --profile minimal
+          compiler="$(rustc "+$MSRV_CANDIDATE" -vV)"
+          printf '%s\n' "$compiler"
+          printf '%s\n' "$compiler" | grep -Fx "release: $MSRV_CANDIDATE"
+          printf '%s\n' "$compiler" | grep -Fx "host: $MSRV_HOST"
+          cargo "+$MSRV_CANDIDATE" --version
+          git rev-parse HEAD
+
+      - name: Check locked workspace and default targets
+        run: cargo "+$MSRV_CANDIDATE" check --locked --manifest-path rust/Cargo.toml --workspace --all-targets
+
+      - name: Test locked Linux workspace
+        if: runner.os == 'Linux'
+        run: cargo "+$MSRV_CANDIDATE" test --locked --manifest-path rust/Cargo.toml --workspace --all-targets
+
+      - name: Check Windows workspace with every feature
+        if: runner.os == 'Windows'
+        run: cargo "+$MSRV_CANDIDATE" check --locked --manifest-path rust/Cargo.toml --workspace --all-targets --all-features
+
+      - name: Test Windows setup GUI with candidate compiler
+        if: runner.os == 'Windows'
+        run: cargo "+$MSRV_CANDIDATE" test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --bin turkuaz-installer --features setup-gui web_installer_tests
+
+      - name: Test Windows authoring GUI with candidate compiler
+        if: runner.os == 'Windows'
+        run: cargo "+$MSRV_CANDIDATE" test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --bin turkuaz-installer --features setup-authoring-gui studio_typography_is_available_for_both_appearances
+
+      - name: Verify lockfile remained unchanged
+        if: always()
+        run: git diff --exit-code HEAD -- rust/Cargo.lock
+
   rust-windows:
     runs-on: windows-2025
     timeout-minutes: 35
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Capture Windows build inputs
+        shell: pwsh
+        env:
+          RC_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $checkout = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $checkout -cne $env:GITHUB_SHA) { throw 'Unexpected build checkout.' }
+          if ($env:RC_SOURCE_COMMIT -cnotmatch '^[a-f0-9]{40}$') { throw 'Invalid source commit.' }
+          $trackedLock = (git rev-parse HEAD:rust/Cargo.lock).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot identify tracked lockfile.' }
+          $actualLock = (git hash-object --no-filters rust/Cargo.lock).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actualLock -cne $trackedLock) { throw 'Lockfile checkout bytes differ from tracked blob.' }
+          $rust = @(rustc -vV)
+          if ($LASTEXITCODE -ne 0 -or $rust -cnotcontains 'host: x86_64-pc-windows-msvc') { throw 'Unexpected compiler identity.' }
+          $cargo = (cargo --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or !$cargo) { throw 'Cannot resolve Cargo identity.' }
+          $inputs = [ordered]@{
+            source_commit = $env:RC_SOURCE_COMMIT
+            checkout_commit = $checkout
+            lockfile_sha256 = (Get-FileHash -LiteralPath rust/Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
+            workflow_sha256 = (Get-FileHash -LiteralPath .github/workflows/rust-migration.yml -Algorithm SHA256).Hash.ToLowerInvariant()
+            rustc = $rust
+            cargo = $cargo
+            target = 'x86_64-pc-windows-msvc'
+            repository = $env:GITHUB_REPOSITORY
+            workflow_ref = $env:GITHUB_WORKFLOW_REF
+            run_id = $env:GITHUB_RUN_ID
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+            runner_environment = $env:RUNNER_ENVIRONMENT
+            runner_os = $env:RUNNER_OS
+            runner_arch = $env:RUNNER_ARCH
+            runner_image = $env:ImageOS
+            runner_image_version = $env:ImageVersion
+          }
+          $inputPath = Join-Path $env:RUNNER_TEMP 'windows-build-inputs.json'
+          if (Test-Path -LiteralPath $inputPath) { throw 'Build inputs already recorded.' }
+          $inputs | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $inputPath -Encoding utf8
 
       - name: Compile Windows workspace including authoring GUI tests
         run: cargo check --locked --manifest-path rust/Cargo.toml --workspace --all-targets --features turkuaz-installer-cli/setup-authoring-gui
@@ -98,7 +225,7 @@ jobs:
         run: Copy-Item -LiteralPath rust/target/release/turkuaz-installer.exe -Destination "rust/target/release/turkuaz-installer-v$env:RUST_CLI_VERSION-windows-x64.exe"
 
       - name: Upload development CLI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: turkuaz-installer-cli-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: rust/target/release/turkuaz-installer-v${{ env.RUST_CLI_VERSION }}-windows-x64.exe
@@ -108,6 +235,9 @@ jobs:
 
       - name: Build GUI setup stub
         run: cargo build --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --release --bin turkuaz-installer --features setup-gui
+
+      - name: Test setup GUI semantic colors and emphasized text
+        run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --release --bin turkuaz-installer --features setup-gui setup_appearance::gui::tests
 
       - name: Test signed HTTPS installer wizard source selection
         run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --release --bin turkuaz-installer --features setup-gui web_installer_tests
@@ -132,7 +262,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Clean WebSetup rebuild failed." }
 
       - name: Upload unsigned WebSetup demonstration
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: turkuaz-web-setup-test-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: ${{ runner.temp }}/TurkuazWebSetup-test.exe
@@ -144,7 +274,7 @@ jobs:
         run: Copy-Item -LiteralPath rust/target/release/turkuaz-installer.exe -Destination "rust/target/release/turkuaz-setup-gui-stub-v$env:RUST_CLI_VERSION-windows-x64.exe"
 
       - name: Upload GUI setup stub artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: turkuaz-setup-gui-stub-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: rust/target/release/turkuaz-setup-gui-stub-v${{ env.RUST_CLI_VERSION }}-windows-x64.exe
@@ -237,6 +367,9 @@ jobs:
       - name: Test setup authoring GUI theme safety
         run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --release --bin turkuaz-installer --features setup-authoring-gui studio_typography_is_available_for_both_appearances
 
+      - name: Test Studio semantic colors and emphasized text
+        run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --release --bin turkuaz-installer --features setup-authoring-gui setup_appearance::gui::tests
+
       - name: Test compact Studio production shell in three themes
         run: cargo test --locked --manifest-path rust/Cargo.toml -p turkuaz-installer-cli --release --bin turkuaz-installer --features setup-authoring-gui studio_compact_shell_preserves_project_in_three_themes
 
@@ -322,7 +455,7 @@ jobs:
         run: Copy-Item -LiteralPath rust/target/release/turkuaz-installer.exe -Destination "rust/target/release/turkuaz-setup-builder-v$env:RUST_CLI_VERSION-windows-x64.exe"
 
       - name: Upload setup authoring GUI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: turkuaz-setup-builder-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: rust/target/release/turkuaz-setup-builder-v${{ env.RUST_CLI_VERSION }}-windows-x64.exe
@@ -365,7 +498,7 @@ jobs:
           }
 
       - name: Upload test-only example setup
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: turkuaz-example-test-setup-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: ${{ runner.temp }}/turkuaz-example-test-setup/**
@@ -400,7 +533,7 @@ jobs:
           if ($names.Count -ne 4) { throw 'RC verifier kit must contain exactly four files.' }
 
       - name: Upload test-only SHA-256 inventory
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: turkuaz-test-artifact-inventory-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: ${{ runner.temp }}/turkuaz-rc-verifier-package/**
@@ -410,7 +543,7 @@ jobs:
       - name: Download test artifact ZIPs for roundtrip verification
         id: rc_roundtrip_download
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: turkuaz-*-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: ${{ runner.temp }}/turkuaz-test-artifacts-roundtrip
@@ -446,7 +579,7 @@ jobs:
 
       - name: Retry failed or incomplete artifact download once
         if: steps.rc_roundtrip_completeness.outputs.retry == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: turkuaz-*-v${{ env.RUST_CLI_VERSION }}-windows-x64
           path: ${{ runner.temp }}/turkuaz-test-artifacts-roundtrip
@@ -490,6 +623,57 @@ jobs:
             -SourceCommit $env:RC_SOURCE_COMMIT `
             -InventoryPath $inventory `
             -ArtifactRoot $roundtrip
+
+      - name: Record verified test build evidence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inputs = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'windows-build-inputs.json') -Raw | ConvertFrom-Json
+          $checkout = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $checkout -cne $inputs.checkout_commit -or $checkout -cne $env:GITHUB_SHA) { throw 'Build checkout changed.' }
+          if ((Get-FileHash -LiteralPath rust/Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant() -cne $inputs.lockfile_sha256) { throw 'Build lockfile changed.' }
+          if ((Get-FileHash -LiteralPath .github/workflows/rust-migration.yml -Algorithm SHA256).Hash.ToLowerInvariant() -cne $inputs.workflow_sha256) { throw 'Build workflow changed.' }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked build inputs changed.' }
+          $roundtrip = Join-Path $env:RUNNER_TEMP 'turkuaz-test-artifacts-roundtrip'
+          $kit = Join-Path $roundtrip "turkuaz-test-artifact-inventory-v$env:RUST_CLI_VERSION-windows-x64"
+          $inventoryPath = Join-Path $kit 'test-artifact-inventory.json'
+          $inventory = Get-Content -LiteralPath $inventoryPath -Raw | ConvertFrom-Json
+          if ($inventory.test_only -cne $true -or $inventory.source_commit -cne $inputs.source_commit -or $inventory.checkout_commit -cne $checkout -or $inventory.package_version -cne $env:RUST_CLI_VERSION) { throw 'Build evidence identity mismatch.' }
+          $subjects = @($inventory.files) + @($inventory.verification_tools)
+          if ($subjects.Count -ne 11) { throw 'Unexpected verified subject count.' }
+          $evidence = [ordered]@{
+            schema_version = 1
+            evidence_type = 'unsigned-ci-build-record'
+            test_only = $true
+            signed_attestation = $false
+            package_version = $env:RUST_CLI_VERSION
+            inputs = $inputs
+            inventory_sha256 = (Get-FileHash -LiteralPath $inventoryPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            subjects = $subjects
+            build_profiles = @(
+              @{ profile = 'cli'; features = @(); artifact = "turkuaz-installer-cli-v$env:RUST_CLI_VERSION-windows-x64" },
+              @{ profile = 'setup-gui'; features = @('setup-gui'); artifact = "turkuaz-setup-gui-stub-v$env:RUST_CLI_VERSION-windows-x64" },
+              @{ profile = 'setup-authoring-gui'; features = @('setup-authoring-gui'); artifact = "turkuaz-setup-builder-v$env:RUST_CLI_VERSION-windows-x64" }
+            )
+            limitations = @('Unsigned CI evidence, not a trusted attestation or SLSA claim.', 'SBOM linkage and publisher signing require independent verification.', 'Subjects identify decompressed test files, not ZIP bytes.')
+          }
+          $out = Join-Path $env:RUNNER_TEMP 'windows-build-evidence'
+          New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
+          $record = Join-Path $out 'build-evidence.json'
+          $evidence | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $record -Encoding utf8
+          Copy-Item -LiteralPath $inventoryPath -Destination $out -ErrorAction Stop
+          $readback = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
+          if ($readback.signed_attestation -ne $false -or $readback.subjects.Count -ne 11 -or $readback.inputs.checkout_commit -cne $checkout) { throw 'Build evidence read-back failed.' }
+          Write-Host 'Recorded unsigned build evidence for 11 verified test files.'
+
+      - name: Upload unsigned build evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-ci-build-evidence
+          path: ${{ runner.temp }}/windows-build-evidence/
+          if-no-files-found: error
+          retention-days: 14
 
       # Operator-facing entrypoint uses the same byte-level verifier.
       # The independent expected CI checkout SHA is checked before hashing.
@@ -805,3 +989,84 @@ jobs:
           }
           if (!$rejected) { throw 'Modified downloaded RC verifier script was accepted.' }
           Write-Host 'Downloaded RC verifier script tampering was rejected.'
+
+  # @dev-id TI-SBOM-LINKAGE-CI-001
+  # Reuse the canonical generator in this run; never select another run's artifacts.
+  rust-sbom-for-linkage:
+    uses: ./.github/workflows/dependency-sbom.yml
+
+  rust-sbom-linkage:
+    needs: [rust-windows, rust-sbom-for-linkage]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download unsigned Windows build evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-ci-build-evidence
+          path: ${{ runner.temp }}/sbom-linkage-input/evidence
+
+      - name: Download Windows test artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: turkuaz-*-windows-x64
+          path: ${{ runner.temp }}/sbom-linkage-input/artifacts
+          merge-multiple: false
+
+      - name: Download same-run source SBOM profiles
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: rust-dependency-sbom-*
+          path: ${{ runner.temp }}/sbom-linkage-input/sbom
+          merge-multiple: false
+
+      - name: Verify three EXE and SBOM identities
+        shell: bash
+        env:
+          EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/sbom-linkage-input"
+          output="$RUNNER_TEMP/sbom-linkage-report"
+          mkdir "$output"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object --no-filters rust/Cargo.lock)" = "$(git rev-parse HEAD:rust/Cargo.lock)"
+          python3 rust/scripts/link_windows_sbom.py \
+            --evidence-dir "$root/evidence" \
+            --artifact-root "$root/artifacts" \
+            --sbom-root "$root/sbom" \
+            --output "$output/exe-sbom-linkage.json"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"])
+          report = json.loads((root / "sbom-linkage-report/exe-sbom-linkage.json").read_text())
+          record = json.loads((root / "sbom-linkage-input/evidence/build-evidence.json").read_text(encoding="utf-8-sig"))
+          inputs = record["inputs"]
+          lock = hashlib.sha256(Path("rust/Cargo.lock").read_bytes()).hexdigest()
+          expected = (os.environ["EXPECTED_SOURCE"], os.environ["GITHUB_SHA"], lock)
+          actual = (report["source_commit"], report["checkout_commit"], report["lockfile_sha256"])
+          if actual != expected or inputs["repository"] != os.environ["GITHUB_REPOSITORY"] or str(inputs["run_id"]) != os.environ["GITHUB_RUN_ID"]:
+              raise SystemExit("Build evidence differs from independent CI identity")
+          if {p["profile"] for p in report["profiles"]} != {"cli", "setup-gui", "setup-authoring-gui"} or len(report["profiles"]) != 3:
+              raise SystemExit("Unexpected linked profile set")
+          for profile in report["profiles"]:
+              print(profile["profile"], profile["executable_sha256"], profile["sbom_sha256"])
+          print("Three unsigned test EXEs linked to same-run source SBOM graphs.")
+          PY
+
+      - name: Upload unsigned EXE SBOM linkage evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-exe-sbom-linkage
+          path: ${{ runner.temp }}/sbom-linkage-report/exe-sbom-linkage.json
+          if-no-files-found: error
+          retention-days: 14

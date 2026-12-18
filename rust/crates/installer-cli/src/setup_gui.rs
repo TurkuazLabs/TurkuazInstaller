@@ -1,7 +1,7 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_gui.rs
 // Amac: Self-extracting Turkuaz setup icin Windows masaustu kurulum sihirbazini sunmak
 // Modul - Rust GUI Module
-// Version: 0.3.9
+// Version: 0.3.11
 // Aciklama: GUI'den install, update, repair, rollback ve onayli uninstall islemlerini yonetir
 // Bagimli Oldugu Katman: Presentation | Application
 
@@ -291,9 +291,11 @@ fn run_with_startup_notice(notice: Option<(bool, String)>) -> eframe::Result {
 }
 
 impl eframe::App for SetupApp {
-    fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let context = &root_ui.ctx().clone();
         self.poll_worker();
         setup_appearance::apply(context, self.appearance, Some(&self.setup_theme));
+        root_ui.reset_style();
         let is_working = self.result_receiver.is_some();
 
         if is_working && context.input(|input| input.viewport().close_requested()) {
@@ -309,7 +311,7 @@ impl eframe::App for SetupApp {
         // This keeps Devam et/Ileri/Geri/Vazgec visible on Windows DPI scaling.
         egui::TopBottomPanel::bottom("setup_navigation_footer")
             .resizable(false)
-            .show(context, |ui| {
+            .show_inside(root_ui, |ui| {
                 ui.add_space(crate::setup_window_layout::GAP_XS);
                 ui.separator();
                 ui.add_space(crate::setup_window_layout::GAP_XS);
@@ -367,7 +369,7 @@ impl eframe::App for SetupApp {
                 });
             });
 
-        egui::CentralPanel::default().show(context, |ui| {
+        egui::CentralPanel::default().show_inside(root_ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 crate::setup_window_layout::package_mark(ui);
@@ -484,7 +486,7 @@ impl eframe::App for SetupApp {
                                             if ui
                                                 .selectable_label(
                                                     self.operation == operation,
-                                                    egui::RichText::new(operation.label()).strong(),
+                                                    operation.label(),
                                                 )
                                                 .clicked()
                                             {

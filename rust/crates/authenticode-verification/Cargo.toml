@@ -1,7 +1,7 @@
 # Dosya Yolu: REPO_ROOT/rust/crates/authenticode-verification/Cargo.toml
 # Amac: Windows Authenticode dogrulama crate bagimliliklarini tanimlamak
 # Modul - Cargo Package
-# Version: 0.1.0
+# Version: 0.1.1
 # Aciklama: Imzali artifact publisher ve certificate pin denetimi
 # Bagimli Oldugu Katman: Tool | Config
 
@@ -9,7 +9,7 @@
 name = "turkuaz-installer-authenticode-verification"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version.workspace = true
 publish = false
 
 [dependencies]
