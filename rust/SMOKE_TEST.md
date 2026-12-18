@@ -2,7 +2,7 @@
 Dosya Yolu: REPO_ROOT/rust/SMOKE_TEST.md
 Amac: Community Rust gelistirme ciktisi icin Windows kabul adimlarini ve basari kanitlarini tanimlamak
 Modul - Markdown
-Version: 0.3.26
+Version: 0.3.27
 Aciklama: Windows DELETE preflight, envanter handle ve acik uygulama kabul matrisi
 Bagimli Oldugu Katman: QA | Documentation
 -->
@@ -92,6 +92,15 @@ projesi, private key veya production yayin verisi kullanmayin.
   kontrast acildiginda OS renkleri korunmali; acik proje alanlari
   ve aktif bolum degismemeli. Otomatik saat ve sistem secimi,
   yeniden acilis ve gorunum-only reset ayri kaydedilmeli.
+- Kullanici UAT (2026-12-18): Otomatik secim gece koyu iken Studio
+  adi, sayfa basligi, Tam/Cevrimici Kurulum ve Mevcut projeler
+  basliklarinin dusuk kontrasti FAIL olarak gozlemlendi. Duzenleme
+  sonrasi her uc temada basliklar, secili/pressed dugmeler, menuler
+  ve onizleme metinlerini kontrol edin. Acik ve koyu varsayilan
+  gorunum notr gri, yalniz Turkuaz gorunum kurumsal turkuaz olmali.
+  Bu, urune ozel kullanici tercihi; merkezi DTCG paletleri, OS
+  yuksek kontrast ve ozel paket marka ayarlari degistirilmez.
+  Yeni aday icin gercek Windows tekrar testi NOT RUN.
 - Ctrl+O ile proje acma, Ctrl+S ile mevcut projeyi kaydetme,
   Ctrl+Shift+S ile farkli kaydetme davranisini test edin. Dosya
   seciciyi iptal edin; proje ve kayit korunmali. Derleme veya
