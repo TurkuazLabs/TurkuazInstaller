@@ -11,6 +11,7 @@ Bagimli Oldugu Katman: Documentation
 
 **Standard:** BURAK DEV STANDARD v3.0.0, active.
 **Pinned upstream source:** https://github.com/TurkuazSoft/DevStandards/tree/72f6f642128fa29ec9a68b18881e9aa225739c9d
+**Approved palette-only candidate:** DevStandards v3.6.1 `2afad1d1d34ce7cd88443aeee9f608d53dad33c0` (central candidate only; no other standard upgrade).
 **Technology:** Community installer.
 **Relevant rules:** standards/testing-ci.md.
 **Source of project-specific truth:** This repository's README, CONTRIBUTING, docs, issues, PRs and existing application behavior.

@@ -1,8 +1,8 @@
 // Dosya Yolu: REPO_ROOT/rust/crates/installer-cli/src/setup_appearance.rs
 // Amac: Kurulum arayuzunde merkezi semantik renk ve tema cozumlemesi
 // Modul - Rust Presentation
-// Version: 0.1.12
-// Aciklama: DevStandards v3.6.0 95f9ea8361a83fe71d93b470db725437115c9476
+// Version: 0.1.13
+// Aciklama: DevStandards v3.6.1 palette candidate 2afad1d1d34ce7cd88443aeee9f608d53dad33c0
 // Bagimli Oldugu Katman: View | Config
 
 use serde::{Deserialize, Serialize};
@@ -155,16 +155,16 @@ struct Palette {
 
 // Generated from the pinned three DTCG token documents; no runtime download.
 const LIGHT: Palette = Palette {
-    background: [248, 250, 252],
+    background: [245, 245, 247],
     surface: [255, 255, 255],
-    surface_muted: [241, 245, 249],
-    text: [15, 23, 42],
-    text_muted: [71, 85, 105],
-    primary: [15, 118, 110],
+    surface_muted: [236, 236, 239],
+    text: [29, 29, 31],
+    text_muted: [91, 91, 96],
+    primary: [0, 93, 184],
     on_primary: [255, 255, 255],
-    accent: [13, 148, 136],
-    border: [100, 116, 139],
-    focus: [17, 94, 89],
+    accent: [10, 132, 255],
+    border: [120, 120, 128],
+    focus: [0, 85, 165],
     success: [22, 101, 52],
     warning: [146, 64, 14],
     error: [185, 28, 28],
@@ -172,16 +172,16 @@ const LIGHT: Palette = Palette {
 };
 
 const DARK: Palette = Palette {
-    background: [15, 23, 42],
-    surface: [30, 41, 59],
-    surface_muted: [51, 65, 85],
-    text: [248, 250, 252],
-    text_muted: [203, 213, 225],
-    primary: [94, 234, 212],
-    on_primary: [4, 47, 46],
-    accent: [45, 212, 191],
-    border: [148, 163, 184],
-    focus: [94, 234, 212],
+    background: [32, 32, 32],
+    surface: [43, 43, 43],
+    surface_muted: [56, 56, 56],
+    text: [245, 245, 245],
+    text_muted: [200, 200, 200],
+    primary: [142, 197, 255],
+    on_primary: [16, 27, 42],
+    accent: [96, 205, 255],
+    border: [140, 140, 140],
+    focus: [155, 203, 255],
     success: [134, 239, 172],
     warning: [253, 230, 138],
     error: [252, 165, 165],
@@ -968,6 +968,52 @@ mod tests {
                 assert!(contrast(chosen, surface) >= 4.5);
             }
         }
+    }
+
+    #[test]
+    fn pinned_palette_role_values_are_exact() {
+        assert_eq!(LIGHT.background, [245, 245, 247]);
+        assert_eq!(LIGHT.surface, [255, 255, 255]);
+        assert_eq!(LIGHT.surface_muted, [236, 236, 239]);
+        assert_eq!(LIGHT.text, [29, 29, 31]);
+        assert_eq!(LIGHT.text_muted, [91, 91, 96]);
+        assert_eq!(LIGHT.primary, [0, 93, 184]);
+        assert_eq!(LIGHT.on_primary, [255, 255, 255]);
+        assert_eq!(LIGHT.accent, [10, 132, 255]);
+        assert_eq!(LIGHT.border, [120, 120, 128]);
+        assert_eq!(LIGHT.focus, [0, 85, 165]);
+        assert_eq!(LIGHT.success, [22, 101, 52]);
+        assert_eq!(LIGHT.warning, [146, 64, 14]);
+        assert_eq!(LIGHT.error, [185, 28, 28]);
+        assert_eq!(LIGHT.info, [29, 78, 216]);
+        assert_eq!(DARK.background, [32, 32, 32]);
+        assert_eq!(DARK.surface, [43, 43, 43]);
+        assert_eq!(DARK.surface_muted, [56, 56, 56]);
+        assert_eq!(DARK.text, [245, 245, 245]);
+        assert_eq!(DARK.text_muted, [200, 200, 200]);
+        assert_eq!(DARK.primary, [142, 197, 255]);
+        assert_eq!(DARK.on_primary, [16, 27, 42]);
+        assert_eq!(DARK.accent, [96, 205, 255]);
+        assert_eq!(DARK.border, [140, 140, 140]);
+        assert_eq!(DARK.focus, [155, 203, 255]);
+        assert_eq!(DARK.success, [134, 239, 172]);
+        assert_eq!(DARK.warning, [253, 230, 138]);
+        assert_eq!(DARK.error, [252, 165, 165]);
+        assert_eq!(DARK.info, [147, 197, 253]);
+        assert_eq!(TURKUAZ.background, [233, 251, 249]);
+        assert_eq!(TURKUAZ.surface, [255, 255, 255]);
+        assert_eq!(TURKUAZ.surface_muted, [204, 251, 241]);
+        assert_eq!(TURKUAZ.text, [17, 94, 89]);
+        assert_eq!(TURKUAZ.text_muted, [71, 85, 105]);
+        assert_eq!(TURKUAZ.primary, [15, 118, 110]);
+        assert_eq!(TURKUAZ.on_primary, [255, 255, 255]);
+        assert_eq!(TURKUAZ.accent, [13, 148, 136]);
+        assert_eq!(TURKUAZ.border, [15, 118, 110]);
+        assert_eq!(TURKUAZ.focus, [17, 94, 89]);
+        assert_eq!(TURKUAZ.success, [22, 101, 52]);
+        assert_eq!(TURKUAZ.warning, [146, 64, 14]);
+        assert_eq!(TURKUAZ.error, [185, 28, 28]);
+        assert_eq!(TURKUAZ.info, [29, 78, 216]);
     }
 
     #[test]
