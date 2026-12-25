@@ -976,3 +976,12 @@ Bu kanit sonraki degisiklikler icin PASS anlamina gelmez.
 
 Kaynak birlestirme, test ZIP'i ve production release birbirinden
 ayridir. Bu belgede olmayan adimlar PASS sayilmaz.
+
+### 2026-12-25 neutral theme palette candidate
+
+- The shared installer/Studio appearance adapter uses exact light and dark
+  semantic roles from DevStandards v3.6.1 candidate `2afad1d1d34ce7cd88443aeee9f608d53dad33c0`.
+- Turkuaz, custom authored presets, persisted selections, scheduling and
+  native high-contrast behavior are unchanged. No runtime schema migration.
+- The palette-role test covers all three sets; actual Windows GUI and
+  accessibility acceptance remain separate. No merge or release.
