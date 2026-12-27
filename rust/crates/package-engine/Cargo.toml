@@ -6,6 +6,7 @@
 # Bagimli Oldugu Katman: Service | Tool
 
 [package]
+license = "MPL-2.0"
 name = "turkuaz-installer-package-engine"
 version = "0.1.1"
 edition = "2024"

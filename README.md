@@ -101,3 +101,7 @@ pilotu ve Windows imzali dagitim adapter parity'si. Acik kalemler
 `main` dalinda Rust kodunu birlestirmek ile GitHub **Release**
 olusturmak ayri islemlerdir. Kaynak birlestirme production imzali
 surum veya son kullanici kabulunun tamamlandigi anlamina gelmez.
+
+## Kaynak kod lisansi
+
+TurkuazLabs'in hak sahibi oldugu proje kaynak kodu [MPL-2.0](LICENSE) altindadir. Kaynak kapsami, ucuncu taraf bileşenleri ve marka/Pro sinirlari [LICENSING.md](LICENSING.md) dosyasinda tanimlidir.

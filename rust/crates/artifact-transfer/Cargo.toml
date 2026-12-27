@@ -6,6 +6,7 @@
 # Bagimli Oldugu Katman: Infrastructure
 
 [package]
+license = "MPL-2.0"
 name = "turkuaz-installer-artifact-transfer"
 version = "0.1.0"
 edition = "2024"
