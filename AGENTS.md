@@ -36,3 +36,7 @@ No application code, active workflow or product release is modified by this docu
 - Existing user installations and repository histories must not be automatically purged.
 - Real publisher signing and Windows 10/11 GUI acceptance remain open release gates.
 - Do not merge or create production releases without explicit approval.
+
+## Kaynak lisansi
+
+- Proje sahibi tarafindan onaylanan MPL-2.0 kaynak kapsami `LICENSE` ve `LICENSING.md` dosyalarinda tanimlidir. Yeni/degisen kapsamdaki kaynaklarda uygun SPDX bildirimi kullan; mevcut ucuncu taraf ve onceki lisans haklarini koru. Private/Pro, marka, veri veya dis materyali otomatik yeniden lisanslama. Dagitimda exact kaynak, lisans/NOTICE ve paket kanitini dogrula.

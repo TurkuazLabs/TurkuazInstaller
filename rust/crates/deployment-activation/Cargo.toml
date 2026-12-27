@@ -6,6 +6,7 @@
 # Bagimli Oldugu Katman: Service | Infrastructure
 
 [package]
+license = "MPL-2.0"
 name = "turkuaz-installer-deployment-activation"
 version = "0.2.0"
 edition = "2024"
